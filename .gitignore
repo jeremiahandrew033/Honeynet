@@ -1,0 +1,32 @@
+# Git ignore file for Python honeynet project
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments
+.env
+.venv/
+env/
+venv/
+ENV/
+
+# Data and SQLite databases
+data/*.db
+data/*.sqlite3
+data/*.sqlite
+
+# Secrets and keys
+data/.hmac_key
+
+# Frontend build output
+frontend/dist/
+frontend/node_modules/
+
+# Logs
+logs/*.log
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+

@@ -1,0 +1,139 @@
+const API_BASE = '/api';
+
+export function getAuthToken(): string | null {
+  return localStorage.getItem('soc_token');
+}
+
+export function setAuthToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem('soc_token', token);
+  } else {
+    localStorage.removeItem('soc_token');
+  }
+}
+
+async function request(url: string, options: RequestInit = {}) {
+  const token = getAuthToken();
+  const headers = new Headers(options.headers || {});
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401) {
+    // Session expired or invalid
+    setAuthToken(null);
+  }
+  return res;
+}
+
+export async function login(payload: { username: string; password: string; totp_code?: string }) {
+  const res = await fetch(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Authentication failed.' }));
+    throw new Error(err.detail || 'Login failed.');
+  }
+  return res.json();
+}
+
+export async function logout() {
+  const res = await request(`${API_BASE}/auth/logout`, { method: 'POST' });
+  setAuthToken(null);
+  return res.json().catch(() => ({}));
+}
+
+export async function fetchCurrentUser() {
+  const res = await request(`${API_BASE}/auth/me`);
+  if (!res.ok) throw new Error('Unauthenticated');
+  return res.json();
+}
+
+export async function fetchHealth() {
+  const res = await fetch(`${API_BASE}/health`);
+  return res.json();
+}
+
+export async function fetchOverview() {
+  const res = await request(`${API_BASE}/overview`);
+  return res.json();
+}
+
+export async function fetchTimeline(limit: number = 30) {
+  const res = await request(`${API_BASE}/timeline?limit=${limit}`);
+  return res.json();
+}
+
+export async function fetchEvents(params?: { limit?: number; offset?: number; event_type?: string; source_ip?: string; session_id?: string }) {
+  const query = new URLSearchParams();
+  if (params?.limit) query.set('limit', String(params.limit));
+  if (params?.offset) query.set('offset', String(params.offset));
+  if (params?.event_type && params.event_type !== 'ALL') query.set('event_type', params.event_type);
+  if (params?.source_ip) query.set('source_ip', params.source_ip);
+  if (params?.session_id) query.set('session_id', params.session_id);
+  const res = await request(`${API_BASE}/events?${query.toString()}`);
+  return res.json();
+}
+
+export async function fetchSessions(params?: { limit?: number; offset?: number; predicted_label?: string; status?: string; min_score?: number }) {
+  const query = new URLSearchParams();
+  if (params?.limit) query.set('limit', String(params.limit));
+  if (params?.offset) query.set('offset', String(params.offset));
+  if (params?.predicted_label && params.predicted_label !== 'ALL') query.set('predicted_label', params.predicted_label);
+  if (params?.status && params.status !== 'ALL') query.set('status', params.status);
+  if (params?.min_score && params.min_score > 0) query.set('min_score', String(params.min_score));
+  const res = await request(`${API_BASE}/sessions?${query.toString()}`);
+  return res.json();
+}
+
+export async function fetchSessionDetail(sessionId: string) {
+  const res = await request(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}`);
+  if (!res.ok) throw new Error('Session not found');
+  return res.json();
+}
+
+export async function fetchAttackers() {
+  const res = await request(`${API_BASE}/attackers`);
+  return res.json();
+}
+
+export async function fetchEventDistribution() {
+  const res = await request(`${API_BASE}/distribution`);
+  return res.json();
+}
+
+export async function fetchAlerts(params?: { limit?: number; severity?: string; alert_type?: string }) {
+  const query = new URLSearchParams();
+  if (params?.limit) query.set('limit', String(params.limit));
+  if (params?.severity && params.severity !== 'ALL') query.set('severity', params.severity);
+  if (params?.alert_type && params.alert_type !== 'ALL') query.set('alert_type', params.alert_type);
+  const res = await request(`${API_BASE}/alerts?${query.toString()}`);
+  return res.json();
+}
+
+export async function fetchMLPerformance() {
+  const res = await request(`${API_BASE}/ml-performance`);
+  return res.json();
+}
+
+export async function fetchSystemHealth() {
+  const res = await request(`${API_BASE}/system-health`);
+  return res.json();
+}
+
+export async function fetchAdminOperators() {
+  const res = await request(`${API_BASE}/admin/operators`);
+  return res.json();
+}
+
+export async function fetchAdminAuditLogs() {
+  const res = await request(`${API_BASE}/admin/audit-logs`);
+  return res.json();
+}
+
+export function getExportUrl(entity: string, format: 'csv' | 'json' = 'csv'): string {
+  const token = getAuthToken();
+  return `${API_BASE}/export/${entity}?format=${format}${token ? `&auth=${token}` : ''}`;
+}

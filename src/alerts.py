@@ -1,0 +1,257 @@
+"""Alert generation module for Intelligent Honeypot System.
+
+Evaluates security rules against reconstructed sessions:
+  - ML Malicious: Score >= ALERT_ML_MALICIOUS_THRESHOLD -> CRITICAL
+  - ML Suspicious: ALERT_ML_SUSPICIOUS_MIN_THRESHOLD <= Score < ALERT_ML_MALICIOUS_THRESHOLD -> WARNING
+  - Brute Force: login_attempts >= ALERT_LOGIN_ATTEMPTS_THRESHOLD -> HIGH
+  - Unauthorized Command: commands_count > ALERT_COMMANDS_THRESHOLD -> HIGH
+  - Download Attempt: downloads_count > ALERT_DOWNLOADS_THRESHOLD -> CRITICAL
+
+Note on ML Scores:
+Model scores are tree vote ratios / uncalibrated decision scores, NOT calibrated probabilities.
+Deduplication is enforced through SHA-256 fingerprints in the alerts table.
+"""
+
+import hashlib
+import json
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+
+from config import (
+    ALERT_COMMANDS_THRESHOLD,
+    ALERT_DOWNLOADS_THRESHOLD,
+    ALERT_LOGIN_ATTEMPTS_THRESHOLD,
+    ALERT_ML_MALICIOUS_THRESHOLD,
+    ALERT_ML_SUSPICIOUS_MIN_THRESHOLD,
+    DB_PATH,
+    MODEL_PATH,
+)
+from database import get_connection, init_db
+from src.ml.classifier import load_model, predict_session
+
+logger = logging.getLogger("honeynet.alerts")
+
+
+def generate_alert_fingerprint(session_id: str, alert_type: str) -> str:
+    """Generate a deterministic SHA-256 fingerprint for deduplicating alerts.
+
+    Guarantees that reprocessing the same session for the same alert rule
+    will produce the exact same fingerprint and not duplicate alerts.
+    """
+    raw_key = f"{session_id}:{alert_type}"
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
+def evaluate_session_alerts(
+    session: Dict[str, Any],
+    ml_result: Optional[Dict[str, Any]] = None,
+    thresholds: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Evaluate alert rules against a session record and its ML classification.
+
+    Returns a list of alert candidate dictionaries.
+    """
+    cfg = {
+        "ml_malicious": ALERT_ML_MALICIOUS_THRESHOLD,
+        "ml_suspicious_min": ALERT_ML_SUSPICIOUS_MIN_THRESHOLD,
+        "login_attempts": ALERT_LOGIN_ATTEMPTS_THRESHOLD,
+        "commands": ALERT_COMMANDS_THRESHOLD,
+        "downloads": ALERT_DOWNLOADS_THRESHOLD,
+    }
+    if thresholds:
+        cfg.update(thresholds)
+
+    alerts: List[Dict[str, Any]] = []
+    session_id = str(session["session_id"])
+    source_ip = session.get("source_ip")
+    timestamp = session.get("end_time") or session.get("start_time") or ""
+
+    # Rule 1 & Rule 2: Machine Learning Alerts
+    if ml_result:
+        pred_label = ml_result.get("predicted_label")
+        ml_score = float(ml_result.get("model_score", 0.0))
+
+        # ML Malicious Alert: predicted MALICIOUS and score >= 75%
+        if pred_label == "MALICIOUS" and ml_score >= cfg["ml_malicious"]:
+            fingerprint = generate_alert_fingerprint(session_id, "ml_malicious_session")
+            alerts.append({
+                "alert_type": "ml_malicious_session",
+                "severity": "CRITICAL",
+                "session_id": session_id,
+                "source_ip": source_ip,
+                "fingerprint": fingerprint,
+                "details": json.dumps({
+                    "rule": "ml_malicious_session",
+                    "predicted_label": pred_label,
+                    "uncalibrated_model_score": round(ml_score, 4),
+                    "score_type": "uncalibrated_decision_score",
+                    "threshold": cfg["ml_malicious"],
+                }),
+                "timestamp": timestamp,
+            })
+
+        # ML Suspicious Alert: predicted SUSPICIOUS and score in [40%, 75%)
+        elif pred_label == "SUSPICIOUS" and cfg["ml_suspicious_min"] <= ml_score < cfg["ml_malicious"]:
+            fingerprint = generate_alert_fingerprint(session_id, "ml_suspicious_session")
+            alerts.append({
+                "alert_type": "ml_suspicious_session",
+                "severity": "WARNING",
+                "session_id": session_id,
+                "source_ip": source_ip,
+                "fingerprint": fingerprint,
+                "details": json.dumps({
+                    "rule": "ml_suspicious_session",
+                    "predicted_label": pred_label,
+                    "uncalibrated_model_score": round(ml_score, 4),
+                    "score_type": "uncalibrated_decision_score",
+                    "threshold_min": cfg["ml_suspicious_min"],
+                    "threshold_max": cfg["ml_malicious"],
+                }),
+                "timestamp": timestamp,
+            })
+
+    # Rule 3: Brute Force Alert (login_attempts >= 5)
+    login_attempts = int(session.get("login_attempts") or 0)
+    if login_attempts >= cfg["login_attempts"]:
+        fingerprint = generate_alert_fingerprint(session_id, "brute_force")
+        alerts.append({
+            "alert_type": "brute_force",
+            "severity": "HIGH",
+            "session_id": session_id,
+            "source_ip": source_ip,
+            "fingerprint": fingerprint,
+            "details": json.dumps({
+                "rule": "brute_force",
+                "login_attempts": login_attempts,
+                "threshold": cfg["login_attempts"],
+            }),
+            "timestamp": timestamp,
+        })
+
+    # Rule 4: Unauthorized Command Alert (commands_count > 0)
+    commands_count = int(session.get("commands_count") or 0)
+    if commands_count > cfg["commands"]:
+        fingerprint = generate_alert_fingerprint(session_id, "unauthorized_command")
+        alerts.append({
+            "alert_type": "unauthorized_command",
+            "severity": "HIGH",
+            "session_id": session_id,
+            "source_ip": source_ip,
+            "fingerprint": fingerprint,
+            "details": json.dumps({
+                "rule": "unauthorized_command",
+                "commands_count": commands_count,
+                "threshold": cfg["commands"],
+            }),
+            "timestamp": timestamp,
+        })
+
+    # Rule 5: Download Attempt Alert (downloads_count > 0)
+    downloads_count = int(session.get("downloads_count") or 0)
+    if downloads_count > cfg["downloads"]:
+        fingerprint = generate_alert_fingerprint(session_id, "download_attempt")
+        alerts.append({
+            "alert_type": "download_attempt",
+            "severity": "CRITICAL",
+            "session_id": session_id,
+            "source_ip": source_ip,
+            "fingerprint": fingerprint,
+            "details": json.dumps({
+                "rule": "download_attempt",
+                "downloads_count": downloads_count,
+                "threshold": cfg["downloads"],
+            }),
+            "timestamp": timestamp,
+        })
+
+    return alerts
+
+
+def process_alerts_for_sessions(
+    db_path: Optional[Union[str, Path]] = None,
+    model_path: Optional[Union[str, Path]] = None,
+    thresholds: Optional[Dict[str, Any]] = None,
+) -> Dict[str, int]:
+    """Classify unclassified/updated sessions and insert alerts with deduplication.
+
+    Returns:
+        Dict[str, int]: {"sessions_classified": int, "alerts_created": int}
+    """
+    target_db = Path(db_path) if db_path is not None else DB_PATH
+    init_db(target_db)
+
+    # Load ML classifier if available
+    target_model = Path(model_path) if model_path is not None else MODEL_PATH
+    model = None
+    if target_model.exists():
+        try:
+            model = load_model(target_model)
+        except Exception as exc:
+            logger.warning("Could not load ML model from %s: %s; ML rules skipped", target_model, exc)
+
+    conn = get_connection(target_db)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM sessions;")
+        sessions = [dict(row) for row in cursor.fetchall()]
+
+        sessions_classified = 0
+        alerts_created = 0
+
+        cursor.execute("BEGIN TRANSACTION;")
+        try:
+            for s in sessions:
+                session_id = s["session_id"]
+                ml_result = None
+
+                if model is not None:
+                    ml_result = predict_session(s, model=model)
+                    pred_label = ml_result["predicted_label"]
+                    score = ml_result["model_score"]
+
+                    # Update sessions table with classification and uncalibrated decision score
+                    cursor.execute(
+                        """
+                        UPDATE sessions
+                        SET predicted_label = ?, ml_score = ?, updated_at = datetime('now', 'utc')
+                        WHERE session_id = ?;
+                        """,
+                        (pred_label, score, session_id),
+                    )
+                    sessions_classified += 1
+
+                candidate_alerts = evaluate_session_alerts(s, ml_result=ml_result, thresholds=thresholds)
+
+                for alt in candidate_alerts:
+                    cursor.execute(
+                        """
+                        INSERT INTO alerts (
+                            alert_type, severity, session_id, source_ip,
+                            fingerprint, details, timestamp
+                        )
+                        VALUES (
+                            :alert_type, :severity, :session_id, :source_ip,
+                            :fingerprint, :details, :timestamp
+                        )
+                        ON CONFLICT(fingerprint) DO NOTHING;
+                        """,
+                        alt,
+                    )
+                    if cursor.rowcount > 0:
+                        alerts_created += 1
+
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            logger.exception("Failed during alert generation transaction; rolled back.")
+            raise
+
+        return {
+            "sessions_classified": sessions_classified,
+            "alerts_created": alerts_created,
+        }
+
+    finally:
+        conn.close()
+

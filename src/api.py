@@ -1,0 +1,566 @@
+"""FastAPI Multi-Operator Protected Backend with RBAC & Rate Limiting.
+
+Security Architecture:
+- Bound strictly to 127.0.0.1 (loopback only).
+- Pure read-only queries against honeypot telemetry (raw_events immutable).
+- Argon2id password hashing and SHA-256 session token hashing.
+- Role-Based Access Control: admin (manage operators/audit), analyst (export/investigate), viewer (read-only).
+- Endpoint rate limiting on /api/auth/login to protect against brute-force attacks.
+- Strict security headers & CORS policies.
+"""
+
+from collections import defaultdict
+import csv
+import io
+import json
+import asyncio
+from fastapi.responses import StreamingResponse
+from pathlib import Path
+import time
+from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from config import DB_PATH, MODEL_PATH
+from database import get_connection, init_db
+from src.auth import (
+    authenticate_operator,
+    create_operator,
+    create_session,
+    has_permission,
+    log_audit_event,
+    revoke_session,
+    validate_session,
+)
+from src.dashboard_data import (
+    check_database_status,
+    get_alerts,
+    get_attacker_summary,
+    get_event_type_distribution,
+    get_live_events,
+    get_overview_metrics,
+    get_session_detail,
+    get_session_events,
+    get_sessions,
+    get_sessions_timeline,
+    get_system_health,
+)
+from src.ml.classifier import get_model_metadata_path
+
+app = FastAPI(
+    title="Intelligent Honeypot SOC API",
+    description="Multi-Operator Role-Based REST API for the Honeynet Console",
+    version="2.0.0",
+)
+
+# CORS: Restricted strictly to the local frontend Vite dev/preview server
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "http://127.0.0.1:5174",
+        "http://localhost:5174",
+        "http://127.0.0.1:4173",
+        "http://localhost:4173",
+    ],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+# ---------------------------------------------------------------------------
+# In-Memory Rate Limiter for Login Endpoint
+# ---------------------------------------------------------------------------
+LOGIN_ATTEMPTS: Dict[str, List[float]] = defaultdict(list)
+LOGIN_RATE_LIMIT = 10  # Max 10 attempts per minute per IP
+LOGIN_RATE_WINDOW = 60.0  # 60 seconds
+
+
+def check_login_rate_limit(request: Request) -> None:
+    """Enforce IP-level rate limiting on operator login endpoint."""
+    ip = request.client.host if request.client else "127.0.0.1"
+    now = time.time()
+    # Filter timestamps within window
+    timestamps = [t for t in LOGIN_ATTEMPTS[ip] if now - t < LOGIN_RATE_WINDOW]
+    if len(timestamps) >= LOGIN_RATE_LIMIT:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Please wait before retrying.",
+        )
+    timestamps.append(now)
+    LOGIN_ATTEMPTS[ip] = timestamps
+
+
+# ---------------------------------------------------------------------------
+# RBAC & Session Resolution Dependency
+# ---------------------------------------------------------------------------
+def get_current_operator(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    soc_session: Optional[str] = Cookie(None),
+) -> Dict[str, Any]:
+    """Resolve active operator from Bearer header or HTTP-only cookie."""
+    token: Optional[str] = None
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:].strip()
+    elif soc_session:
+        token = soc_session.strip()
+
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required. Please log in.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    operator_data = validate_session(token, db_path=DB_PATH)
+    if not operator_data:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired or invalid. Please log in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Attach token to request state for revocation on logout
+    request.state.session_token = token
+    return operator_data
+
+
+def require_role(min_role: str) -> Callable:
+    """Dependency factory enforcing hierarchical role check."""
+    def role_checker(operator: Dict[str, Any] = Depends(get_current_operator)) -> Dict[str, Any]:
+        if not has_permission(operator["role"], min_role):
+            log_audit_event(
+                "ACCESS_DENIED_ROLE",
+                username=operator.get("username"),
+                details=f"Required role: {min_role}, User role: {operator.get('role')}",
+                db_path=DB_PATH,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Requires '{min_role}' privilege level.",
+            )
+        return operator
+    return role_checker
+
+
+# ---------------------------------------------------------------------------
+# Security Headers Middleware
+# ---------------------------------------------------------------------------
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Request & Response Models
+# ---------------------------------------------------------------------------
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=64)
+    password: str = Field(..., min_length=1)
+    totp_code: Optional[str] = None
+
+
+class CreateOperatorRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=64)
+    password: str = Field(..., min_length=8)
+    role: str = Field(default="analyst", pattern="^(admin|analyst|viewer)$")
+    totp_secret: Optional[str] = None
+
+
+class UpdateOperatorRequest(BaseModel):
+    role: Optional[str] = Field(None, pattern="^(admin|analyst|viewer)$")
+    is_active: Optional[bool] = None
+    unlock: Optional[bool] = None
+
+
+# ---------------------------------------------------------------------------
+# Public Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/health")
+def api_health() -> Dict[str, Any]:
+    """Unauthenticated health status endpoint."""
+    online, msg = check_database_status(DB_PATH)
+    return {
+        "status": "online",
+        "database_online": online,
+        "database_status": msg,
+        "read_only": True,
+    }
+
+
+@app.post("/api/auth/login")
+def api_login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    _rate_limit: None = Depends(check_login_rate_limit),
+) -> Dict[str, Any]:
+    """Authenticate operator credentials and issue a session token."""
+    ip = request.client.host if request.client else "127.0.0.1"
+    ua = request.headers.get("user-agent")
+
+    success, err_msg, op_data = authenticate_operator(
+        username=payload.username.strip(),
+        password=payload.password,
+        totp_code=payload.totp_code,
+        ip_address=ip,
+        user_agent=ua,
+        db_path=DB_PATH,
+    )
+
+    if not success or not op_data:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=err_msg or "Invalid username or password.",
+        )
+
+    token = create_session(
+        operator_id=op_data["id"],
+        ip_address=ip,
+        user_agent=ua,
+        db_path=DB_PATH,
+    )
+
+    # Set secure HTTP-only cookie
+    response.set_cookie(
+        key="soc_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=False,  # Set to True in production HTTPS
+        max_age=12 * 3600,
+    )
+
+    return {
+        "token": token,
+        "operator": {
+            "id": op_data["id"],
+            "username": op_data["username"],
+            "role": op_data["role"],
+            "totp_enabled": op_data["totp_enabled"],
+        },
+    }
+
+
+@app.post("/api/auth/logout")
+def api_logout(
+    request: Request,
+    response: Response,
+    operator: Dict[str, Any] = Depends(get_current_operator),
+) -> Dict[str, Any]:
+    """Revoke operator session token."""
+    token = getattr(request.state, "session_token", None)
+    if token:
+        revoke_session(token, db_path=DB_PATH)
+    response.delete_cookie("soc_session")
+    log_audit_event("LOGOUT", username=operator.get("username"), db_path=DB_PATH)
+    return {"status": "logged_out"}
+
+
+@app.get("/api/auth/me")
+def api_auth_me(operator: Dict[str, Any] = Depends(get_current_operator)) -> Dict[str, Any]:
+    """Retrieve profile of authenticated operator."""
+    return {"operator": operator}
+
+
+# ---------------------------------------------------------------------------
+# Protected Operational Endpoints (Minimum Role: Viewer)
+# ---------------------------------------------------------------------------
+@app.get("/api/overview")
+def api_overview(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dict[str, Any]:
+    metrics = get_overview_metrics(DB_PATH)
+    attackers = get_attacker_summary(db_path=DB_PATH)
+    return {
+        "metrics": metrics,
+        "unique_attackers": len(attackers),
+    }
+
+
+@app.get("/api/timeline")
+def api_timeline(
+    limit: int = Query(default=50, ge=1, le=500),
+    _user: Dict[str, Any] = Depends(require_role("viewer")),
+) -> List[Dict[str, Any]]:
+    return get_sessions_timeline(limit=limit, db_path=DB_PATH)
+
+
+@app.get("/api/events")
+def api_events(
+    limit: int = Query(default=100, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    event_type: Optional[str] = None,
+    source_ip: Optional[str] = None,
+    session_id: Optional[str] = None,
+    _user: Dict[str, Any] = Depends(require_role("viewer")),
+) -> Dict[str, Any]:
+    events = get_live_events(
+        limit=limit,
+        offset=offset,
+        event_type=event_type,
+        source_ip=source_ip,
+        session_id=session_id,
+        db_path=DB_PATH,
+    )
+    return {
+        "limit": limit,
+        "offset": offset,
+        "count": len(events),
+        "events": events,
+    }
+
+
+@app.get("/api/sessions")
+def api_sessions(
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    predicted_label: Optional[str] = None,
+    status: Optional[str] = None,
+    min_score: float = Query(default=0.0, ge=0.0, le=1.0),
+    _user: Dict[str, Any] = Depends(require_role("viewer")),
+) -> List[Dict[str, Any]]:
+    return get_sessions(
+        limit=limit,
+        offset=offset,
+        predicted_label=predicted_label,
+        status=status,
+        min_score=min_score,
+        db_path=DB_PATH,
+    )
+
+
+@app.get("/api/sessions/{session_id}")
+def api_session_detail(
+    session_id: str,
+    _user: Dict[str, Any] = Depends(require_role("viewer")),
+) -> Dict[str, Any]:
+    sess = get_session_detail(session_id, db_path=DB_PATH)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    events = get_session_events(session_id, limit=200, db_path=DB_PATH)
+    return {
+        "session": sess,
+        "events": events,
+    }
+
+
+@app.get("/api/attackers")
+def api_attackers(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> List[Dict[str, Any]]:
+    return get_attacker_summary(db_path=DB_PATH)
+
+
+@app.get("/api/distribution")
+def api_event_distribution(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> List[Dict[str, Any]]:
+    return get_event_type_distribution(db_path=DB_PATH)
+
+
+@app.get("/api/alerts")
+def api_alerts(
+    limit: int = Query(default=200, ge=1, le=1000),
+    severity: Optional[str] = None,
+    alert_type: Optional[str] = None,
+    _user: Dict[str, Any] = Depends(require_role("viewer")),
+) -> List[Dict[str, Any]]:
+    alerts = get_alerts(limit=limit, db_path=DB_PATH)
+    filtered = alerts
+    if severity and severity != "ALL":
+        filtered = [a for a in filtered if a.get("severity") == severity]
+    if alert_type and alert_type != "ALL":
+        filtered = [a for a in filtered if a.get("alert_type") == alert_type]
+    return filtered
+
+
+@app.get("/api/ml-performance")
+def api_ml_performance(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dict[str, Any]:
+    meta_path = get_model_metadata_path(MODEL_PATH)
+    if not meta_path.exists():
+        return {
+            "available": False,
+            "disclaimer": "SYNTHETIC BENCHMARK ONLY. Not real-world accuracy.",
+            "message": "Model metadata file not found.",
+        }
+
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        return {
+            "available": True,
+            "disclaimer": "SYNTHETIC BENCHMARK ONLY. Not real-world accuracy. Scores are uncalibrated decision values.",
+            "hyperparameters": meta.get("hyperparameters", {}),
+            "feature_names": meta.get("feature_names", []),
+            "classification_report": meta.get("classification_report", {}),
+            "confusion_matrix": meta.get("confusion_matrix", []),
+            "trained_at": meta.get("trained_at"),
+        }
+    except Exception as exc:
+        return {"available": False, "error": str(exc)}
+
+
+@app.get("/api/system-health")
+def api_system_health(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dict[str, Any]:
+    return get_system_health(db_path=DB_PATH)
+
+
+# ---------------------------------------------------------------------------
+# Analyst+ Endpoints: Data Export
+# ---------------------------------------------------------------------------
+@app.get("/api/export/{entity}")
+def api_export_data(
+    entity: str,
+    format: str = Query(default="csv", pattern="^(csv|json)$"),
+    user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Response:
+    """Export threat data for authorized security analysts."""
+    if entity == "attackers":
+        data = get_attacker_summary(db_path=DB_PATH)
+    elif entity == "alerts":
+        data = get_alerts(limit=1000, db_path=DB_PATH)
+    elif entity == "sessions":
+        data = get_sessions(limit=1000, db_path=DB_PATH)
+    else:
+        raise HTTPException(status_code=400, detail="Invalid export entity.")
+
+    log_audit_event("DATA_EXPORTED", username=user.get("username"), details=f"Entity: {entity}, Format: {format}", db_path=DB_PATH)
+
+    if format == "json":
+        return Response(content=json.dumps(data, indent=2), media_type="application/json")
+
+    # CSV formatting
+    if not data:
+        return Response(content="", media_type="text/csv")
+
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=list(data[0].keys()))
+    writer.writeheader()
+    writer.writerows(data)
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=honeynet_{entity}.csv"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Administrator-Only Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/admin/operators")
+def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admin"))) -> List[Dict[str, Any]]:
+    """List operator accounts (Administrator privilege required)."""
+    conn = get_connection(DB_PATH)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, username, role, totp_enabled, is_active, failed_login_attempts,
+                   locked_until, created_at, updated_at
+            FROM operators
+            ORDER BY id ASC;
+            """
+        )
+        return [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/operators")
+def api_admin_create_operator(
+    payload: CreateOperatorRequest,
+    admin: Dict[str, Any] = Depends(require_role("admin")),
+) -> Dict[str, Any]:
+    """Provision a new operator account (Administrator privilege required)."""
+    try:
+        op = create_operator(
+            username=payload.username.strip(),
+            password=payload.password,
+            role=payload.role,
+            totp_secret=payload.totp_secret,
+            db_path=DB_PATH,
+        )
+        log_audit_event(
+            "OPERATOR_PROVISIONED_BY_ADMIN",
+            username=admin.get("username"),
+            details=f"Target: {payload.username}, Role: {payload.role}",
+            db_path=DB_PATH,
+        )
+        return op
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.patch("/api/admin/operators/{operator_id}")
+def api_admin_update_operator(
+    operator_id: int,
+    payload: UpdateOperatorRequest,
+    admin: Dict[str, Any] = Depends(require_role("admin")),
+) -> Dict[str, Any]:
+    """Update operator status, role, or unlock account (Administrator privilege required)."""
+    conn = get_connection(DB_PATH)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id, username FROM operators WHERE id = ?;", (operator_id,))
+        target = cur.fetchone()
+        if not target:
+            raise HTTPException(status_code=404, detail="Operator not found")
+
+        updates: List[str] = []
+        params: List[Any] = []
+
+        if payload.role:
+            updates.append("role = ?")
+            params.append(payload.role)
+        if payload.is_active is not None:
+            updates.append("is_active = ?")
+            params.append(1 if payload.is_active else 0)
+        if payload.unlock:
+            updates.append("failed_login_attempts = 0, locked_until = NULL")
+
+        if not updates:
+            return {"status": "no_changes"}
+
+        updates.append("updated_at = datetime('now', 'utc')")
+        params.append(operator_id)
+
+        sql = f"UPDATE operators SET {', '.join(updates)} WHERE id = ?;"
+        cur.execute(sql, tuple(params))
+        conn.commit()
+
+        log_audit_event(
+            "OPERATOR_UPDATED_BY_ADMIN",
+            username=admin.get("username"),
+            details=f"Target: {target['username']}, Changes: {payload.model_dump(exclude_unset=True)}",
+            db_path=DB_PATH,
+        )
+        return {"status": "updated", "operator_id": operator_id}
+    finally:
+        conn.close()
+
+
+@app.get("/api/admin/audit-logs")
+def api_admin_audit_logs(
+    limit: int = Query(default=100, ge=1, le=500),
+    _admin: Dict[str, Any] = Depends(require_role("admin")),
+) -> List[Dict[str, Any]]:
+    """Retrieve immutable security & auth audit logs (Administrator privilege required)."""
+    conn = get_connection(DB_PATH)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, event_type, username, ip_address, user_agent, details, timestamp
+            FROM auth_audit_log
+            ORDER BY timestamp DESC, id DESC
+            LIMIT ?;
+            """,
+            (limit,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()

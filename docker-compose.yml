@@ -1,0 +1,82 @@
+services:
+  # 1. Background Pipeline Daemon (Ingestion + Session Building + Classification + Alerts)
+  monitor:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "src.monitor", "--daemon", "--interval", "3.0"]
+    volumes:
+      - honeypot_data:/app/data
+      - ./logs:/app/logs:ro
+    environment:
+      HONEYPOT_DATA_DIR: /app/data
+      HONEYPOT_DB_PATH: /app/data/honeypot.db
+      COWRIE_LOG_PATH: /app/logs/cowrie.json
+      HONEYPOT_HMAC_KEY_PATH: /app/data/.hmac_key
+      HONEYPOT_MODEL_PATH: /app/data/model.joblib
+
+  # 2. Read-Only FastAPI Service
+  api:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - honeypot_data:/app/data:ro
+    environment:
+      HONEYPOT_DATA_DIR: /app/data
+      HONEYPOT_DB_PATH: /app/data/honeypot.db
+      HONEYPOT_MODEL_PATH: /app/data/model.joblib
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  # 3. Production Honeynet React Web UI (Nginx)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      - api
+
+  # 4. Streamlit SOC Console (Fallback / Secondary Interface)
+  dashboard:
+    build: .
+    restart: unless-stopped
+    command:
+      - streamlit
+      - run
+      - app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+      - --browser.gatherUsageStats=false
+    volumes:
+      - honeypot_data:/app/data:ro
+    environment:
+      HONEYPOT_DATA_DIR: /app/data
+      HONEYPOT_DB_PATH: /app/data/honeypot.db
+      HONEYPOT_MODEL_PATH: /app/data/model.joblib
+    ports:
+      - "127.0.0.1:8501:8501"
+
+  # 5. Automated Test Runner Profile
+  test:
+    build: .
+    profiles: ["test"]
+    command: ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /tmp
+      HONEYPOT_DATA_DIR: /tmp/honeypot
+      HONEYPOT_DB_PATH: /tmp/honeypot/honeypot.db
+      HONEYPOT_LOGS_DIR: /tmp/honeypot/logs
+      COWRIE_LOG_PATH: /tmp/honeypot/cowrie.json
+      HONEYPOT_HMAC_KEY_PATH: /tmp/honeypot/.hmac_key
+      HONEYPOT_MODEL_PATH: /tmp/honeypot/model.joblib
+
+volumes:
+  honeypot_data:

@@ -1,0 +1,165 @@
+"""Comprehensive automated test suite for Phase 4: Authentication, RBAC, and Security Hardening."""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import tempfile
+import unittest
+
+from fastapi.testclient import TestClient
+
+from database import get_connection, init_db
+from src.api import app
+from src.auth import (
+    authenticate_operator,
+    create_operator,
+    create_session,
+    hash_password,
+    hash_token,
+    has_permission,
+    revoke_session,
+    validate_session,
+    verify_password,
+)
+
+
+class TestAuthenticationAndRBAC(unittest.TestCase):
+    """Test suite verifying Argon2id hashing, lockout, token expiration, RBAC, and API security."""
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.base_dir = Path(self.temp_dir.name)
+        self.db_path = self.base_dir / "test_auth.db"
+        init_db(self.db_path)
+
+        # Provision test operators
+        self.admin = create_operator("admin_user", "AdminP@ss123!", role="admin", db_path=self.db_path)
+        self.analyst = create_operator("analyst_user", "AnalystP@ss123!", role="analyst", db_path=self.db_path)
+        self.viewer = create_operator("viewer_user", "ViewerP@ss123!", role="viewer", db_path=self.db_path)
+
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        try:
+            self.temp_dir.cleanup()
+        except PermissionError:
+            pass
+
+    def test_argon2id_hashing_and_verification(self) -> None:
+        """Verify Argon2id password hashing and validation."""
+        raw_pw = "SuperSecurePassword123!"
+        hashed = hash_password(raw_pw)
+        self.assertTrue(hashed.startswith("$argon2id$"))
+        self.assertTrue(verify_password(hashed, raw_pw))
+        self.assertFalse(verify_password(hashed, "WrongPassword!"))
+
+    def test_successful_authentication_and_session(self) -> None:
+        """Verify valid credentials return session token and operator data."""
+        success, err, data = authenticate_operator("analyst_user", "AnalystP@ss123!", db_path=self.db_path)
+        self.assertTrue(success)
+        self.assertIsNone(err)
+        self.assertIsNotNone(data)
+        self.assertEqual(data["username"], "analyst_user")
+        self.assertEqual(data["role"], "analyst")
+
+        # Session token creation and validation
+        token = create_session(data["id"], ip_address="127.0.0.1", user_agent="TestAgent", db_path=self.db_path)
+        session_info = validate_session(token, db_path=self.db_path)
+        self.assertIsNotNone(session_info)
+        self.assertEqual(session_info["username"], "analyst_user")
+        self.assertEqual(session_info["role"], "analyst")
+
+    def test_invalid_credentials_and_account_lockout(self) -> None:
+        """Verify 5 failed login attempts trigger an account lockout."""
+        # 4 consecutive invalid attempts
+        for _ in range(4):
+            success, err, _ = authenticate_operator("analyst_user", "WrongPassword", db_path=self.db_path)
+            self.assertFalse(success)
+            self.assertIn("Invalid credentials", err)
+
+        # 5th failed attempt triggers lockout
+        success, err, _ = authenticate_operator("analyst_user", "WrongPassword", db_path=self.db_path)
+        self.assertFalse(success)
+
+        # Subsequent attempt (even with correct password) fails due to active lock
+        success_locked, err_locked, _ = authenticate_operator("analyst_user", "AnalystP@ss123!", db_path=self.db_path)
+        self.assertFalse(success_locked)
+        self.assertIn("locked", err_locked.lower())
+
+    def test_session_token_revocation(self) -> None:
+        """Verify session token is invalidated upon logout."""
+        _, _, data = authenticate_operator("admin_user", "AdminP@ss123!", db_path=self.db_path)
+        token = create_session(data["id"], db_path=self.db_path)
+
+        self.assertIsNotNone(validate_session(token, db_path=self.db_path))
+        self.assertTrue(revoke_session(token, db_path=self.db_path))
+        self.assertIsNone(validate_session(token, db_path=self.db_path))
+
+    def test_rbac_hierarchy(self) -> None:
+        """Verify role permissions hierarchy: admin >= analyst >= viewer."""
+        self.assertTrue(has_permission("admin", "admin"))
+        self.assertTrue(has_permission("admin", "analyst"))
+        self.assertTrue(has_permission("admin", "viewer"))
+
+        self.assertFalse(has_permission("analyst", "admin"))
+        self.assertTrue(has_permission("analyst", "analyst"))
+        self.assertTrue(has_permission("analyst", "viewer"))
+
+        self.assertFalse(has_permission("viewer", "admin"))
+        self.assertFalse(has_permission("viewer", "analyst"))
+        self.assertTrue(has_permission("viewer", "viewer"))
+
+    def test_unauthenticated_api_request_fails(self) -> None:
+        """Verify protected endpoints reject requests without a token with 401 Unauthorized."""
+        response = self.client.get("/api/overview")
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("Authentication required", response.json()["detail"])
+
+    def test_role_enforcement_on_admin_endpoint(self) -> None:
+        """Verify non-admin roles receive 403 Forbidden on administrative endpoints."""
+        # 1. Login as viewer
+        viewer_token = create_session(self.viewer["id"], db_path=self.db_path)
+
+        # Mock DB_PATH in api module for test database
+        import src.api
+        original_db = src.api.DB_PATH
+        src.api.DB_PATH = self.db_path
+        try:
+            # Viewer accessing admin operators endpoint -> 403
+            res_viewer = self.client.get(
+                "/api/admin/operators",
+                headers={"Authorization": f"Bearer {viewer_token}"},
+            )
+            self.assertEqual(res_viewer.status_code, 403)
+            self.assertIn("Requires 'admin' privilege", res_viewer.json()["detail"])
+
+            # 2. Login as admin -> 200
+            admin_token = create_session(self.admin["id"], db_path=self.db_path)
+            res_admin = self.client.get(
+                "/api/admin/operators",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+            self.assertEqual(res_admin.status_code, 200)
+            operators = res_admin.json()
+            usernames = [o["username"] for o in operators]
+            self.assertIn("admin_user", usernames)
+            self.assertIn("analyst_user", usernames)
+        finally:
+            src.api.DB_PATH = original_db
+
+    def test_security_audit_logging(self) -> None:
+        """Verify authentication audit log entries are generated."""
+        authenticate_operator("admin_user", "AdminP@ss123!", ip_address="10.0.0.1", db_path=self.db_path)
+        conn = get_connection(self.db_path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT event_type, username, ip_address FROM auth_audit_log WHERE username = 'admin_user' AND event_type = 'LOGIN_SUCCESS';")
+            row = cur.fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["event_type"], "LOGIN_SUCCESS")
+            self.assertEqual(row["ip_address"], "10.0.0.1")
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

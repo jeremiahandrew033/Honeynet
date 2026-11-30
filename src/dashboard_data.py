@@ -1,0 +1,478 @@
+"""Read-only database queries and safe data formatting for the Streamlit dashboard.
+
+Security Guarantees:
+- Pure read-only queries (SELECT only).
+- Excludes raw_payload and all sensitive keys (passwords, tokens, pins, credentials).
+- Safely handles missing/empty databases without crashing or inventing fake metrics.
+"""
+
+import os
+from pathlib import Path
+import sqlite3
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH, MODEL_PATH
+from database import get_connection
+
+
+def check_database_status(db_path: Optional[Union[str, Path]] = None) -> Tuple[bool, str]:
+    """Check if the SQLite database exists, is connectable, and has initialized tables."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    if not target_path.exists():
+        return False, f"Database file not found at: {target_path}"
+
+    try:
+        conn = get_connection(target_path)
+        cursor = conn.cursor()
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+        tables = {row["name"] for row in cursor.fetchall()}
+        conn.close()
+
+        required = {"raw_events", "sessions", "alerts", "system_state"}
+        if not required.issubset(tables):
+            return False, f"Database tables incomplete. Present: {tables}"
+        return True, "Database online"
+    except Exception as exc:
+        return False, f"Database error: {exc}"
+
+
+def get_overview_metrics(db_path: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
+    """Read summary operational metrics across raw_events, sessions, and alerts."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return {
+            "total_events": 0,
+            "total_sessions": 0,
+            "active_sessions": 0,
+            "total_alerts": 0,
+            "critical_alerts": 0,
+            "malicious_sessions": 0,
+            "suspicious_sessions": 0,
+        }
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) AS cnt FROM raw_events;")
+        total_events = cursor.fetchone()["cnt"]
+
+        cursor.execute("SELECT COUNT(*) AS cnt FROM sessions;")
+        total_sessions = cursor.fetchone()["cnt"]
+
+        cursor.execute("SELECT COUNT(*) AS cnt FROM sessions WHERE status = 'active';")
+        active_sessions = cursor.fetchone()["cnt"]
+
+        cursor.execute("SELECT COUNT(*) AS cnt FROM alerts;")
+        total_alerts = cursor.fetchone()["cnt"]
+
+        cursor.execute("SELECT COUNT(*) AS cnt FROM alerts WHERE severity = 'CRITICAL';")
+        critical_alerts = cursor.fetchone()["cnt"]
+
+        cursor.execute("SELECT COUNT(*) AS cnt FROM sessions WHERE predicted_label = 'MALICIOUS';")
+        malicious_sessions = cursor.fetchone()["cnt"]
+
+        cursor.execute("SELECT COUNT(*) AS cnt FROM sessions WHERE predicted_label = 'SUSPICIOUS';")
+        suspicious_sessions = cursor.fetchone()["cnt"]
+
+        return {
+            "total_events": total_events,
+            "total_sessions": total_sessions,
+            "active_sessions": active_sessions,
+            "total_alerts": total_alerts,
+            "critical_alerts": critical_alerts,
+            "malicious_sessions": malicious_sessions,
+            "suspicious_sessions": suspicious_sessions,
+        }
+    finally:
+        conn.close()
+
+
+def get_live_events(
+    limit: int = 50,
+    offset: int = 0,
+    event_type: Optional[str] = None,
+    source_ip: Optional[str] = None,
+    session_id: Optional[str] = None,
+    db_path: Optional[Union[str, Path]] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch recent events excluding raw_payload and sensitive fields with parameterized SQL filtering."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return []
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        query = [
+            """
+            SELECT id, event_id, session_id, timestamp, event_type,
+                   source_ip, source_port, sensor, created_at
+            FROM raw_events
+            WHERE 1=1
+            """
+        ]
+        params: List[Any] = []
+
+        if event_type and event_type != "ALL":
+            query.append("AND event_type = ?")
+            params.append(event_type)
+        if source_ip:
+            query.append("AND source_ip LIKE ?")
+            params.append(f"%{source_ip}%")
+        if session_id:
+            query.append("AND session_id LIKE ?")
+            params.append(f"%{session_id}%")
+
+        query.append("ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?;")
+        params.extend([limit, offset])
+
+        cursor.execute(" ".join(query), tuple(params))
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_sessions(
+    limit: int = 100,
+    offset: int = 0,
+    predicted_label: Optional[str] = None,
+    status: Optional[str] = None,
+    min_score: float = 0.0,
+    db_path: Optional[Union[str, Path]] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch session records with lifecycle and behavioral metrics with parameterized SQL filtering."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return []
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        query = [
+            """
+            SELECT session_id, sensor, start_time, end_time, source_ip,
+                   source_port, protocol, status, duration_sec, login_attempts,
+                   login_successes, commands_count, downloads_count,
+                   has_suspicious_tool, has_root_attempt, has_recon_command,
+                   predicted_label, ml_score, updated_at
+            FROM sessions
+            WHERE 1=1
+            """
+        ]
+        params: List[Any] = []
+
+        if predicted_label and predicted_label != "ALL":
+            query.append("AND predicted_label = ?")
+            params.append(predicted_label)
+        if status and status != "ALL":
+            query.append("AND status = ?")
+            params.append(status)
+        if min_score > 0.0:
+            query.append("AND ml_score >= ?")
+            params.append(min_score)
+
+        query.append("ORDER BY start_time DESC LIMIT ? OFFSET ?;")
+        params.extend([limit, offset])
+
+        cursor.execute(" ".join(query), tuple(params))
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_attacker_summary(db_path: Optional[Union[str, Path]] = None) -> List[Dict[str, Any]]:
+    """Aggregate threat activity by source IP."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return []
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT source_ip,
+                   COUNT(session_id) AS session_count,
+                   SUM(login_attempts) AS total_login_attempts,
+                   SUM(commands_count) AS total_commands,
+                   SUM(downloads_count) AS total_downloads,
+                   MAX(CASE WHEN predicted_label = 'MALICIOUS' THEN 1 ELSE 0 END) AS has_malicious,
+                   MAX(ml_score) AS max_ml_score,
+                   MIN(start_time) AS first_seen,
+                   MAX(end_time) AS last_seen
+            FROM sessions
+            WHERE source_ip IS NOT NULL AND source_ip != ''
+            GROUP BY source_ip
+            ORDER BY session_count DESC, total_login_attempts DESC;
+            """
+        )
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_alerts(
+    limit: int = 100,
+    db_path: Optional[Union[str, Path]] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch security alerts with severity, rule type, and timestamp."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return []
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, alert_type, severity, session_id, source_ip,
+                   fingerprint, details, timestamp, created_at
+            FROM alerts
+            ORDER BY timestamp DESC, id DESC
+            LIMIT ?;
+            """,
+            (limit,),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_session_detail(
+    session_id: str,
+    db_path: Optional[Union[str, Path]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Fetch details for a specific session by ID for deep inspection."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return None
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT session_id, sensor, start_time, end_time, source_ip,
+                   source_port, protocol, status, duration_sec, login_attempts,
+                   login_successes, commands_count, downloads_count,
+                   has_suspicious_tool, has_root_attempt, has_recon_command,
+                   predicted_label, ml_score, updated_at
+            FROM sessions
+            WHERE session_id = ?;
+            """,
+            (session_id,),
+        )
+        row = cursor.fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_session_events(
+    session_id: str,
+    limit: int = 100,
+    db_path: Optional[Union[str, Path]] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch all chronological safe events for a specific session."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return []
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, event_id, session_id, timestamp, event_type,
+                   source_ip, source_port, sensor, created_at
+            FROM raw_events
+            WHERE session_id = ?
+            ORDER BY timestamp ASC, id ASC
+            LIMIT ?;
+            """,
+            (session_id, limit),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_event_type_distribution(
+    db_path: Optional[Union[str, Path]] = None,
+) -> List[Dict[str, Any]]:
+    """Aggregate event counts by event_type for distribution charts."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return []
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT event_type, COUNT(*) AS count
+            FROM raw_events
+            GROUP BY event_type
+            ORDER BY count DESC;
+            """
+        )
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_sessions_timeline(
+    limit: Optional[Union[int, str, Path]] = 100,
+    db_path: Optional[Union[str, Path]] = None,
+) -> List[Dict[str, Any]]:
+    """Aggregate session counts by timestamp bucket for time-series charts.
+
+    Supports calling with:
+      - get_sessions_timeline(limit=50, db_path=path)
+      - get_sessions_timeline(db_path)
+      - get_sessions_timeline()
+    """
+    actual_limit = 100
+    target_path = DB_PATH
+
+    if isinstance(limit, (str, Path)):
+        target_path = Path(limit)
+        if isinstance(db_path, int):
+            actual_limit = db_path
+    else:
+        if isinstance(limit, int):
+            actual_limit = limit
+        if db_path is not None:
+            target_path = Path(db_path)
+
+    online, _ = check_database_status(target_path)
+    if not online:
+        return []
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT substr(start_time, 1, 13) || ':00' AS time_bucket,
+                   COUNT(*) AS session_count,
+                   SUM(CASE WHEN predicted_label = 'MALICIOUS' THEN 1 ELSE 0 END) AS malicious_count,
+                   SUM(CASE WHEN predicted_label = 'SUSPICIOUS' THEN 1 ELSE 0 END) AS suspicious_count,
+                   SUM(CASE WHEN predicted_label = 'BENIGN' THEN 1 ELSE 0 END) AS benign_count
+            FROM sessions
+            WHERE start_time IS NOT NULL AND start_time != ''
+            GROUP BY time_bucket
+            ORDER BY time_bucket ASC
+            LIMIT ?;
+            """,
+            (actual_limit,),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_system_health(
+    db_path: Optional[Union[str, Path]] = None,
+    hmac_key_path: Optional[Union[str, Path]] = None,
+    model_path: Optional[Union[str, Path]] = None,
+    log_path: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Safely inspect health status of system components without exposing secrets.
+
+    Guarantees:
+      - Does not execute shell commands or access Docker daemon.
+      - Does not display HMAC key contents, bytes, exact length, or full local paths.
+      - Read-only checks of file existence and SQLite table counts.
+    """
+    target_db = Path(db_path) if db_path is not None else DB_PATH
+    target_key = Path(hmac_key_path) if hmac_key_path is not None else HMAC_KEY_PATH
+    target_model = Path(model_path) if model_path is not None else MODEL_PATH
+    target_log = Path(log_path) if log_path is not None else COWRIE_LOG_PATH
+
+    health: Dict[str, Any] = {
+        "database": {"status": "Unavailable", "component": "SQLite Store", "details": {}},
+        "hmac_key": {"status": "Unavailable", "component": "HMAC Security Key"},
+        "ml_model": {"status": "Unavailable", "component": "Classifier Artifact", "metadata_status": "Unavailable"},
+        "ingestion": {"status": "Unavailable", "component": "Cowrie Log Source", "watermark_offset": None},
+        "container": {"status": "Unavailable", "component": "Sensor Container", "note": "Not checked (Docker socket access restricted by design)"},
+    }
+
+    # 1. Database Health
+    db_online, db_msg = check_database_status(target_db)
+    if db_online:
+        health["database"]["status"] = "Available"
+        conn = get_connection(target_db)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) AS c FROM raw_events;")
+            raw_c = cur.fetchone()["c"]
+            cur.execute("SELECT COUNT(*) AS c FROM sessions;")
+            sess_c = cur.fetchone()["c"]
+            cur.execute("SELECT COUNT(*) AS c FROM alerts;")
+            alt_c = cur.fetchone()["c"]
+            cur.execute("SELECT COUNT(*) AS c FROM system_state;")
+            state_c = cur.fetchone()["c"]
+
+            health["database"]["details"] = {
+                "raw_events_count": raw_c,
+                "sessions_count": sess_c,
+                "alerts_count": alt_c,
+                "system_state_count": state_c,
+            }
+
+            # Ingestion watermark offset from system_state
+            cur.execute("SELECT key, value, updated_at FROM system_state WHERE key LIKE 'cowrie_log_offset:%' ORDER BY updated_at DESC LIMIT 1;")
+            offset_row = cur.fetchone()
+            if offset_row:
+                health["ingestion"]["watermark_offset"] = offset_row["value"]
+                health["ingestion"]["last_synced"] = offset_row["updated_at"]
+        finally:
+            conn.close()
+    else:
+        health["database"]["details"] = {"error": db_msg}
+
+    # 2. HMAC Key Health (Strictly check existence and valid 32-byte size without revealing bytes or length)
+    try:
+        if target_key.exists() and target_key.is_file() and target_key.stat().st_size == 32:
+            health["hmac_key"]["status"] = "Available"
+        elif target_key.exists():
+            health["hmac_key"]["status"] = "Invalid / Corrupted"
+        else:
+            health["hmac_key"]["status"] = "Unavailable"
+    except Exception:
+        health["hmac_key"]["status"] = "Error"
+
+    # 3. Model Health
+    try:
+        if target_model.exists() and target_model.is_file():
+            health["ml_model"]["status"] = "Available"
+        meta_p = target_model.with_suffix(".json")
+        if meta_p.exists() and meta_p.is_file():
+            health["ml_model"]["metadata_status"] = "Available"
+    except Exception:
+        pass
+
+    # 4. Ingestion Log Source Health (Check existence and readability without dumping contents)
+    try:
+        if target_log.exists() and os.access(str(target_log), os.R_OK):
+            health["ingestion"]["status"] = "Available"
+        elif target_log.exists():
+            health["ingestion"]["status"] = "Unreadable (Permission Denied)"
+        else:
+            health["ingestion"]["status"] = "Unavailable (Log File Missing)"
+    except Exception:
+        health["ingestion"]["status"] = "Error"
+
+    return health
+
+
+

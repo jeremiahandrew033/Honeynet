@@ -1,0 +1,130 @@
+export interface OverviewMetrics {
+  total_events: number;
+  total_sessions: number;
+  active_sessions: number;
+  total_alerts: number;
+  critical_alerts: number;
+  malicious_sessions: number;
+  suspicious_sessions: number;
+}
+
+export interface OverviewData {
+  metrics: OverviewMetrics;
+  unique_attackers: number;
+}
+
+export interface TimelineBucket {
+  time_bucket: string;
+  session_count: number;
+  malicious_count: number;
+  suspicious_count: number;
+  benign_count: number;
+}
+
+export interface LiveEvent {
+  id: number;
+  event_id: string;
+  session_id: string;
+  timestamp: string;
+  event_type: string;
+  source_ip: string;
+  source_port: number;
+  sensor: string;
+  created_at: string;
+}
+
+export interface SessionRecord {
+  session_id: string;
+  sensor: string;
+  start_time: string;
+  end_time: string;
+  source_ip: string;
+  source_port: number;
+  protocol: string;
+  status: 'active' | 'closed';
+  duration_sec: number;
+  login_attempts: number;
+  login_successes: number;
+  commands_count: number;
+  downloads_count: number;
+  has_suspicious_tool: number;
+  has_root_attempt: number;
+  has_recon_command: number;
+  predicted_label: 'BENIGN' | 'SUSPICIOUS' | 'MALICIOUS' | null;
+  ml_score: number | null;
+  updated_at: string;
+}
+
+export interface AttackerSummary {
+  source_ip: string;
+  session_count: number;
+  total_login_attempts: number;
+  total_commands: number;
+  total_downloads: number;
+  has_malicious: number;
+  max_ml_score: number | null;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface EventTypeDistribution {
+  event_type: string;
+  count: number;
+}
+
+export interface AlertRecord {
+  id: number;
+  alert_type: string;
+  severity: 'CRITICAL' | 'HIGH' | 'WARNING' | 'INFO';
+  session_id: string;
+  source_ip: string;
+  fingerprint: string;
+  details: string;
+  timestamp: string;
+  created_at: string;
+}
+
+export interface MLPerformanceData {
+  available: boolean;
+  disclaimer: string;
+  message?: string;
+  error?: string;
+  hyperparameters?: Record<string, unknown>;
+  feature_names?: string[];
+  classification_report?: Record<string, {
+    precision: number;
+    recall: number;
+    'f1-score': number;
+    support: number;
+  }>;
+  trained_at?: string;
+}
+
+export interface SystemHealthData {
+  database: {
+    status: string;
+    component: string;
+    details: Record<string, unknown>;
+  };
+  hmac_key: {
+    status: string;
+    component: string;
+  };
+  ml_model: {
+    status: string;
+    component: string;
+    metadata_status: string;
+  };
+  ingestion: {
+    status: string;
+    component: string;
+    watermark_offset: string | null;
+    last_synced?: string;
+  };
+  container: {
+    status: string;
+    component: string;
+    note: string;
+  };
+}
+

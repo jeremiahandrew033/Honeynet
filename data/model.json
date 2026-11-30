@@ -1,0 +1,26 @@
+{
+  "model_type": "RandomForestClassifier",
+  "hyperparameters": {
+    "n_estimators": 100,
+    "max_depth": 8,
+    "class_weight": "balanced",
+    "random_state": 42
+  },
+  "feature_names": [
+    "duration_sec",
+    "login_attempts",
+    "login_successes",
+    "commands_count",
+    "downloads_count",
+    "has_suspicious_tool",
+    "has_root_attempt",
+    "has_recon_command"
+  ],
+  "classes": [
+    "BENIGN",
+    "MALICIOUS",
+    "SUSPICIOUS"
+  ],
+  "dataset_origin": "SYNTHETIC_BENCHMARK_ONLY",
+  "calibration_note": "Scores from predict_proba are uncalibrated model decision scores, not true probabilities."
+}

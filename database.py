@@ -1,0 +1,232 @@
+"""Database management and schema definition for Intelligent Honeypot System."""
+
+import sqlite3
+from pathlib import Path
+from typing import Optional, Union
+
+from config import DB_PATH
+
+
+def get_connection(
+    db_path: Optional[Union[str, Path]] = None,
+    timeout: float = 30.0,
+) -> sqlite3.Connection:
+    """Return a configured SQLite database connection.
+
+    Ensures the parent directory exists, sets busy timeout, enables foreign keys,
+    row factory, and Write-Ahead Logging (WAL) mode for high-concurrency non-blocking reads.
+    """
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(str(target_path), timeout=timeout)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    # WAL mode enables concurrent readers while writing, preventing 'database is locked' errors
+    # (Skip memory/temporary databases where WAL is not applicable)
+    if str(target_path) != ":memory:" and not str(target_path).startswith("file:"):
+        try:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+        except sqlite3.OperationalError:
+            pass
+    return conn
+
+
+def migrate_sessions_table(conn: sqlite3.Connection) -> None:
+    """Safely and idempotently adds missing feature columns to the sessions table."""
+    cursor = conn.cursor()
+    cursor.execute("PRAGMA table_info(sessions);")
+    existing_cols = {row["name"] for row in cursor.fetchall()}
+
+    columns_to_add = [
+        ("duration_sec", "REAL DEFAULT 0.0"),
+        ("login_attempts", "INTEGER DEFAULT 0"),
+        ("login_successes", "INTEGER DEFAULT 0"),
+        ("commands_count", "INTEGER DEFAULT 0"),
+        ("downloads_count", "INTEGER DEFAULT 0"),
+        ("has_suspicious_tool", "INTEGER DEFAULT 0"),
+        ("has_root_attempt", "INTEGER DEFAULT 0"),
+        ("has_recon_command", "INTEGER DEFAULT 0"),
+        ("predicted_label", "TEXT DEFAULT NULL"),
+        ("ml_score", "REAL DEFAULT NULL"),
+    ]
+
+    for col_name, col_def in columns_to_add:
+        if col_name not in existing_cols:
+            cursor.execute(f"ALTER TABLE sessions ADD COLUMN {col_name} {col_def};")
+
+
+def init_db(db_path: Optional[Union[str, Path]] = None) -> None:
+    """Initialize SQLite database tables and indexes safely.
+
+    Tables:
+      - raw_events: Stores raw ingested Cowrie events with unique event_id constraint.
+      - sessions: Tracks individual attacker sessions, lifecycle, and behavioral features.
+      - alerts: Records generated security alerts with deduplication constraint.
+      - system_state: Key-value runtime state tracker (e.g., ingestion watermarks).
+    """
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.cursor()
+
+        # 1. raw_events table
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS raw_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL UNIQUE,
+                session_id TEXT NOT NULL,
+                timestamp TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                source_ip TEXT,
+                source_port INTEGER,
+                sensor TEXT,
+                raw_payload TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_raw_events_session_id ON raw_events(session_id);"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_raw_events_timestamp ON raw_events(timestamp);"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_raw_events_source_ip ON raw_events(source_ip);"
+        )
+
+        # 2. sessions table
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id TEXT PRIMARY KEY,
+                sensor TEXT,
+                start_time TEXT NOT NULL,
+                end_time TEXT,
+                source_ip TEXT,
+                source_port INTEGER,
+                protocol TEXT DEFAULT 'ssh',
+                status TEXT DEFAULT 'active',
+                duration_sec REAL DEFAULT 0.0,
+                login_attempts INTEGER DEFAULT 0,
+                login_successes INTEGER DEFAULT 0,
+                commands_count INTEGER DEFAULT 0,
+                downloads_count INTEGER DEFAULT 0,
+                has_suspicious_tool INTEGER DEFAULT 0,
+                has_root_attempt INTEGER DEFAULT 0,
+                has_recon_command INTEGER DEFAULT 0,
+                predicted_label TEXT DEFAULT NULL,
+                ml_score REAL DEFAULT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_source_ip ON sessions(source_ip);"
+        )
+
+        # Migrate sessions table if it was previously created without the feature columns
+        migrate_sessions_table(conn)
+
+        # 3. alerts table
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alert_type TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                session_id TEXT,
+                source_ip TEXT,
+                fingerprint TEXT NOT NULL UNIQUE,
+                details TEXT,
+                timestamp TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_alerts_timestamp ON alerts(timestamp);"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity);"
+        )
+
+        # 4. system_state table
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS system_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+
+        # 5. operators table (Argon2id password hashing, roles, TOTP, lockout)
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS operators (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('admin', 'analyst', 'viewer')),
+                totp_secret TEXT DEFAULT NULL,
+                totp_enabled INTEGER NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+                locked_until TEXT DEFAULT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_operators_username ON operators(username);"
+        )
+
+        # 6. operator_sessions table (SHA-256 session token hashes, sliding expiry)
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS operator_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operator_id INTEGER NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+                session_token_hash TEXT NOT NULL UNIQUE,
+                user_agent TEXT,
+                ip_address TEXT,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+                last_seen_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON operator_sessions(session_token_hash);"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON operator_sessions(expires_at);"
+        )
+
+        # 7. auth_audit_log table (Immutable security & authentication event records)
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auth_audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                username TEXT,
+                ip_address TEXT,
+                user_agent TEXT,
+                details TEXT,
+                timestamp TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auth_audit_timestamp ON auth_audit_log(timestamp);"
+        )
+
+        conn.commit()
+    finally:
+        conn.close()
