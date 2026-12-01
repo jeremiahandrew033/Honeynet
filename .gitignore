@@ -30,3 +30,40 @@ logs/*.log
 .coverage
 htmlcov/
 
+# Local secrets and environment overrides
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+.hmac_key
+
+# SQLite databases and transient journal files
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+
+# Honeypot runtime data (preserve explicitly tracked model artifacts)
+data/*
+!data/model.joblib
+!data/model.json
+!data/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# Local tooling and generated frontend files
+node_modules/
+*.tsbuildinfo
+.vite/
+.mypy_cache/
+.ruff_cache/
+coverage/
