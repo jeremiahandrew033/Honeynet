@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import {
   ShieldAlert,
   Activity,
@@ -10,8 +10,13 @@ import {
   HeartPulse,
   RefreshCw,
   LogOut,
-  ShieldCheck,
   Download,
+  Search,
+  PanelLeftClose,
+  PanelLeft,
+  ChevronRight,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import {
   fetchOverview,
@@ -29,8 +34,9 @@ import {
   getExportUrl,
 } from './api';
 import { LoginView } from './LoginView';
-import { AnimatedCounter, MotionCard, PulsingBadge } from './MotionPrimitives';
-import { motion, AnimatePresence } from 'motion/react';
+import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
+import { BlackgridWorkspace } from './BlackgridWorkspace';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { motionTokens, pageVariants } from './motion';
 import type {
   OverviewData,
@@ -45,8 +51,6 @@ import type {
 } from './types';
 import {
   ResponsiveContainer,
-  BarChart,
-  Bar,
   XAxis,
   YAxis,
   Tooltip,
@@ -56,15 +60,21 @@ import {
 } from 'recharts';
 
 export function App() {
+  const prefersReduced = useReducedMotion();
   const [operator, setOperator] = useState<{ username: string; role: string } | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [activeTab, setActiveTab] = useState<string>('overview');
   const [lastSync, setLastSync] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(true);
+  const [cmdOpen, setCmdOpen] = useState<boolean>(false);
+  const [cmdSearch, setCmdSearch] = useState<string>('');
+  const [commandCenterMode, setCommandCenterMode] = useState<boolean>(false);
+  const [isLivePaused, setIsLivePaused] = useState<boolean>(false);
 
   // Data states
   const [overview, setOverview] = useState<OverviewData | null>(null);
-  const [timeline, setTimeline] = useState<TimelineBucket[]>([]);
+  const [_timeline, setTimeline] = useState<TimelineBucket[]>([]);
   const [events, setEvents] = useState<LiveEvent[]>([]);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [sessionDetail, setSessionDetail] = useState<{ session: SessionRecord; events: LiveEvent[] } | null>(null);
@@ -80,8 +90,7 @@ export function App() {
   const [sessionLabelFilter, setSessionLabelFilter] = useState<string>('ALL');
   const [alertSeverityFilter, setAlertSeverityFilter] = useState<string>('ALL');
 
-
-  const loadAllData = async () => {
+  const loadAllData = useCallback(async () => {
     setLoading(true);
     try {
       const [ov, tl, ev, sess, att, dist, alt, ml, hl] = await Promise.all([
@@ -111,10 +120,9 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    // Check initial authentication state
     fetchCurrentUser()
       .then((res) => {
         setOperator(res.operator);
@@ -126,8 +134,31 @@ export function App() {
       .finally(() => {
         setCheckingAuth(false);
       });
-  }, []);
 
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+      }
+      if (e.key === 'Escape') {
+        setCmdOpen(false);
+        setCommandCenterMode(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [loadAllData]);
+
+  // Real telemetry polling when live stream is active
+  useEffect(() => {
+    if (!operator || isLivePaused) return;
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadAllData();
+      }
+    }, 8000);
+    return () => clearInterval(intervalId);
+  }, [operator, isLivePaused, loadAllData]);
 
   const handleLogout = async () => {
     await logout();
@@ -143,34 +174,35 @@ export function App() {
     }
   };
 
+  const toggleFullscreenCommandCenter = () => {
+    setCommandCenterMode((prev) => !prev);
+  };
+
   if (checkingAuth) {
     return (
-      <div style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        height: '100vh',
-        backgroundColor: '#06090e',
-        color: '#94a3b8',
-        fontSize: '13px',
-        gap: '12px'
-      }}>
-        <div style={{
-          width: '36px',
-          height: '36px',
-          borderRadius: '8px',
-          background: 'linear-gradient(135deg, #0ea5e9 0%, #06b6d4 100%)',
+      <div
+        className="blackgrid-bg"
+        style={{
           display: 'flex',
+          flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
-          color: '#fff',
-          boxShadow: '0 0 16px rgba(14, 165, 233, 0.4)'
-        }}>
-          <ShieldAlert size={20} />
-        </div>
-        <div style={{ fontFamily: 'monospace', letterSpacing: '0.08em', color: '#06b6d4', fontSize: '11px', textTransform: 'uppercase' }}>
-          HONEYNET // Verifying Operator Credentials...
+          height: '100vh',
+          color: '#8CA6B8',
+          gap: '14px',
+        }}
+      >
+        <HoneynetLogo size={48} animated={true} />
+        <div
+          className="mono"
+          style={{
+            letterSpacing: '0.12em',
+            color: '#00D9FF',
+            fontSize: '11px',
+            textTransform: 'uppercase',
+          }}
+        >
+          HONEYNET // VERIFYING OPERATOR CLEARANCE...
         </div>
       </div>
     );
@@ -187,386 +219,430 @@ export function App() {
     );
   }
 
-  const navItems = [
-    { id: 'overview', label: 'Overview', icon: BarChart3 },
-    { id: 'live-events', label: 'Live Monitoring', icon: Activity },
-    { id: 'threat-detection', label: 'Threat Detection', icon: Radar },
-    { id: 'attackers', label: 'Attacker Analysis', icon: Users },
-    { id: 'analytics', label: 'Attack Analytics', icon: ShieldAlert },
-    { id: 'alerts', label: 'Security Alerts', icon: Bell },
-    { id: 'ml-perf', label: 'ML Performance', icon: Cpu },
-    { id: 'system-health', label: 'System Health', icon: HeartPulse },
+  const dbOnline = healthData?.database.status === 'Available';
+  const mlOnline = healthData?.ml_model.status === 'Available';
+  const logOnline = healthData?.ingestion.status === 'Available';
+
+  const navCategories = [
+    {
+      title: 'COMMAND',
+      items: [
+        { id: 'overview', label: 'Blackgrid Core', icon: BarChart3 },
+        { id: 'live-events', label: 'Live Telemetry', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
+        { id: 'threat-detection', label: 'Session Drill', icon: Radar },
+      ],
+    },
+    {
+      title: 'INTELLIGENCE',
+      items: [
+        { id: 'attackers', label: 'Threat Origins', icon: Users },
+        { id: 'analytics', label: 'Behavior Matrix', icon: ShieldAlert },
+        {
+          id: 'alerts',
+          label: 'Security Alerts',
+          icon: Bell,
+          badge: alerts.filter((a) => a.severity === 'CRITICAL').length > 0 ? 'CRIT' : undefined,
+        },
+      ],
+    },
+    {
+      title: 'DIAGNOSTICS',
+      items: [
+        { id: 'ml-perf', label: 'ML Classifier', icon: Cpu },
+        { id: 'system-health', label: 'System Health', icon: HeartPulse },
+      ],
+    },
   ];
 
+  const allNavItems = navCategories.flatMap((c) => c.items);
+  const filteredCmdItems = allNavItems.filter(
+    (item) =>
+      item.label.toLowerCase().includes(cmdSearch.toLowerCase()) ||
+      item.id.toLowerCase().includes(cmdSearch.toLowerCase())
+  );
+
   return (
-    <div className="app-container">
-      {/* Sidebar Navigation */}
-      <aside className="soc-sidebar">
+    <div className="app-container blackgrid-bg">
+      <div className="fui-scanlines" />
+
+      {/* Compact Collapsible Sidebar (66px collapsed / 224px expanded) */}
+      <motion.aside
+        className={`soc-sidebar ${sidebarCollapsed ? 'collapsed' : 'expanded'}`}
+        initial={false}
+        animate={{ width: sidebarCollapsed ? 66 : 224 }}
+        transition={prefersReduced ? { duration: 0 } : motionTokens.spring.snappy}
+      >
         <div className="soc-brand">
-          <div className="soc-brand-icon">
-            <ShieldAlert size={16} />
+          <div className="soc-brand-main">
+            <HoneynetLogo size={28} animated={!prefersReduced} />
+            {!sidebarCollapsed && (
+              <div className="soc-brand-text">
+                <span className="soc-brand-title">
+                  HONEYNET <span className="soc-brand-badge">BG</span>
+                </span>
+                <span className="soc-brand-sub">Cyber Intel SOC</span>
+              </div>
+            )}
           </div>
-          <div className="soc-brand-text">
-            <span className="soc-brand-title">HONEYNET</span>
-            <span className="soc-brand-sub">Intelligent Security Operations Center</span>
-          </div>
+          <button
+            type="button"
+            className="soc-toggle-btn"
+            onClick={() => setSidebarCollapsed((p) => !p)}
+            title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
+          </button>
         </div>
 
-        <nav className="soc-nav">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <motion.div
-                key={item.id}
-                className={`soc-nav-item ${isActive ? 'active' : ''}`}
-                onClick={() => setActiveTab(item.id)}
-                whileHover={{ x: 3 }}
-                whileTap={{ scale: 0.98 }}
-                transition={{ duration: motionTokens.duration.micro }}
-                style={{ position: 'relative' }}
-              >
-                {isActive && (
-                  <motion.div
-                    layoutId="activeNavIndicator"
-                    style={{
-                      position: 'absolute',
-                      left: 0,
-                      top: '20%',
-                      bottom: '20%',
-                      width: '3px',
-                      backgroundColor: '#0ea5e9',
-                      borderRadius: '0 2px 2px 0',
-                      boxShadow: '0 0 8px #0ea5e9',
-                    }}
-                    transition={{ type: 'spring', stiffness: 350, damping: 30 }}
-                  />
-                )}
-                <Icon className="soc-nav-icon" />
-                <span>{item.label}</span>
-              </motion.div>
-            );
-          })}
+        <nav className="soc-nav-container" aria-label="Primary SOC Navigation">
+          {navCategories.map((cat) => (
+            <div key={cat.title} className="soc-nav-group">
+              {!sidebarCollapsed && <div className="soc-nav-section-title">{cat.title}</div>}
+              {cat.items.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <motion.button
+                    type="button"
+                    key={item.id}
+                    className={`soc-nav-item ${isActive ? 'active' : ''}`}
+                    onClick={() => setActiveTab(item.id)}
+                    whileTap={prefersReduced ? undefined : { scale: 0.98 }}
+                    title={sidebarCollapsed ? item.label : undefined}
+                    style={{ background: isActive ? undefined : 'transparent', textAlign: 'left', width: '100%' }}
+                  >
+                    {isActive && (
+                      <motion.div
+                        layoutId="activeNavIndicator"
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          top: '12%',
+                          bottom: '12%',
+                          width: '3px',
+                          backgroundColor: '#00D9FF',
+                          boxShadow: '0 0 8px #00D9FF',
+                        }}
+                        transition={prefersReduced ? { duration: 0 } : motionTokens.spring.snappy}
+                      />
+                    )}
+                    <Icon className="soc-nav-icon" />
+                    {!sidebarCollapsed && (
+                      <>
+                        <span style={{ flex: 1 }}>{item.label}</span>
+                        {item.badge && <span className="soc-nav-badge">{item.badge}</span>}
+                      </>
+                    )}
+                  </motion.button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="soc-sidebar-footer">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '8px', marginBottom: '8px', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <ShieldCheck size={14} style={{ color: operator.role === 'admin' ? '#ef4444' : '#0ea5e9' }} />
-              <div style={{ fontSize: '11px', fontWeight: 600, color: '#f1f5f9' }}>{operator.username}</div>
+          <div className="soc-operator-card" title={`${operator.username} (${operator.role})`}>
+            <div className="soc-operator-avatar">
+              {operator.username.substring(0, 2).toUpperCase()}
             </div>
-            <span style={{ fontSize: '9.5px', textTransform: 'uppercase', padding: '1px 5px', borderRadius: '3px', background: 'rgba(14, 165, 233, 0.15)', color: '#38bdf8', fontFamily: 'monospace' }}>
-              {operator.role}
-            </span>
+            {!sidebarCollapsed && (
+              <div className="soc-operator-info" style={{ flex: 1 }}>
+                <span className="soc-operator-name">{operator.username}</span>
+                <span className="soc-operator-role">{operator.role}</span>
+              </div>
+            )}
           </div>
 
-          <div className="soc-telemetry-item">
-            <span>Database:</span>
-            <span className="soc-telemetry-val" style={{ color: '#10b981' }}>ONLINE</span>
-          </div>
-          <div className="soc-telemetry-item">
-            <span>Interface:</span>
-            <span className="soc-telemetry-val">Read-Only</span>
-          </div>
+          {!sidebarCollapsed && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+              <div className="soc-telemetry-item">
+                <span>DATABASE:</span>
+                <span className="soc-telemetry-val" style={{ color: dbOnline ? '#00FF9C' : '#FF3158' }}>
+                  {healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : 'SYNCING'}
+                </span>
+              </div>
+              <div className="soc-telemetry-item">
+                <span>RF ENGINE:</span>
+                <span className="soc-telemetry-val" style={{ color: mlOnline ? '#00FF9C' : '#FFB020' }}>
+                  {healthData ? (mlOnline ? 'READY' : 'UNLOADED') : 'SYNCING'}
+                </span>
+              </div>
+            </div>
+          )}
 
           <button
+            type="button"
             onClick={handleLogout}
+            className="mono"
             style={{
-              marginTop: '10px',
               width: '100%',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               gap: '6px',
               padding: '5px',
-              backgroundColor: 'rgba(239, 68, 68, 0.1)',
-              border: '1px solid rgba(239, 68, 68, 0.25)',
-              borderRadius: '4px',
-              color: '#f87171',
-              fontSize: '11px',
+              backgroundColor: 'rgba(255, 49, 88, 0.1)',
+              border: '1px solid rgba(255, 49, 88, 0.35)',
+              borderRadius: '2px',
+              color: '#FF3158',
+              fontSize: '10.5px',
+              fontWeight: 700,
               cursor: 'pointer',
             }}
+            title="Sign Out"
           >
             <LogOut size={12} />
-            <span>Sign Out</span>
+            {!sidebarCollapsed && <span>SIGN OUT</span>}
           </button>
         </div>
-      </aside>
+      </motion.aside>
 
       {/* Main Content Area */}
       <main className="soc-main">
-        {/* Top Header */}
+        {/* Slim Technical HUD Header */}
         <header className="soc-header">
           <div className="soc-header-left">
-            <span className="soc-tag soc-tag-primary">HONEYNET CORE</span>
-            <span className="soc-tag soc-tag-success" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-              <PulsingBadge color="#10b981" size={6} />
-              <span>SENSOR ONLINE</span>
-            </span>
-            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              Intelligent Security Operations Center Telemetry
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span className="mono" style={{ fontSize: '12px', fontWeight: 800, color: '#fff', letterSpacing: '0.1em' }}>
+                HONEYNET // BLACKGRID
+              </span>
+              <span className={`soc-tag ${dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
+                <PulsingBadge color={dbOnline ? '#00FF9C' : '#FF3158'} size={5} />
+                <span>DB: {healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : '...'}</span>
+              </span>
+              <span className={`soc-tag ${logOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
+                <span>LOG: {healthData ? (logOnline ? 'AVAILABLE' : 'UNAVAILABLE') : '...'}</span>
+              </span>
+              <span className={`soc-tag ${mlOnline ? 'soc-tag-success' : 'soc-tag-warning'}`}>
+                <span>RF: {healthData ? (mlOnline ? 'LOADED' : 'MISSING') : '...'}</span>
+              </span>
+            </div>
+
+            <button type="button" className="soc-cmd-btn" onClick={() => setCmdOpen(true)} style={{ whiteSpace: 'nowrap' }}>
+              <Search size={12} />
+              <span>SEARCH</span>
+              <span className="soc-kbd">Ctrl+K</span>
+            </button>
           </div>
 
           <div className="soc-header-right">
-            <span>SYNC: {lastSync}</span>
-            <button className="soc-btn-refresh" onClick={loadAllData} disabled={loading}>
+            <UtcClock />
+            <span className="soc-tag soc-tag-primary" style={{ textTransform: 'uppercase' }}>
+              {operator.username} [{operator.role}]
+            </span>
+            <button
+              type="button"
+              onClick={toggleFullscreenCommandCenter}
+              className="soc-btn-refresh"
+              style={{ borderColor: 'rgba(0, 217, 255, 0.45)', color: '#00D9FF' }}
+              title="Toggle Fullscreen Command Center"
+            >
+              <Maximize2 size={12} />
+              <span>FULLSCREEN</span>
+            </button>
+            <button type="button" className="soc-btn-refresh" onClick={loadAllData} disabled={loading} title={`Last synced: ${lastSync || 'Pending'}`}>
               <RefreshCw size={12} className={loading ? 'spin' : ''} />
-              <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
+              <span>{loading ? 'SYNCING' : 'SYNC'}</span>
             </button>
           </div>
         </header>
 
+        {/* Global Command Palette Modal (Ctrl+K) */}
+        <AnimatePresence>
+          {cmdOpen && (
+            <motion.div
+              className="cmd-modal-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setCmdOpen(false)}
+            >
+              <motion.div
+                className="cmd-modal"
+                initial={{ scale: 0.97, opacity: 0, y: -8 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.97, opacity: 0, y: -8 }}
+                transition={{ duration: 0.16 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <span className="hud-corner-bracket hud-top-left" />
+                <span className="hud-corner-bracket hud-top-right" />
+                <span className="hud-corner-bracket hud-bottom-left" />
+                <span className="hud-corner-bracket hud-bottom-right" />
+                <input
+                  type="text"
+                  className="cmd-search-input"
+                  placeholder="Jump to module or execute workspace action..."
+                  autoFocus
+                  value={cmdSearch}
+                  onChange={(e) => setCmdSearch(e.target.value)}
+                />
+                <div className="cmd-list">
+                  {filteredCmdItems.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`cmd-item ${activeTab === item.id ? 'selected' : ''}`}
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setCmdOpen(false);
+                          setCmdSearch('');
+                        }}
+                      >
+                        <Icon size={14} style={{ color: '#00D9FF' }} />
+                        <span style={{ flex: 1 }}>{item.label}</span>
+                        <ChevronRight size={13} style={{ color: '#526B7D' }} />
+                      </div>
+                    );
+                  })}
+                  <div
+                    className="cmd-item"
+                    onClick={() => {
+                      setCmdOpen(false);
+                      setCommandCenterMode((p) => !p);
+                    }}
+                  >
+                    <Maximize2 size={14} style={{ color: '#00FF9C' }} />
+                    <span style={{ flex: 1 }}>Toggle Fullscreen Command Center</span>
+                    <span className="soc-kbd">FUI</span>
+                  </div>
+                  <div
+                    className="cmd-item"
+                    onClick={() => {
+                      setCmdOpen(false);
+                      loadAllData();
+                    }}
+                  >
+                    <RefreshCw size={14} style={{ color: '#00D9FF' }} />
+                    <span style={{ flex: 1 }}>Force Telemetry Resync</span>
+                    <span className="soc-kbd">API</span>
+                  </div>
+                  {filteredCmdItems.length === 0 && (
+                    <div className="mono" style={{ padding: '20px', textAlign: 'center', color: '#526B7D', fontSize: '11px' }}>
+                      NO MATCHING COMMANDS
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Fullscreen Command Center Mode */}
+        <AnimatePresence>
+          {commandCenterMode && (
+            <motion.div
+              className="command-center-overlay blackgrid-bg"
+              initial={{ opacity: 0, scale: 0.99 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.99 }}
+              transition={{ duration: 0.22 }}
+            >
+              <div className="fui-scanlines" />
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '6px 12px',
+                  border: '1px solid rgba(0, 217, 255, 0.3)',
+                  background: 'rgba(6, 13, 20, 0.94)',
+                  flexShrink: 0,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <HoneynetLogo size={26} animated={!prefersReduced} />
+                  <span className="mono" style={{ fontSize: '13px', fontWeight: 800, color: '#fff', letterSpacing: '0.1em' }}>
+                    HONEYNET // BLACKGRID FULLSCREEN COMMAND CENTER
+                  </span>
+                  <span className={`soc-tag ${dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
+                    DB: {dbOnline ? 'ONLINE' : 'OFFLINE'}
+                  </span>
+                  <span className={`soc-tag ${mlOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
+                    RF: {mlOnline ? 'LOADED' : 'UNLOADED'}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <UtcClock />
+                  <button
+                    type="button"
+                    onClick={loadAllData}
+                    disabled={loading}
+                    className="soc-btn-refresh"
+                  >
+                    <RefreshCw size={12} className={loading ? 'spin' : ''} />
+                    <span>SYNC</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCommandCenterMode(false)}
+                    className="soc-btn-refresh"
+                    style={{
+                      borderColor: 'rgba(255, 49, 88, 0.5)',
+                      color: '#FF3158',
+                      background: 'rgba(255, 49, 88, 0.12)',
+                    }}
+                  >
+                    <Minimize2 size={12} />
+                    <span>EXIT FULLSCREEN [ESC]</span>
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <BlackgridWorkspace
+                  overview={overview}
+                  events={events}
+                  sessions={sessions}
+                  attackers={attackers}
+                  alerts={alerts}
+                  healthData={healthData}
+                  sessionDetail={sessionDetail}
+                  onSelectSession={handleSelectSession}
+                  onCloseSessionDetail={() => setSessionDetail(null)}
+                  isLivePaused={isLivePaused}
+                  onToggleLivePause={() => setIsLivePaused((p) => !p)}
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Viewport Router */}
-        <div className="soc-content">
+        <div className={`soc-content ${activeTab === 'overview' ? 'blackgrid-viewport' : ''}`}>
           <AnimatePresence mode="wait">
             <motion.div
               key={activeTab}
-              variants={pageVariants}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              style={{ width: '100%' }}
+              variants={prefersReduced ? undefined : pageVariants}
+              initial={prefersReduced ? false : 'initial'}
+              animate={prefersReduced ? false : 'animate'}
+              exit={prefersReduced ? undefined : 'exit'}
+              style={{
+                width: '100%',
+                height: activeTab === 'overview' ? '100%' : 'auto',
+                minHeight: 0,
+              }}
             >
-              {/* TAB 1: OVERVIEW */}
+              {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
               {activeTab === 'overview' && (
-            <div>
-              <div className="soc-page-header">
-                <h1 className="soc-title">Operational Overview</h1>
-                <p className="soc-subtitle">Real-time threat intelligence and sensor telemetry aggregated from the active database</p>
-              </div>
-
-              {/* 5 KPI Cards */}
-              <div className="soc-kpi-grid">
-                <MotionCard className="soc-kpi-card">
-                  <div className="soc-kpi-bar" style={{ background: '#06b6d4' }}></div>
-                  <div className="soc-kpi-label">Ingested Events</div>
-                  <div className="soc-kpi-val">
-                    <AnimatedCounter value={overview?.metrics.total_events ?? 0} />
-                  </div>
-                  <div className="soc-kpi-sub">Verified Cowrie events</div>
-                </MotionCard>
-
-                <MotionCard className="soc-kpi-card">
-                  <div className="soc-kpi-bar" style={{ background: '#0ea5e9' }}></div>
-                  <div className="soc-kpi-label">Total Sessions</div>
-                  <div className="soc-kpi-val">
-                    <AnimatedCounter value={overview?.metrics.total_sessions ?? 0} />
-                  </div>
-                  <div className="soc-kpi-sub">
-                    <span style={{ color: '#38bdf8' }}>{overview?.metrics.active_sessions ?? 0} active</span> •{' '}
-                    {(overview?.metrics.total_sessions ?? 0) - (overview?.metrics.active_sessions ?? 0)} closed
-                  </div>
-                </MotionCard>
-
-                <MotionCard className="soc-kpi-card">
-                  <div className="soc-kpi-bar" style={{ background: (overview?.metrics.critical_alerts ?? 0) > 0 ? '#ef4444' : '#f59e0b' }}></div>
-                  <div className="soc-kpi-label">Security Alerts</div>
-                  <div className="soc-kpi-val">
-                    <AnimatedCounter value={overview?.metrics.total_alerts ?? 0} />
-                  </div>
-                  <div className="soc-kpi-sub">
-                    <span style={{ color: '#f87171' }}>{overview?.metrics.critical_alerts ?? 0} critical</span> generated
-                  </div>
-                </MotionCard>
-
-                <MotionCard className="soc-kpi-card">
-                  <div className="soc-kpi-bar" style={{ background: (overview?.metrics.malicious_sessions ?? 0) > 0 ? '#ef4444' : '#10b981' }}></div>
-                  <div className="soc-kpi-label">Flagged Threats</div>
-                  <div className="soc-kpi-val">
-                    <AnimatedCounter value={overview?.metrics.malicious_sessions ?? 0} />
-                  </div>
-                  <div className="soc-kpi-sub">
-                    <span style={{ color: '#fbbf24' }}>{overview?.metrics.suspicious_sessions ?? 0} suspicious</span> sessions
-                  </div>
-                </MotionCard>
-
-                <MotionCard className="soc-kpi-card">
-                  <div className="soc-kpi-bar" style={{ background: '#06b6d4' }}></div>
-                  <div className="soc-kpi-label">Threat Origins</div>
-                  <div className="soc-kpi-val">
-                    <AnimatedCounter value={overview?.unique_attackers ?? 0} />
-                  </div>
-                  <div className="soc-kpi-sub">Distinct attacking IPs</div>
-                </MotionCard>
-              </div>
-
-              {/* Main Visuals Grid: Timeline & Threat Posture */}
-              <div className="soc-grid-2">
-                <div className="soc-panel">
-                  <div className="soc-panel-header">
-                    <span className="soc-panel-title">Session Activity Over Time</span>
-                    <span className="soc-panel-meta">UTC HOURLY BUCKETS</span>
-                  </div>
-                  {timeline.length > 0 ? (
-                    <div style={{ width: '100%', height: 210 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={timeline} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                          <XAxis dataKey="time_bucket" stroke="#64748b" fontSize={10} tickLine={false} />
-                          <YAxis stroke="#64748b" fontSize={10} tickLine={false} allowDecimals={false} />
-                          <Tooltip
-                            contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: 4, fontSize: 11 }}
-                            itemStyle={{ color: '#f8fafc' }}
-                          />
-                          <Bar dataKey="session_count" fill="#0ea5e9" radius={[2, 2, 0, 0]} />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  ) : (
-                    <div className="soc-empty">
-                      <div className="soc-empty-title">No Timeline Records</div>
-                      <div className="soc-empty-sub">Timestamped records will populate as sessions are reconstructed.</div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="soc-panel">
-                  <div className="soc-panel-header">
-                    <span className="soc-panel-title">Threat Posture Distribution</span>
-                    <span className="soc-panel-meta">ML CLASSIFICATION</span>
-                  </div>
-                  {sessions.length > 0 ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 10 }}>
-                      {(() => {
-                        const benign = sessions.filter((s) => s.predicted_label === 'BENIGN').length;
-                        const susp = sessions.filter((s) => s.predicted_label === 'SUSPICIOUS').length;
-                        const mal = sessions.filter((s) => s.predicted_label === 'MALICIOUS').length;
-                        const total = Math.max(sessions.length, 1);
-                        return (
-                          <>
-                            <div>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                                <span style={{ color: '#10b981', fontWeight: 600 }}>BENIGN</span>
-                                <span className="mono">{benign} ({(benign / total * 100).toFixed(1)}%)</span>
-                              </div>
-                              <div style={{ height: 6, background: '#1e293b', borderRadius: 3, overflow: 'hidden' }}>
-                                <div style={{ height: '100%', width: `${Math.max(benign / total * 100, 2)}%`, background: '#10b981' }}></div>
-                              </div>
-                            </div>
-
-                            <div>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                                <span style={{ color: '#f59e0b', fontWeight: 600 }}>SUSPICIOUS</span>
-                                <span className="mono">{susp} ({(susp / total * 100).toFixed(1)}%)</span>
-                              </div>
-                              <div style={{ height: 6, background: '#1e293b', borderRadius: 3, overflow: 'hidden' }}>
-                                <div style={{ height: '100%', width: `${Math.max(susp / total * 100, susp > 0 ? 2 : 0)}%`, background: '#f59e0b' }}></div>
-                              </div>
-                            </div>
-
-                            <div>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                                <span style={{ color: '#ef4444', fontWeight: 600 }}>MALICIOUS</span>
-                                <span className="mono">{mal} ({(mal / total * 100).toFixed(1)}%)</span>
-                              </div>
-                              <div style={{ height: 6, background: '#1e293b', borderRadius: 3, overflow: 'hidden' }}>
-                                <div style={{ height: '100%', width: `${Math.max(mal / total * 100, mal > 0 ? 2 : 0)}%`, background: '#ef4444' }}></div>
-                              </div>
-                            </div>
-
-                            <div style={{ fontSize: '11px', color: '#64748b', marginTop: 8, borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 8 }}>
-                              Total classified: <strong>{sessions.length}</strong> • Decision scores represent uncalibrated Random Forest tree vote ratios.
-                            </div>
-                          </>
-                        );
-                      })()}
-                    </div>
-                  ) : (
-                    <div className="soc-empty">
-                      <div className="soc-empty-title">No Classification Data</div>
-                      <div className="soc-empty-sub">Sessions will appear here once classified by the pipeline.</div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Bottom Feeds: Recent Sessions & Alerts */}
-              <div className="soc-grid-equal">
-                <div className="soc-panel">
-                  <div className="soc-panel-header">
-                    <span className="soc-panel-title">Recent Reconstructed Sessions</span>
-                    <span className="soc-panel-meta">TOP 5 ENTRIES</span>
-                  </div>
-                  {sessions.length > 0 ? (
-                    <div className="soc-table-wrapper">
-                      <table className="soc-table">
-                        <thead>
-                          <tr>
-                            <th>Session</th>
-                            <th>IP</th>
-                            <th>Status</th>
-                            <th>Cmds</th>
-                            <th>Label</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {sessions.slice(0, 5).map((s) => (
-                            <tr key={s.session_id}>
-                              <td className="mono" style={{ color: '#38bdf8' }}>{s.session_id.substring(0, 10)}...</td>
-                              <td className="mono">{s.source_ip}</td>
-                              <td>
-                                <span className="badge" style={{ color: s.status === 'active' ? '#38bdf8' : '#94a3b8' }}>
-                                  {s.status}
-                                </span>
-                              </td>
-                              <td className="mono">{s.commands_count}</td>
-                              <td>
-                                <span className={`badge badge-${(s.predicted_label || 'benign').toLowerCase()}`}>
-                                  {s.predicted_label || 'UNCLASSIFIED'}
-                                </span>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <div className="soc-empty">
-                      <div className="soc-empty-title">Zero Sessions Recorded</div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="soc-panel">
-                  <div className="soc-panel-header">
-                    <span className="soc-panel-title">Critical & High Priority Alerts</span>
-                    <span className="soc-panel-meta">ACTIVE QUEUE</span>
-                  </div>
-                  {alerts.length > 0 ? (
-                    <div className="soc-table-wrapper">
-                      <table className="soc-table">
-                        <thead>
-                          <tr>
-                            <th>Severity</th>
-                            <th>Rule Type</th>
-                            <th>Session</th>
-                            <th>Origin IP</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {alerts.slice(0, 5).map((a) => (
-                            <tr key={a.id}>
-                              <td>
-                                <span className={`badge badge-${a.severity.toLowerCase()}`}>{a.severity}</span>
-                              </td>
-                              <td>{a.alert_type}</td>
-                              <td className="mono">{a.session_id.substring(0, 10)}...</td>
-                              <td className="mono">{a.source_ip}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <div className="soc-empty">
-                      <div className="soc-empty-title">Zero Security Alerts</div>
-                      <div className="soc-empty-sub">No critical or high severity alerts currently recorded.</div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
+                <BlackgridWorkspace
+                  overview={overview}
+                  events={events}
+                  sessions={sessions}
+                  attackers={attackers}
+                  alerts={alerts}
+                  healthData={healthData}
+                  sessionDetail={sessionDetail}
+                  onSelectSession={handleSelectSession}
+                  onCloseSessionDetail={() => setSessionDetail(null)}
+                  onNavigateTab={setActiveTab}
+                  isLivePaused={isLivePaused}
+                  onToggleLivePause={() => setIsLivePaused((p) => !p)}
+                />
+              )}
 
           {/* TAB 2: LIVE MONITORING */}
           {activeTab === 'live-events' && (

@@ -1,22 +1,31 @@
-// Motion Tokens and Reusable Animated Components for Honeynet SOC
-
+// PROJECT BLACKGRID — Centralized Motion Architecture & Physics Tokens
 export const motionTokens = {
   duration: {
-    micro: 0.12,       // 100-150ms: button clicks, toggles, badges
-    hover: 0.18,       // 150-200ms: nav hover, card hover, table rows
-    component: 0.25,   // 200-300ms: accordion, dropdowns, filters
-    page: 0.3,         // 250-350ms: tab transitions, view change
-    modal: 0.24,       // 200-300ms: dialogs, drawer sliding
+    instant: 0.08,
+    micro: 0.14,
+    hover: 0.18,
+    component: 0.26,
+    page: 0.32,
+    drawer: 0.28,
+    modal: 0.24,
+    cinematic: 0.65,
+  },
+  spring: {
+    snappy: { type: 'spring', stiffness: 420, damping: 32 } as const,
+    bouncy: { type: 'spring', stiffness: 360, damping: 24 } as const,
+    gentle: { type: 'spring', stiffness: 240, damping: 28 } as const,
+    stiff: { type: 'spring', stiffness: 520, damping: 36 } as const,
   },
   ease: {
-    standard: [0.16, 1, 0.3, 1] as const,     // smooth decelerate
-    productive: [0.2, 0, 0, 1] as const,      // fast snappy UI response
-    expressive: [0.34, 1.56, 0.64, 1] as const, // subtle bounce/spring
+    standard: [0.16, 1, 0.3, 1] as const,
+    productive: [0.2, 0, 0, 1] as const,
+    expressive: [0.34, 1.56, 0.64, 1] as const,
   },
   stagger: {
-    fast: 0.03,        // 30ms: lists, table rows
-    medium: 0.05,      // 50ms: dashboard cards, kpis
-  }
+    ultraFast: 0.02,
+    fast: 0.04,
+    medium: 0.06,
+  },
 };
 
 export const pageVariants = {
@@ -27,7 +36,7 @@ export const pageVariants = {
     transition: {
       duration: motionTokens.duration.page,
       ease: motionTokens.ease.standard,
-    }
+    },
   },
   exit: {
     opacity: 0,
@@ -35,27 +44,40 @@ export const pageVariants = {
     transition: {
       duration: 0.15,
       ease: motionTokens.ease.productive,
-    }
-  }
+    },
+  },
+};
+
+export const hudAssembleVariants = {
+  initial: { opacity: 0, scale: 0.985, y: 8 },
+  animate: {
+    opacity: 1,
+    scale: 1,
+    y: 0,
+    transition: {
+      duration: motionTokens.duration.component,
+      ease: motionTokens.ease.standard,
+    },
+  },
 };
 
 export const containerStagger = {
   initial: {},
   animate: {
     transition: {
-      staggerChildren: motionTokens.stagger.medium,
-    }
-  }
+      staggerChildren: motionTokens.stagger.fast,
+    },
+  },
 };
 
 export const itemFadeUp = {
-  initial: { opacity: 0, y: 8 },
+  initial: { opacity: 0, y: 10 },
   animate: {
     opacity: 1,
     y: 0,
     transition: {
       duration: motionTokens.duration.component,
       ease: motionTokens.ease.standard,
-    }
-  }
+    },
+  },
 };
