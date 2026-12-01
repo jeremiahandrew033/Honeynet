@@ -1,0 +1,86 @@
+/* Visitor-friendly layer; leaves the technical BLACKGRID design intact. */
+.viewer-experience {
+  --viewer-accent: #00d9ff;
+  color: var(--text-main);
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: clamp(16px, 3vw, 40px);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  font-size: 15px;
+}
+.viewer-experience:fullscreen {
+  max-width: none;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: #03070b;
+  padding: clamp(16px, 4vw, 64px);
+}
+.viewer-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, 27%);
+  gap: 28px;
+  align-items: center;
+  padding: clamp(22px, 4vw, 48px);
+  border: 1px solid #24505d;
+  background: radial-gradient(ellipse at 85% 45%, #0b3542 0%, transparent 53%), linear-gradient(145deg, #0b1721, #050b11);
+  border-radius: 12px;
+}
+.viewer-eyebrow { display: flex; align-items: center; gap: 8px; font: 600 11px var(--font-mono); color: #64e5fa; letter-spacing: .12em; }
+.viewer-hero h1 { margin: 18px 0 14px; font-size: clamp(30px, 4vw, 56px); line-height: 1.08; letter-spacing: -.04em; color: #f2faff; max-width: 720px; }
+.viewer-hero h1 span { color: var(--viewer-accent); }
+.viewer-hero p { font-size: clamp(15px, 1.3vw, 18px); color: #b3c9d6; max-width: 690px; line-height: 1.65; }
+.viewer-actions, .viewer-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 22px; }
+.viewer-button { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 44px; padding: 10px 16px; background: #0a1c27; border: 1px solid #315563; color: #e0f6fc; border-radius: 6px; font: 600 13px var(--font-sans); cursor: pointer; transition: background-color .18s, border-color .18s, transform .18s; }
+.viewer-button.primary { background: #00d9ff; border-color: #00d9ff; color: #04202a; }
+.viewer-button:hover:not(:disabled) { border-color: #9aefff; transform: translateY(-2px); }
+.viewer-button:active:not(:disabled) { transform: translateY(0); }
+.viewer-button:disabled { opacity: .45; cursor: not-allowed; }
+.viewer-experience button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.viewer-emblem { color: var(--viewer-accent); width: 100%; max-width: 290px; justify-self: center; }
+.viewer-emblem svg { width: 100%; display: block; filter: drop-shadow(0 0 16px #00d9ff35); }
+.viewer-orbit { transform-origin: 120px 120px; animation: viewer-rotation 26s linear infinite; }
+.viewer-orbit.reverse { animation-direction: reverse; animation-duration: 19s; }
+@keyframes viewer-rotation { to { transform: rotate(360deg); } }
+.viewer-section-heading { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.viewer-section-heading h2 { font-size: clamp(19px, 2vw, 26px); color: #eefaff; }
+.viewer-hint { color: #a3bfcd; font-size: 12px; }
+.viewer-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.viewer-metric { display: flex; flex-direction: column; gap: 6px; padding: 20px; background: #0a141d; border: 1px solid #24404c; border-radius: 9px; }
+.viewer-metric > svg { color: #64e5fa; margin-bottom: 5px; }
+.viewer-metric strong { font-size: clamp(26px, 3vw, 40px); color: #eefaff; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.viewer-metric h3 { font-size: 15px; color: #e0f6fc; }
+.viewer-metric p { font-size: 13px; line-height: 1.5; color: #a3bfcd; }
+.viewer-story { background: #08121a; border: 1px solid #254652; padding: clamp(16px, 3vw, 32px); border-radius: 12px; }
+.viewer-story .viewer-eyebrow { margin-bottom: 8px; }
+.viewer-story > .viewer-hint { margin-top: 8px; }
+.viewer-flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 28px 0; }
+.viewer-stage { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; color: #b4c7d2; border: 0; background: transparent; cursor: pointer; padding: 6px; font: 600 13px var(--font-sans); }
+.viewer-stage:not(:last-child)::after { content: ''; position: absolute; top: 36px; left: calc(50% + 33px); width: calc(100% - 58px); height: 2px; background: #27414b; pointer-events: none; }
+.viewer-stage.visited:not(:last-child)::after { background: #00b8d8; }
+.viewer-stage-icon { display: grid; place-items: center; width: 62px; height: 62px; border-radius: 18px; color: #a3bfcd; background: #0c202c; border: 1px solid #315563; transition: transform .25s, background-color .25s, border-color .25s; }
+.viewer-stage.current .viewer-stage-icon { color: #00d9ff; background: #0c3544; border-color: #00d9ff; transform: scale(1.08); box-shadow: 0 0 24px #00d9ff28; }
+.viewer-stage.current .viewer-stage-label { color: #e0f6fc; }
+.viewer-stage.visited .viewer-stage-icon { color: #64e5fa; border-color: #32798a; }
+.viewer-story-detail { display: flex; align-items: flex-start; gap: 18px; padding: 22px; min-height: 148px; border: 1px solid #264d5c; background: #0a1d27; border-radius: 8px; }
+.viewer-detail-icon { display: grid; place-items: center; flex-shrink: 0; width: 52px; height: 52px; color: #64e5fa; border: 1px solid #376878; border-radius: 12px; }
+.viewer-story-detail h3 { color: #f2faff; font-size: 21px; margin-bottom: 7px; }
+.viewer-story-detail p { line-height: 1.6; color: #c6dbe5; }
+.viewer-story-detail .viewer-note { font-size: 13px; color: #a3bfcd; margin-top: 8px; }
+.viewer-controls { justify-content: space-between; }
+.viewer-footer { font-size: 12px; color: #a3bfcd; line-height: 1.6; }
+@media (max-width: 900px) { .viewer-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 650px) {
+  .viewer-hero { grid-template-columns: 1fr; }
+  .viewer-emblem { display: none; }
+  .viewer-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .viewer-stage::after { display: none; }
+  .viewer-story-detail { flex-direction: column; }
+}
+@media (max-width: 380px) { .viewer-metrics { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) {
+  .viewer-experience *, .viewer-experience *::before, .viewer-experience *::after { animation: none !important; transition: none !important; }
+  .viewer-button:hover:not(:disabled), .viewer-stage.current .viewer-stage-icon { transform: none; }
+}

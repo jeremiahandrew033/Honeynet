@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import {
   ShieldAlert,
+  Eye,
   Activity,
   Radar,
   Users,
@@ -36,6 +37,7 @@ import {
 import { LoginView } from './LoginView';
 import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
 import { BlackgridWorkspace } from './BlackgridWorkspace';
+import { ViewerExperience } from './ViewerExperience';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { motionTokens, pageVariants } from './motion';
 import type {
@@ -63,7 +65,7 @@ export function App() {
   const prefersReduced = useReducedMotion();
   const [operator, setOperator] = useState<{ username: string; role: string } | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [activeTab, setActiveTab] = useState<string>('overview');
+  const [activeTab, setActiveTab] = useState<string>('viewer');
   const [lastSync, setLastSync] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(true);
@@ -227,7 +229,8 @@ export function App() {
     {
       title: 'COMMAND',
       items: [
-        { id: 'overview', label: 'Blackgrid Core', icon: BarChart3 },
+        { id: 'viewer', label: 'Project Overview', icon: Eye },
+        { id: 'overview', label: 'Technical Workspace', icon: BarChart3 },
         { id: 'live-events', label: 'Live Telemetry', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
         { id: 'threat-detection', label: 'Session Drill', icon: Radar },
       ],
@@ -309,6 +312,8 @@ export function App() {
                     className={`soc-nav-item ${isActive ? 'active' : ''}`}
                     onClick={() => setActiveTab(item.id)}
                     whileTap={prefersReduced ? undefined : { scale: 0.98 }}
+                    aria-label={item.label}
+                    aria-current={isActive ? 'page' : undefined}
                     title={sidebarCollapsed ? item.label : undefined}
                     style={{ background: isActive ? undefined : 'transparent', textAlign: 'left', width: '100%' }}
                   >
@@ -626,6 +631,15 @@ export function App() {
                 minHeight: 0,
               }}
             >
+              {activeTab === 'viewer' && (
+                <ViewerExperience
+                  overview={overview}
+                  lastSync={lastSync}
+                  paused={isLivePaused}
+                  onOpenAnalyst={() => setActiveTab('overview')}
+                />
+              )}
+
               {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
               {activeTab === 'overview' && (
                 <BlackgridWorkspace
