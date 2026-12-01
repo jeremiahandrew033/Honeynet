@@ -34,6 +34,14 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const prefersReduced = useReducedMotion();
+  const telemetryRef = useRef({ sessions, events, selectedSessionId, onSelectSession, systemOnline });
+  const redrawRef = useRef<(() => void) | null>(null);
+
+  // Refresh the data without restarting the visualization or its animation clock.
+  useEffect(() => {
+    telemetryRef.current = { sessions, events, selectedSessionId, onSelectSession, systemOnline };
+    redrawRef.current?.();
+  }, [sessions, events, selectedSessionId, onSelectSession, systemOnline]);
 
   const [zoom, setZoom] = useState<number>(1);
   const [hoveredNode, setHoveredNode] = useState<HoveredNode | null>(null);
@@ -45,6 +53,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
     const next = Math.min(2.4, Math.max(0.65, Number((transformRef.current.targetZoom + delta).toFixed(2))));
     transformRef.current.targetZoom = next;
     setZoom(next);
+    redrawRef.current?.();
   };
 
   const resetView = () => {
@@ -52,6 +61,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
     transformRef.current.targetPanX = 0;
     transformRef.current.targetPanY = 0;
     setZoom(1);
+    redrawRef.current?.();
   };
 
   useEffect(() => {
@@ -63,14 +73,25 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
 
     let animId = 0;
     let isVisible = true;
-    let width = (canvas.width = container.clientWidth || 720);
-    let height = (canvas.height = container.clientHeight || minHeight);
+    let width = container.clientWidth || 720;
+    let height = container.clientHeight || minHeight;
+
+    // Render sharply on high-DPI displays, with a bounded pixel cost.
+    const resizeCanvas = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.round(width * dpr));
+      canvas.height = Math.max(1, Math.round(height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resizeCanvas();
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
-          width = canvas.width = Math.floor(entry.contentRect.width);
-          height = canvas.height = Math.floor(entry.contentRect.height);
+          width = Math.floor(entry.contentRect.width);
+          height = Math.floor(entry.contentRect.height);
+          resizeCanvas();
+          redrawRef.current?.();
         }
       }
     });
@@ -90,18 +111,26 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
     let ringMidAngle = 0;
     let radarAngle = 0;
 
-    // Distinct observed sensors from real sessions/events
-    const uniqueSensors = Array.from(
-      new Set([
-        ...sessions.map((s) => s.sensor).filter(Boolean),
-        ...events.map((e) => e.sensor).filter(Boolean),
-      ])
-    );
+    // Cache derived geometry inputs until the telemetry arrays change.
+    let previousSessions: SessionRecord[] | null = null;
+    let previousEvents: LiveEvent[] | null = null;
+    let visibleSessions: SessionRecord[] = [];
+    let uniqueSensors: string[] = [];
 
-    const visibleSessions = sessions.slice(0, 16);
+    const syncTelemetry = () => {
+      const { sessions: currentSessions, events: currentEvents } = telemetryRef.current;
+      if (currentSessions === previousSessions && currentEvents === previousEvents) return;
+      previousSessions = currentSessions;
+      previousEvents = currentEvents;
+      visibleSessions = currentSessions.slice(0, 16);
+      uniqueSensors = Array.from(new Set([
+        ...currentSessions.map((s) => s.sensor).filter(Boolean),
+        ...currentEvents.map((e) => e.sensor).filter(Boolean),
+      ]));
+    };
 
     const packets: Array<{
-      nodeIdx: number;
+      sessionId: string;
       progress: number;
       speed: number;
       incoming: boolean;
@@ -109,6 +138,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
     }> = [];
 
     const getNodePositions = (w: number, h: number) => {
+      syncTelemetry();
       const tr = transformRef.current;
       const cx = w / 2 + tr.panX;
       const cy = h / 2 + tr.panY;
@@ -117,7 +147,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       const sensorR = maxR * 0.54;
 
       const sessionNodes = visibleSessions.map((s, i) => {
-        const angle = (i / Math.max(visibleSessions.length, 1)) * Math.PI * 2 + ringMidAngle * 0.35 - Math.PI / 2;
+        const angle = (i / Math.max(visibleSessions.length, 1)) * Math.PI * 2 - Math.PI / 2;
         return {
           session: s,
           angle,
@@ -127,7 +157,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       });
 
       const sensorNodes = uniqueSensors.map((sensor, i) => {
-        const angle = (i / Math.max(uniqueSensors.length, 1)) * Math.PI * 2 - ringOuterAngle * 0.25;
+        const angle = (i / Math.max(uniqueSensors.length, 1)) * Math.PI * 2;
         return {
           sensor,
           angle,
@@ -145,9 +175,14 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       const next = Math.min(2.4, Math.max(0.65, Number((transformRef.current.targetZoom + delta).toFixed(2))));
       transformRef.current.targetZoom = next;
       setZoom(next);
+      redrawRef.current?.();
     };
 
     const handleMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      const rect = canvas.getBoundingClientRect();
+      mouse.rawX = e.clientX - rect.left;
+      mouse.rawY = e.clientY - rect.top;
       dragRef.current = {
         dragging: true,
         moved: false,
@@ -173,6 +208,9 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
         transformRef.current.targetPanY = dragRef.current.basePanY + dy;
       }
 
+      if (dragRef.current.dragging) redrawRef.current?.();
+      if (!dragRef.current.dragging && (mouse.rawX < 0 || mouse.rawY < 0 || mouse.rawX > width || mouse.rawY > height)) return;
+
       // Hit test hovered session node
       const { sessionNodes } = getNodePositions(width, height);
       let found: HoveredNode | null = null;
@@ -193,7 +231,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
         for (const item of sessionNodes) {
           const dist = Math.hypot(mouse.rawX - item.nx, mouse.rawY - item.ny);
           if (dist < 20) {
-            onSelectSession?.(item.session.session_id);
+            telemetryRef.current.onSelectSession?.(item.session.session_id);
             break;
           }
         }
@@ -212,23 +250,39 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
     window.addEventListener('mouseup', handleMouseUp);
     canvas.addEventListener('mouseleave', handleMouseLeave);
 
-    const drawFrame = (animateStep: boolean) => {
-      // Smooth zoom & pan damping
+    const drawFrame = (dt: number) => {
+      // Time-based interpolation keeps the same motion on 60/120/144Hz displays.
+      const { systemOnline, selectedSessionId } = telemetryRef.current;
       const tr = transformRef.current;
-      tr.zoom += (tr.targetZoom - tr.zoom) * 0.16;
-      tr.panX += (tr.targetPanX - tr.panX) * 0.16;
-      tr.panY += (tr.targetPanY - tr.panY) * 0.16;
+      const damping = prefersReduced ? 1 : 1 - Math.exp(-10.5 * dt);
+      tr.zoom += (tr.targetZoom - tr.zoom) * damping;
+      tr.panX += (tr.targetPanX - tr.panX) * damping;
+      tr.panY += (tr.targetPanY - tr.panY) * damping;
 
-      if (animateStep) {
-        coreAngle += 0.006;
-        ringOuterAngle += 0.0025;
-        ringMidAngle -= 0.0038;
-        radarAngle += 0.018;
-      }
+      coreAngle = (coreAngle + 0.36 * dt) % (Math.PI * 2);
+      ringOuterAngle = (ringOuterAngle + 0.15 * dt) % (Math.PI * 2);
+      ringMidAngle = (ringMidAngle - 0.228 * dt) % (Math.PI * 2);
+      radarAngle = (radarAngle + 1.08 * dt) % (Math.PI * 2);
 
       ctx.clearRect(0, 0, width, height);
 
       const { cx, cy, maxR, sessionNodes, sensorNodes } = getNodePositions(width, height);
+
+      // Soft luminous core and layered orbital reticles (decorative only).
+      const aura = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR);
+      aura.addColorStop(0, 'rgba(0, 217, 255, 0.13)');
+      aura.addColorStop(0.45, 'rgba(0, 217, 255, 0.045)');
+      aura.addColorStop(1, 'rgba(0, 217, 255, 0)');
+      ctx.fillStyle = aura;
+      ctx.fillRect(0, 0, width, height);
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 4; i++) {
+        const start = ringOuterAngle + i * Math.PI / 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, maxR * 0.94, start, start + Math.PI * 0.17);
+        ctx.strokeStyle = 'rgba(0, 217, 255, 0.42)';
+        ctx.stroke();
+      }
 
       // Subtle tactical crosshair grid lines centered on core
       ctx.strokeStyle = 'rgba(0, 217, 255, 0.08)';
@@ -373,7 +427,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       });
 
       // 7. Real Observed Session / Attacker Nodes (Outer Ring)
-      sessionNodes.forEach(({ session, angle, nx, ny }, idx) => {
+      sessionNodes.forEach(({ session, angle, nx, ny }) => {
         const isMal = session.predicted_label === 'MALICIOUS';
         const isSusp = session.predicted_label === 'SUSPICIOUS';
         const isBenign = session.predicted_label === 'BENIGN';
@@ -421,11 +475,12 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
         ctx.textAlign = 'center';
         ctx.fillText(session.source_ip, nx, ny + 18);
 
-        if (animateStep && Math.random() < 0.012 && packets.length < 32) {
+        // Decorative flow markers represent recorded session relationships, not live packets.
+        if (dt > 0 && Math.random() < 1 - Math.exp(-0.72 * dt) && packets.length < 32) {
           packets.push({
-            nodeIdx: idx,
+            sessionId: session.session_id,
             progress: 0,
-            speed: 0.014 + Math.min(0.018, (session.commands_count || 1) * 0.002),
+            speed: 0.84 + Math.min(1.08, (session.commands_count || 1) * 0.12),
             incoming: true,
             color: nodeColor,
           });
@@ -435,22 +490,36 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       // 8. Moving Data Packets along observed vectors
       for (let p = packets.length - 1; p >= 0; p--) {
         const pkt = packets[p];
-        if (pkt.nodeIdx >= sessionNodes.length) {
+        const target = sessionNodes.find(({ session }) => session.session_id === pkt.sessionId);
+        if (!target) {
           packets.splice(p, 1);
           continue;
         }
-        pkt.progress += pkt.speed;
+        pkt.progress += pkt.speed * dt;
         if (pkt.progress >= 1) {
           packets.splice(p, 1);
           continue;
         }
-        const target = sessionNodes[pkt.nodeIdx];
         const sx = cx + Math.cos(target.angle) * (hexR + 4);
         const sy = cy + Math.sin(target.angle) * (hexR + 4);
         const t = pkt.incoming ? 1 - pkt.progress : pkt.progress;
         const px = sx + (target.nx - sx) * t;
         const py = sy + (target.ny - sy) * t;
 
+        const tailT = Math.min(1, Math.max(0, t + (pkt.incoming ? 0.12 : -0.12)));
+        const tailX = sx + (target.nx - sx) * tailT;
+        const tailY = sy + (target.ny - sy) * tailT;
+        if (Math.hypot(px - tailX, py - tailY) > 0.1) {
+          const trail = ctx.createLinearGradient(tailX, tailY, px, py);
+          trail.addColorStop(0, 'transparent');
+          trail.addColorStop(1, pkt.color);
+          ctx.beginPath();
+          ctx.moveTo(tailX, tailY);
+          ctx.lineTo(px, py);
+          ctx.strokeStyle = trail;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.arc(px, py, 2.5, 0, Math.PI * 2);
         ctx.fillStyle = pkt.color;
@@ -461,12 +530,18 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       }
     };
 
+    redrawRef.current = prefersReduced ? () => drawFrame(0) : null;
     if (prefersReduced) {
-      drawFrame(false);
+      drawFrame(0);
     } else {
-      const loop = () => {
+      let lastTime: number | null = null;
+      const loop = (time: number) => {
         if (isVisible && document.visibilityState === 'visible') {
-          drawFrame(true);
+          const dt = lastTime === null ? 1 / 60 : Math.min((time - lastTime) / 1000, 0.05);
+          lastTime = time;
+          drawFrame(dt);
+        } else {
+          lastTime = null;
         }
         animId = requestAnimationFrame(loop);
       };
@@ -474,6 +549,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
     }
 
     return () => {
+      redrawRef.current = null;
       resizeObserver.disconnect();
       visObserver.disconnect();
       canvas.removeEventListener('wheel', handleWheel);
@@ -483,7 +559,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       canvas.removeEventListener('mouseleave', handleMouseLeave);
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [sessions, events, selectedSessionId, systemOnline, prefersReduced, minHeight, onSelectSession]);
+  }, [prefersReduced, minHeight]);
 
   return (
     <div
@@ -658,7 +734,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
           </span>
         </div>
         <span style={{ color: '#526B7D' }}>
-          RINGS: ILLUSTRATIVE HUD • NODES/VECTORS: OBSERVED TELEMETRY • DRAG/SCROLL TO PAN/ZOOM
+          RINGS/FLOW MARKERS: ILLUSTRATIVE • NODES: OBSERVED TELEMETRY • DRAG/SCROLL TO PAN/ZOOM
         </span>
       </div>
     </div>
