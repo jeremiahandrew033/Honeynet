@@ -1,15 +1,32 @@
 const API_BASE = '/api';
-
-export function getAuthToken(): string | null {
-  return localStorage.getItem('soc_token');
+type Environment = 'normal' | 'demo';
+export function getEnvironment(): Environment {
+  return sessionStorage.getItem('honeynet_environment') === 'demo' ? 'demo' : 'normal';
 }
-
+export function getAuthToken(): string | null {
+  return sessionStorage.getItem('honeynet_token');
+}
 export function setAuthToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem('soc_token', token);
-  } else {
-    localStorage.removeItem('soc_token');
-  }
+  localStorage.removeItem('soc_token');
+  if (token) sessionStorage.setItem('honeynet_token', token);
+  else { sessionStorage.removeItem('honeynet_token'); sessionStorage.removeItem('honeynet_environment'); }
+}
+function route(url: string, environment: Environment = getEnvironment()) {
+  return environment === 'demo' && !standaloneDemo ? url.replace(/^\/api(?=\/|$)/, '/demo-api') : url;
+}
+let standaloneDemo = false;
+export async function discoverDemo() {
+  const normal = await fetchHealth();
+  standaloneDemo = normal.demo_mode === true;
+  if (standaloneDemo) return normal;
+  try {
+    const response = await fetch('/demo-api/health', { credentials: 'omit', cache: 'no-store' });
+    if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
+      const data = await response.json();
+      if (data.demo_mode === true) return data;
+    }
+  } catch { /* Normal-only deployment. */ }
+  return { demo_mode: false, demo_accounts: [] };
 }
 
 async function request(url: string, options: RequestInit = {}) {
@@ -18,17 +35,22 @@ async function request(url: string, options: RequestInit = {}) {
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(route(url), { ...options, headers, credentials: 'omit' });
   if (res.status === 401) {
     // Session expired or invalid
-    setAuthToken(null);
+    if (getAuthToken() === token) {
+      setAuthToken(null);
+      window.dispatchEvent(new Event("honeynet-session-ended"));
+    }
   }
   if (!res.ok) throw new Error(`Request failed (HTTP ${res.status}).`);
   return res;
 }
 
 export async function login(payload: { username: string; password: string; totp_code?: string }) {
-  const res = await fetch(`${API_BASE}/auth/login`, {
+  const environment: Environment = standaloneDemo || ['demo_viewer', 'demo_analyst', 'demo_admin'].includes(payload.username.trim().toLowerCase()) ? 'demo' : 'normal';
+  const res = await fetch(route(`${API_BASE}/auth/login`, environment), {
+    credentials: 'omit',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -37,7 +59,9 @@ export async function login(payload: { username: string; password: string; totp_
     const err = await res.json().catch(() => ({ detail: 'Authentication failed.' }));
     throw new Error(err.detail || 'Login failed.');
   }
-  return res.json();
+  const data = await res.json();
+  sessionStorage.setItem('honeynet_environment', environment);
+  return data;
 }
 
 export async function logout() {
@@ -56,7 +80,7 @@ export async function fetchCurrentUser() {
 }
 
 export async function fetchHealth() {
-  const res = await fetch(`${API_BASE}/health`);
+  const res = await fetch(`${API_BASE}/health`, { credentials: 'omit', cache: 'no-store' });
   if (!res.ok) throw new Error("Health check failed.");
   return res.json();
 }

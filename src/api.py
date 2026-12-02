@@ -19,7 +19,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable, Dict, List, Optional
 
-from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -101,14 +101,11 @@ def check_login_rate_limit(request: Request) -> None:
 def get_current_operator(
     request: Request,
     authorization: Optional[str] = Header(None),
-    soc_session: Optional[str] = Cookie(None),
 ) -> Dict[str, Any]:
-    """Resolve active operator from Bearer header or HTTP-only cookie."""
+    """Resolve active operator exclusively from an explicit Bearer header."""
     token: Optional[str] = None
     if authorization and authorization.startswith("Bearer "):
         token = authorization[7:].strip()
-    elif soc_session and not DEMO_MODE:
-        token = soc_session.strip()
 
     if not token:
         raise HTTPException(
@@ -243,16 +240,8 @@ def api_login(
         db_path=DB_PATH,
     )
 
-    # Demo sessions use only the origin-scoped Bearer token. Cookies are not isolated by port.
-    if not DEMO_MODE:
-        response.set_cookie(
-            key="soc_session",
-            value=token,
-            httponly=True,
-            samesite="lax",
-            secure=False,  # Set to True in production HTTPS
-            max_age=12 * 3600,
-        )
+    # Explicit bearer tokens prevent ambient cookie authentication across environments.
+    response.delete_cookie("soc_session") if not DEMO_MODE else None
 
     return {
         "token": token,

@@ -69,7 +69,7 @@ export function LoginView({ onSuccess, demoMode, demoAccounts }: LoginProps) {
               {requiresTotp && <><label htmlFor="login-totp">Authenticator code</label><input id="login-totp" required autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={totpCode} disabled={loading} onChange={e => setTotpCode(e.target.value.replace(/\D/g, ''))} /></>}
               <button type="submit" className="login-v2-submit" disabled={loading}>{loading ? <><Loader2 size={16} className="spin" /> Signing in...</> : <>Sign in <ArrowRight size={16} /></>}</button>
             </form>
-            {demoMode && demoAccounts.length > 0 && <section className="login-demo-access" aria-label="Demo access"><div className="login-demo-heading">Demo access <span>Click to autofill</span></div>
+            {demoAccounts.length > 0 && <section className="login-demo-access" aria-label="Demo access"><div className="login-demo-heading">Demo access <span>Synthetic only · Click to autofill</span></div>
               <table><thead><tr><th>Role</th><th>Username</th><th>Password</th><th><span className="login-sr-only">Autofill</span></th></tr></thead><tbody>
                 {demoAccounts.map(account => <tr key={account.username}><td>{account.label}</td><td>{account.username}</td><td>{account.password}</td><td><button type="button" disabled={loading} aria-label={'Fill ' + account.label + ' credentials'} onClick={() => { setUsername(account.username); setPassword(account.password); setVisible(false); clearChallenge(); }}><ArrowUpRight size={14} /></button></td></tr>)}
               </tbody></table>

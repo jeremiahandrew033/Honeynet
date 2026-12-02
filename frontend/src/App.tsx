@@ -33,7 +33,9 @@ import {
   fetchCurrentUser,
   logout,
   downloadExport,
-  fetchHealth,
+  discoverDemo,
+  getEnvironment,
+  getAuthToken,
 } from './api';
 import { LoginView, StartupScreen, DemoBanner } from './LoginView';
 import type { DemoAccount } from './LoginView';
@@ -153,10 +155,11 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    fetchHealth()
+    discoverDemo()
       .then(health => {
-        setDemoMode(health.demo_mode === true);
+        setDemoMode(getEnvironment() === 'demo');
         setDemoAccounts(health.demo_mode === true && Array.isArray(health.demo_accounts) ? health.demo_accounts : []);
+        if (!getAuthToken()) throw new Error('No active session');
         return fetchCurrentUser();
       })
       .then((res) => {
@@ -198,6 +201,20 @@ export function App() {
     return () => clearInterval(intervalId);
   }, [operator, isLivePaused, loadAllData]);
 
+  const clearSession = useCallback(() => {
+      roleRef.current = '';
+      syncGeneration.current += 1;
+      syncing.current = false;
+      setLoading(false); setOperator(null); setDemoMode(false);
+      setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
+      setAttackers([]); setDistribution([]); setAlerts([]); setMlData(null); setHealthData(null);
+      setSyncError(false); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
+  }, []);
+  useEffect(() => {
+    window.addEventListener('honeynet-session-ended', clearSession);
+    return () => window.removeEventListener('honeynet-session-ended', clearSession);
+  }, [clearSession]);
+
   const handleLogout = async () => {
     roleRef.current = '';
     syncGeneration.current += 1;
@@ -210,6 +227,7 @@ export function App() {
       syncing.current = false;
       setLoading(false);
       setOperator(null);
+      setDemoMode(false);
       setOverview(null);
       setTimeline([]);
       setEvents([]);
@@ -248,8 +266,9 @@ export function App() {
 
   if (!operator) {
     return (
-      <LoginView demoMode={demoMode} demoAccounts={demoAccounts}
+      <LoginView demoMode={false} demoAccounts={demoAccounts}
         onSuccess={(user) => {
+          setDemoMode(getEnvironment() === 'demo');
           roleRef.current = user.role;
           setOperator(user);
           setActiveTab(user.role === 'admin' ? 'admin' : user.role === 'analyst' ? 'overview' : 'viewer');

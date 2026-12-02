@@ -47,13 +47,17 @@ def wait_ready(url, processes, timeout=45, health=False, demo=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Start Honeynet locally")
-    parser.add_argument("--demo", action="store_true", help="Use disposable synthetic demo data")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--demo", action="store_true", help="Legacy standalone synthetic demo")
+    mode.add_argument("--normal-only", action="store_true", help="Disable demonstration access")
     args = parser.parse_args()
     demo = args.demo
+    combined = not demo and not args.normal_only
     api_port, ui_port = (8003, 5175) if demo else (8001, 5173)
     api_url, ui_url = f"http://{HOST}:{api_port}", f"http://{HOST}:{ui_port}"
     env = os.environ.copy()
     env["HONEYNET_DEMO"] = "1" if demo else "0"
+    env["HONEYNET_COMBINED"] = "1" if combined else "0"
     npm = "npm.cmd" if os.name == "nt" else "npm"
     if not shutil.which(npm):
         print("Node.js/npm is required. Install it, then run npm ci in frontend.")
@@ -61,7 +65,7 @@ def main():
     if not (ROOT / "frontend" / "node_modules").is_dir():
         print("Frontend dependencies missing. Run: npm --prefix frontend ci")
         return 1
-    for port in (api_port, ui_port):
+    for port in ((api_port, ui_port, 8003) if combined else (api_port, ui_port)):
         if not port_available(port):
             print(f"Port {port} is in use. Stop the existing service and retry.")
             return 1
@@ -71,11 +75,15 @@ def main():
         backend = [sys.executable, "-m", "src.demo_server"] if demo else [sys.executable, "-m", "uvicorn", "src.api:app", "--host", HOST, "--port", str(api_port), "--reload"]
         frontend = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", f"npm run dev -- --host {HOST} --port {ui_port} --strictPort"] if os.name == "nt" else [npm, "run", "dev", "--", "--host", HOST, "--port", str(ui_port), "--strictPort"]
         children.append(subprocess.Popen(backend, cwd=ROOT, env=env, **process_options))
+        if combined:
+            children.append(subprocess.Popen([sys.executable, "-m", "src.demo_server"], cwd=ROOT, env=env, **process_options))
         children.append(subprocess.Popen(frontend, cwd=ROOT / "frontend", env=env, **process_options))
         wait_ready(api_url + "/api/health", children, health=True, demo=demo)
         wait_ready(ui_url + "/api/health", children, health=True, demo=demo)
+        if combined:
+            wait_ready(ui_url + "/demo-api/health", children, health=True, demo=True)
         wait_ready(ui_url, children)
-        print(f"Honeynet {'DEMO (synthetic data)' if demo else 'normal mode'} is responding. Open {ui_url}.")
+        print(f"Honeynet {'DEMO (synthetic data)' if demo else 'local combined mode' if combined else 'normal mode'} is responding. Open {ui_url}.")
         print("Press Ctrl+C to stop both services. Cowrie collection is managed separately.")
         webbrowser.open(ui_url)
         while all(proc.poll() is None for proc in children):

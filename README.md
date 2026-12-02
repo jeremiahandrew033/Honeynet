@@ -113,3 +113,7 @@ Run `start-demo.cmd` on Windows or `python start.py --demo` on other supported l
 Normal mode rejects the reserved demo usernames for login, provisioning, and session validation. Existing operational accounts are never automatically overwritten. If those usernames already exist in an older operational database, review them manually; they are blocked, not silently deleted.
 
 The isolation is application/process-level, not an operating-system sandbox. Do not expose the demo through a reverse proxy or public tunnel. Demo mode does not copy production data, keys, models or configuration. Windows shutdown and browser layout require local verification.
+
+### Unified local login
+
+`start.cmd` now launches the normal API (8001), disposable demo API (8003), and one frontend (5173). The local UI discovers the demo API at /demo-api/health and sends reserved demo usernames exclusively to that API. All subsequent calls follow the authenticated session's environment. Both APIs validate their own session stores and accept explicit Bearer tokens only. Browser tokens are held in per-tab sessionStorage. Use `python start.py --normal-only` for normal operation without demonstration credentials; `start-demo.cmd` remains a standalone compatibility launcher. No demo credentials are accepted by the normal API. Never expose combined/demo mode through a public proxy.
