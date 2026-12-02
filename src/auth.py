@@ -43,6 +43,7 @@ ROLE_HIERARCHY = {
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_DURATION_MINUTES = 15
 SESSION_LIFETIME_HOURS = 12
+SESSION_IDLE_MINUTES = 30
 
 
 def hash_password(password: str) -> str:
@@ -291,7 +292,7 @@ def validate_session(
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT s.id AS session_id, s.expires_at, o.id AS operator_id,
+            SELECT s.id AS session_id, s.expires_at, s.last_seen_at, o.id AS operator_id,
                    o.username, o.role, o.is_active
             FROM operator_sessions s
             JOIN operators o ON s.operator_id = o.id
@@ -310,7 +311,10 @@ def validate_session(
         # Check expiration
         now_utc = datetime.now(timezone.utc)
         expires_dt = datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00"))
-        if now_utc > expires_dt:
+        last_seen = datetime.fromisoformat(data['last_seen_at'].replace('Z', '+00:00'))
+        if last_seen.tzinfo is None:
+            last_seen = last_seen.replace(tzinfo=timezone.utc)
+        if now_utc >= expires_dt or now_utc - last_seen >= timedelta(minutes=SESSION_IDLE_MINUTES):
             # Expired session - purge
             cur.execute("DELETE FROM operator_sessions WHERE id = ?;", (data["session_id"],))
             conn.commit()

@@ -11,6 +11,7 @@ export interface OverviewMetrics {
 export interface OverviewData {
   metrics: OverviewMetrics;
   unique_attackers: number;
+  bucket_size?: number;
 }
 
 export interface TimelineBucket {

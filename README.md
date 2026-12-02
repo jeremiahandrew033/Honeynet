@@ -117,3 +117,7 @@ The isolation is application/process-level, not an operating-system sandbox. Do 
 ### Unified local login
 
 `start.cmd` now launches the normal API (8001), disposable demo API (8003), and one frontend (5173). The local UI discovers the demo API at /demo-api/health and sends reserved demo usernames exclusively to that API. All subsequent calls follow the authenticated session's environment. Both APIs validate their own session stores and accept explicit Bearer tokens only. Browser tokens are held in per-tab sessionStorage. Use `python start.py --normal-only` for normal operation without demonstration credentials; `start-demo.cmd` remains a standalone compatibility launcher. No demo credentials are accepted by the normal API. Never expose combined/demo mode through a public proxy.
+
+### IAM security and visitor privacy
+
+Administrators can view account statistics, filter/paginate accounts, create accounts, change other accounts' roles/status, unlock and revoke sessions. Each mutation requires a fresh single-use two-minute step-up proof tied to the administrator's session; role/status mutations revoke target sessions. Existing schema is reused. Password reset, forced password change and TOTP recovery/enrollment are intentionally not exposed yet. Sessions expire after 12 hours absolute or 30 minutes without API activity; active polling counts as activity. Viewer counts are returned in five-count buckets, suppressing values below five. This is a coarse privacy measure, not a formal differential privacy guarantee.

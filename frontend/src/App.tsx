@@ -79,7 +79,7 @@ export function App() {
   const syncGeneration = useRef(0);
   const syncing = useRef(false);
   const roleRef = useRef('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => window.innerWidth < 1000);
   const [cmdOpen, setCmdOpen] = useState<boolean>(false);
   const [cmdSearch, setCmdSearch] = useState<string>('');
   const [commandCenterMode, setCommandCenterMode] = useState<boolean>(false);
@@ -301,15 +301,15 @@ export function App() {
       items: [
         { id: 'viewer', label: 'Project Overview', icon: Eye },
         { id: 'overview', label: 'Technical Workspace', icon: BarChart3 },
-        { id: 'live-events', label: 'Live Telemetry', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
-        { id: 'threat-detection', label: 'Session Drill', icon: Radar },
+        { id: 'live-events', label: 'Threat Monitoring', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
+        { id: 'threat-detection', label: 'Investigations', icon: Radar },
       ],
     },
     {
       title: 'INTELLIGENCE',
       items: [
         { id: 'attackers', label: 'Threat Origins', icon: Users },
-        { id: 'analytics', label: 'Behavior Matrix', icon: ShieldAlert },
+        { id: 'analytics', label: 'Behavior Analytics', icon: ShieldAlert },
         {
           id: 'alerts',
           label: 'Security Alerts',
@@ -719,7 +719,7 @@ export function App() {
                 />
               )}
 
-              {operator.role === 'admin' && activeTab === 'admin' && <AdminWorkspace />}
+              {operator.role === 'admin' && activeTab === 'admin' && <AdminWorkspace username={operator.username} />}
 
               {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
               {activeTab === 'overview' && (

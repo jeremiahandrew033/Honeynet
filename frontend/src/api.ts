@@ -174,9 +174,19 @@ export async function downloadExport(entity: string, format: 'csv' | 'json' = 'c
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function createAdminOperator(payload: { username: string; password: string; role: 'viewer' | 'analyst' | 'admin' }) {
+export async function createAdminOperator(payload: { username: string; password: string; role: 'viewer' | 'analyst' | 'admin' }, proof: string) {
   const res = await request(`${API_BASE}/admin/operators`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Step-Up': proof }, body: JSON.stringify(payload),
   });
   return res.json();
+}
+
+export async function fetchAdminStats() {
+  return (await request(`${API_BASE}/admin/stats`)).json();
+}
+export async function adminReauth(password: string, totp_code?: string) {
+  return (await request(`${API_BASE}/admin/reauth`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, totp_code }) })).json();
+}
+export async function updateAdminOperator(id: number, changes: { role?: 'viewer' | 'analyst' | 'admin'; is_active?: boolean; unlock?: boolean; revoke_sessions?: boolean }, proof: string) {
+  return (await request(`${API_BASE}/admin/operators/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Step-Up': proof }, body: JSON.stringify(changes) })).json();
 }

@@ -17,6 +17,8 @@ import asyncio
 from fastapi.responses import StreamingResponse
 from pathlib import Path
 import time
+import secrets
+from threading import Lock
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
@@ -31,6 +33,7 @@ from src.auth import (
     create_operator,
     create_session,
     has_permission,
+    hash_token,
     log_audit_event,
     revoke_session,
     validate_session,
@@ -67,7 +70,7 @@ app.add_middleware(
         "http://127.0.0.1:4173",
         "http://localhost:4173",
     ],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
@@ -184,10 +187,16 @@ class CreateOperatorRequest(BaseModel):
     totp_secret: Optional[str] = None
 
 
+class StepUpRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=1024)
+    totp_code: Optional[str] = None
+
+
 class UpdateOperatorRequest(BaseModel):
     role: Optional[str] = Field(None, pattern="^(admin|analyst|viewer)$")
     is_active: Optional[bool] = None
     unlock: Optional[bool] = None
+    revoke_sessions: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +250,8 @@ def api_login(
     )
 
     # Explicit bearer tokens prevent ambient cookie authentication across environments.
-    response.delete_cookie("soc_session") if not DEMO_MODE else None
+    if not DEMO_MODE:
+        response.delete_cookie("soc_session")
 
     return {
         "token": token,
@@ -282,6 +292,11 @@ def api_auth_me(operator: Dict[str, Any] = Depends(get_current_operator)) -> Dic
 @app.get("/api/overview")
 def api_overview(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dict[str, Any]:
     metrics = get_overview_metrics(DB_PATH)
+    if _user["role"] == "viewer":
+        counts = {key: metrics[key] for key in ("total_events", "total_sessions", "total_alerts")}
+        counts["flagged_sessions"] = metrics["malicious_sessions"] + metrics["suspicious_sessions"]
+        # Bucket every count to reduce small-number inference from exact totals.
+        return {"metrics": {key: (value // 5 * 5 if value >= 5 else None) for key, value in counts.items()}, "bucket_size": 5}
     attackers = get_attacker_summary(db_path=DB_PATH)
     return {
         "metrics": metrics,
@@ -455,6 +470,60 @@ def api_export_data(
 # ---------------------------------------------------------------------------
 # Administrator-Only Endpoints
 # ---------------------------------------------------------------------------
+# Single-use step-up proofs are bound to the acting session and database.
+_STEP_UP = {}
+_STEP_UP_LOCK = Lock()
+_STEP_UP_TTL = 120
+
+@app.post("/api/admin/reauth")
+def api_admin_reauth(payload: StepUpRequest, request: Request,
+                     admin: Dict[str, Any] = Depends(require_role("admin")),
+                     _rate: None = Depends(check_login_rate_limit)) -> Dict[str, Any]:
+    success, _, data = authenticate_operator(admin["username"], payload.password,
+                                            totp_code=payload.totp_code, db_path=DB_PATH)
+    if not success or not data or data["role"] != "admin" or data["id"] != admin["operator_id"]:
+        log_audit_event("ADMIN_STEP_UP_DENIED", username=admin["username"], db_path=DB_PATH)
+        raise HTTPException(status_code=403, detail="Reauthentication failed.")
+    proof = secrets.token_urlsafe(32)
+    now = time.monotonic()
+    with _STEP_UP_LOCK:
+        for key in list(_STEP_UP):
+            if _STEP_UP[key][3] <= now:
+                del _STEP_UP[key]
+        if len(_STEP_UP) >= 1024:
+            raise HTTPException(status_code=429, detail="Retry later.")
+        _STEP_UP[hash_token(proof)] = (str(DB_PATH), admin["operator_id"],
+                                    hash_token(request.state.session_token), now + _STEP_UP_TTL)
+    log_audit_event("ADMIN_STEP_UP_GRANTED", username=admin["username"], db_path=DB_PATH)
+    return {"proof": proof, "expires_in": _STEP_UP_TTL}
+
+def require_step_up(request: Request, admin: Dict[str, Any], proof: Optional[str]) -> None:
+    with _STEP_UP_LOCK:
+        record = _STEP_UP.pop(hash_token(proof), None) if proof else None
+    if (not record or record[:3] != (str(DB_PATH), admin["operator_id"], hash_token(request.state.session_token))
+            or record[3] <= time.monotonic()):
+        log_audit_event("ADMIN_STEP_UP_DENIED", username=admin["username"], db_path=DB_PATH)
+        raise HTTPException(status_code=403, detail="Fresh administrator reauthentication required.")
+
+@app.get("/api/admin/stats")
+def api_admin_stats(_admin: Dict[str, Any] = Depends(require_role("admin"))) -> Dict[str, Any]:
+    conn = get_connection(DB_PATH)
+    try:
+        row = conn.execute("""SELECT COUNT(*) AS total,
+            COALESCE(SUM(is_active = 1),0) AS active,
+            COALESCE(SUM(is_active = 0),0) AS disabled,
+            COALESCE(SUM(is_active = 1 AND julianday(locked_until) > julianday('now')),0) AS locked,
+            COALESCE(SUM(totp_enabled = 1),0) AS two_factor
+            FROM operators""").fetchone()
+        counts = dict(row)
+        counts["failed_logins_24h"] = conn.execute(
+            "SELECT COUNT(*) FROM auth_audit_log WHERE event_type LIKE 'LOGIN_FAILED_%' AND julianday(timestamp) >= julianday('now','-1 day')"
+        ).fetchone()[0]
+        counts["roles"] = {r["role"]: r["count"] for r in conn.execute("SELECT role, COUNT(*) AS count FROM operators GROUP BY role")}
+        return counts
+    finally:
+        conn.close()
+
 @app.get("/api/admin/operators")
 def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admin"))) -> List[Dict[str, Any]]:
     """List operator accounts (Administrator privilege required)."""
@@ -477,9 +546,14 @@ def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admi
 @app.post("/api/admin/operators")
 def api_admin_create_operator(
     payload: CreateOperatorRequest,
+    request: Request,
     admin: Dict[str, Any] = Depends(require_role("admin")),
+    x_step_up: Optional[str] = Header(None),
 ) -> Dict[str, Any]:
     """Provision a new operator account (Administrator privilege required)."""
+    if payload.totp_secret is not None:
+        raise HTTPException(status_code=400, detail="TOTP secrets must be enrolled by the account owner.")
+    require_step_up(request, admin, x_step_up)
     try:
         op = create_operator(
             username=payload.username.strip(),
@@ -503,46 +577,44 @@ def api_admin_create_operator(
 def api_admin_update_operator(
     operator_id: int,
     payload: UpdateOperatorRequest,
+    request: Request,
     admin: Dict[str, Any] = Depends(require_role("admin")),
+    x_step_up: Optional[str] = Header(None),
 ) -> Dict[str, Any]:
-    """Update operator status, role, or unlock account (Administrator privilege required)."""
+    """Update role/status, unlock, or revoke sessions atomically."""
+    require_step_up(request, admin, x_step_up)
     conn = get_connection(DB_PATH)
     try:
-        cur = conn.cursor()
-        cur.execute("SELECT id, username FROM operators WHERE id = ?;", (operator_id,))
-        target = cur.fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        actor = conn.execute("SELECT role, is_active FROM operators WHERE id = ?", (admin["operator_id"],)).fetchone()
+        live_session = conn.execute("SELECT 1 FROM operator_sessions WHERE operator_id=? AND session_token_hash=? AND julianday(expires_at)>julianday('now')", (admin["operator_id"], hash_token(request.state.session_token))).fetchone()
+        if not actor or actor["role"] != "admin" or not actor["is_active"] or not live_session:
+            raise HTTPException(status_code=403, detail="Administrator access changed.")
+        target = conn.execute("SELECT id, username, role, is_active FROM operators WHERE id=?", (operator_id,)).fetchone()
         if not target:
-            raise HTTPException(status_code=404, detail="Operator not found")
-
-        updates: List[str] = []
-        params: List[Any] = []
-
-        if payload.role:
-            updates.append("role = ?")
-            params.append(payload.role)
-        if payload.is_active is not None:
-            updates.append("is_active = ?")
-            params.append(1 if payload.is_active else 0)
+            raise HTTPException(status_code=404, detail="Operator not found.")
+        new_role = payload.role if payload.role is not None else target["role"]
+        new_active = int(payload.is_active) if payload.is_active is not None else target["is_active"]
+        if operator_id == admin["operator_id"] and (new_role != "admin" or not new_active):
+            raise HTTPException(status_code=409, detail="Cannot change your own role or disable your own account.")
+        if target["role"] == "admin" and target["is_active"] and (new_role != "admin" or not new_active):
+            remaining = conn.execute("SELECT COUNT(*) FROM operators WHERE id != ? AND role='admin' AND is_active=1", (operator_id,)).fetchone()[0]
+            if remaining == 0:
+                raise HTTPException(status_code=409, detail="At least one active administrator is required.")
+        changed = new_role != target["role"] or new_active != target["is_active"]
+        conn.execute("UPDATE operators SET role=?, is_active=?, updated_at=datetime('now','utc') WHERE id=?", (new_role, new_active, operator_id))
         if payload.unlock:
-            updates.append("failed_login_attempts = 0, locked_until = NULL")
-
-        if not updates:
-            return {"status": "no_changes"}
-
-        updates.append("updated_at = datetime('now', 'utc')")
-        params.append(operator_id)
-
-        sql = f"UPDATE operators SET {', '.join(updates)} WHERE id = ?;"
-        cur.execute(sql, tuple(params))
+            conn.execute("UPDATE operators SET failed_login_attempts=0, locked_until=NULL WHERE id=?", (operator_id,))
+        if changed or payload.revoke_sessions:
+            conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (operator_id,))
+        conn.execute("INSERT INTO auth_audit_log(event_type,username,details) VALUES(?,?,?)",
+                     ("OPERATOR_UPDATED_BY_ADMIN", admin["username"], f"Target id: {operator_id}; role: {new_role}; active: {new_active}; unlock: {bool(payload.unlock)}; revoked: {bool(changed or payload.revoke_sessions)}"))
         conn.commit()
-
-        log_audit_event(
-            "OPERATOR_UPDATED_BY_ADMIN",
-            username=admin.get("username"),
-            details=f"Target: {target['username']}, Changes: {payload.model_dump(exclude_unset=True)}",
-            db_path=DB_PATH,
-        )
         return {"status": "updated", "operator_id": operator_id}
+    except HTTPException as exc:
+        conn.rollback()
+        log_audit_event("OPERATOR_UPDATE_DENIED", username=admin["username"], details=f"Target id: {operator_id}; HTTP {exc.status_code}", db_path=DB_PATH)
+        raise
     finally:
         conn.close()
 
