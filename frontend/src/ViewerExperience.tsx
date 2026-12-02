@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, ArrowRight, ArrowLeft, Bell, BrainCircuit, Eye, Hexagon, Laptop, Maximize2, Minimize2, Pause, Play, Radar, RotateCcw, ShieldAlert } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import type { OverviewData } from './types';
+import type { OverviewData, SessionRecord, AlertRecord } from './types';
+import { ThreatSummary } from './ThreatSummary';
 import './ViewerExperience.css';
 
 const stages = [
@@ -66,12 +67,14 @@ function ThreatJourney({ stage, animate }: { stage: number; animate: boolean }) 
 
 interface ViewerProps {
   overview: OverviewData | null;
+  sessions: SessionRecord[];
+  alerts: AlertRecord[];
   lastSync: string;
   paused: boolean;
   onOpenAnalyst: () => void;
 }
 
-export function ViewerExperience({ overview, lastSync, paused, onOpenAnalyst }: ViewerProps) {
+export function ViewerExperience({ overview, sessions, alerts, lastSync, paused, onOpenAnalyst }: ViewerProps) {
   const reduced = useReducedMotion();
   const rootRef = useRef<HTMLElement>(null);
   const [stage, setStage] = useState(0);
@@ -220,6 +223,7 @@ export function ViewerExperience({ overview, lastSync, paused, onOpenAnalyst }: 
                       {metrics.map(({ label, value, icon: Icon, explanation }) => <article key={label} className="viewer-metric"><Icon size={24} aria-hidden="true" /><strong>{value === undefined ? '—' : value.toLocaleString()}</strong><h3>{label}</h3><p>{explanation}</p></article>)}
                     </div>
                     <p className="presentation-note">Model labels are estimates, and alert counts are not a measure of prevented attacks.</p>
+                    <ThreatSummary sessions={sessions} alerts={alerts} lastSync={lastSync} animate={animate} />
                     <button type="button" className="viewer-button primary" onClick={() => void openAnalyst()}>Explore the technical workspace <ArrowRight size={16} /></button>
                   </div>
                 ) : (
@@ -283,6 +287,7 @@ export function ViewerExperience({ overview, lastSync, paused, onOpenAnalyst }: 
         ))}
       </div>
 
+      <ThreatSummary sessions={sessions} alerts={alerts} lastSync={lastSync} animate={animate} />
       <div className="viewer-story">
         <div className="viewer-section-heading">
           <div><div className="viewer-eyebrow">INTERACTIVE WALKTHROUGH / ILLUSTRATIVE</div><h2>From connection to investigation</h2></div>

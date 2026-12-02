@@ -75,15 +75,29 @@ python3 -m src.monitor
 python3 -m src.monitor --daemon --interval 3.0
 ```
 
-### 3. Launch Services
-```powershell
-# FastAPI Backend (Port 8000)
-python3 -m uvicorn src.api:app --host 127.0.0.1 --port 8000
+### 3. Launch Services (Windows)
 
-# React Frontend (Port 5173)
-cd frontend
-npm run dev
+Install Python and Node.js, then install dependencies once from the repository root:
+
+```powershell
+python -m pip install -r requirements.txt
+npm --prefix frontend ci
 ```
+
+Double-click `start.cmd` or run `.\start.cmd` in PowerShell. The launcher starts the FastAPI backend and Vite frontend, verifies HTTP connectivity through the frontend proxy, and opens the local website. Press Ctrl+C to stop the services. Cowrie and ingestion are separate processes (see step 2).
+
+Manual startup in two terminals:
+
+```powershell
+# Backend port matches Vite proxy
+python -m uvicorn src.api:app --host 127.0.0.1 --port 8001 --reload
+# In a second terminal, from repository root
+npm --prefix frontend run dev
+```
+
+Open http://127.0.0.1:5173. Use the provisioned account from step 1. No example passwords are displayed on the sign-in page.
+
+After login, Project Overview explains the detection process, summarizes observed sessions in plain language, and offers a six-chapter presentation. Technical Workspace opens BLACKGRID for detailed investigations. Illustrative animations are not live network packets; model labels are estimates, not proof of attacks.
 
 ### 4. Run Test Suite
 ```powershell

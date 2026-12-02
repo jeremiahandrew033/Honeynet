@@ -34,7 +34,7 @@ import {
   logout,
   getExportUrl,
 } from './api';
-import { LoginView } from './LoginView';
+import { LoginView, StartupScreen } from './LoginView';
 import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
 import { BlackgridWorkspace } from './BlackgridWorkspace';
 import { ViewerExperience } from './ViewerExperience';
@@ -165,6 +165,11 @@ export function App() {
   const handleLogout = async () => {
     await logout();
     setOperator(null);
+    setOverview(null);
+    setSessions([]);
+    setAlerts([]);
+    setLastSync('');
+    setActiveTab('viewer');
   };
 
   const handleSelectSession = async (sessId: string) => {
@@ -181,33 +186,7 @@ export function App() {
   };
 
   if (checkingAuth) {
-    return (
-      <div
-        className="blackgrid-bg"
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          height: '100vh',
-          color: '#8CA6B8',
-          gap: '14px',
-        }}
-      >
-        <HoneynetLogo size={48} animated={true} />
-        <div
-          className="mono"
-          style={{
-            letterSpacing: '0.12em',
-            color: '#00D9FF',
-            fontSize: '11px',
-            textTransform: 'uppercase',
-          }}
-        >
-          HONEYNET // VERIFYING OPERATOR CLEARANCE...
-        </div>
-      </div>
-    );
+    return <StartupScreen />;
   }
 
   if (!operator) {
@@ -215,6 +194,7 @@ export function App() {
       <LoginView
         onSuccess={(user) => {
           setOperator(user);
+          setActiveTab('viewer');
           loadAllData();
         }}
       />
@@ -634,6 +614,8 @@ export function App() {
               {activeTab === 'viewer' && (
                 <ViewerExperience
                   overview={overview}
+                  sessions={sessions}
+                  alerts={alerts}
                   lastSync={lastSync}
                   paused={isLivePaused}
                   onOpenAnalyst={() => setActiveTab('overview')}

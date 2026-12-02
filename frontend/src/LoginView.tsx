@@ -12,7 +12,8 @@ import {
   Terminal,
   ArrowRight,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
+import './LoginExperience.css';
 import { login, setAuthToken } from './api';
 import { motionTokens } from './motion';
 import { HoneycombCanvas, HoneynetLogo } from './MotionPrimitives';
@@ -22,6 +23,7 @@ interface LoginProps {
 }
 
 export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
+  const reduced = useReducedMotion();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
@@ -58,8 +60,9 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
   };
 
   return (
+    <MotionConfig reducedMotion="user" transition={reduced ? { duration: 0 } : undefined}>
     <div
-      className="blackgrid-bg"
+      className="blackgrid-bg login-experience"
       style={{
         display: 'flex',
         minHeight: '100vh',
@@ -85,7 +88,8 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
         }}
         className="login-left-panel"
       >
-        <HoneycombCanvas interactive={true} />
+        <HoneycombCanvas interactive={!reduced} />
+        <div className="login-orbital" aria-hidden="true"><svg viewBox="0 0 300 300" fill="none"><circle cx="150" cy="150" r="140" stroke="#00d9ff" opacity=".15" /><circle className="login-ring" cx="150" cy="150" r="125" stroke="#00d9ff" strokeDasharray="24 18 4 14" opacity=".5" /><circle className="login-ring reverse" cx="150" cy="150" r="105" stroke="#00ff9c" strokeDasharray="5 11" opacity=".35" /><path d="M150 66 223 108 223 192 150 234 77 192 77 108Z" stroke="#00d9ff" strokeWidth="1.5" opacity=".6" /></svg></div>
 
         {/* Brand Identity */}
         <motion.div
@@ -134,7 +138,7 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
         >
           <div className="soc-tag soc-tag-success" style={{ marginBottom: '20px', padding: '4px 10px' }}>
             <span style={{ width: '6px', height: '6px', backgroundColor: '#00FF9C', display: 'inline-block' }} />
-            <span>CYBER INTELLIGENCE GRID // AUTHENTICATION GATE</span>
+            <span>MONITORING · ANALYSIS · INVESTIGATION</span>
           </div>
 
           <h1
@@ -147,12 +151,11 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
               color: '#FFFFFF',
             }}
           >
-            Autonomous deception telemetry &amp; cyber threat intelligence.
+            See suspicious activity. Understand the story.
           </h1>
 
           <p style={{ fontSize: '14px', color: '#8CA6B8', lineHeight: 1.6, marginBottom: '32px' }}>
-            Multi-protocol Cowrie honeypot sensors record interactive attacker sessions, command streams,
-            and brute-force campaigns with supervised Random Forest session classification.
+            Honeynet observes activity on a decoy server, analyzes recorded behavior with machine learning, and helps security analysts investigate potential threats.
           </p>
 
           {/* Angular FUI Protocol Matrix */}
@@ -208,13 +211,13 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
             color: '#526B7D',
           }}
         >
-          <span>HONEYNET // STRICT READ-ONLY SOC CONSOLE</span>
-          <span>NODE: 127.0.0.1</span>
+          <span>HONEYNET // SECURITY MONITORING</span>
+          <span>AUTHORIZED ACCESS</span>
         </div>
       </div>
 
       {/* RIGHT PANEL: Angular HUD Authentication Panel */}
-      <div
+      <div className="login-right-panel"
         style={{
           flex: '1 1 44%',
           display: 'flex',
@@ -244,13 +247,13 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
 
           <div style={{ marginBottom: '24px' }}>
             <div className="mono" style={{ fontSize: '10px', color: '#00D9FF', letterSpacing: '0.1em', marginBottom: '4px' }}>
-              // OPERATOR CLEARANCE CHECK
+              // SECURE ACCESS
             </div>
             <h2 style={{ fontSize: '21px', fontWeight: 700, color: '#fff', marginBottom: '6px' }}>
-              Operator Sign In
+              Sign in to Honeynet
             </h2>
             <p style={{ fontSize: '12.5px', color: '#8CA6B8' }}>
-              Authenticate with your provisioned SOC credentials.
+              Use the account provided by your administrator.
             </p>
           </div>
 
@@ -281,6 +284,7 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
               <label
+                htmlFor="login-username"
                 className="mono"
                 style={{
                   display: 'block',
@@ -291,16 +295,18 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
                   letterSpacing: '0.08em',
                 }}
               >
-                OPERATOR IDENTIFIER
+                USERNAME
               </label>
               <div style={{ position: 'relative' }}>
                 <div style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#526B7D' }}>
                   <User size={15} />
                 </div>
                 <input
+                  id="login-username"
+                  autoComplete="username"
                   type="text"
                   required
-                  placeholder="e.g. soc_admin"
+                  placeholder="Your username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   disabled={loading}
@@ -312,6 +318,7 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
 
             <div>
               <label
+                htmlFor="login-password"
                 className="mono"
                 style={{
                   display: 'block',
@@ -322,13 +329,15 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
                   letterSpacing: '0.08em',
                 }}
               >
-                SECRET KEYPHRASE
+                PASSWORD
               </label>
               <div style={{ position: 'relative' }}>
                 <div style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#526B7D' }}>
                   <Lock size={15} />
                 </div>
                 <input
+                  id="login-password"
+                  autoComplete="current-password"
                   type={showPassword ? 'text' : 'password'}
                   required
                   placeholder="••••••••••••"
@@ -366,6 +375,7 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
                   exit={{ opacity: 0, height: 0 }}
                 >
                   <label
+                    htmlFor="login-totp"
                     className="mono"
                     style={{
                       display: 'block',
@@ -376,7 +386,7 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
                       letterSpacing: '0.08em',
                     }}
                   >
-                    AUTHENTICATOR 2FA (TOTP)
+                    AUTHENTICATOR CODE
                   </label>
                   <div style={{ position: 'relative' }}>
                     <div style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#00D9FF' }}>
@@ -384,6 +394,11 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
                     </div>
                     <input
                       type="text"
+                      id="login-totp"
+                      autoComplete="one-time-code"
+                      inputMode="numeric"
+                      required
+                      pattern="[0-9]{6}"
                       maxLength={6}
                       placeholder="000000"
                       value={totpCode}
@@ -435,34 +450,30 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
                 </>
               ) : (
                 <>
-                  <span>AUTHENTICATE OPERATOR</span>
+                  <span>SIGN IN</span>
                   <ArrowRight size={14} />
                 </>
               )}
             </motion.button>
           </form>
 
-          <div
-            className="mono"
-            style={{
-              marginTop: '20px',
-              padding: '10px 12px',
-              background: 'rgba(3, 7, 11, 0.7)',
-              border: '1px dashed rgba(0, 217, 255, 0.22)',
-              fontSize: '10.5px',
-              color: '#526B7D',
-            }}
-          >
-            <div style={{ fontWeight: 700, color: '#8CA6B8', marginBottom: '4px' }}>PROVISIONED ACCESS KEYS:</div>
-            <div>
-              Admin: <span style={{ color: '#00D9FF' }}>soc_admin</span> / <span style={{ color: '#00D9FF' }}>Admin@Honeynet2026!</span>
-            </div>
-            <div>
-              Viewer: <span style={{ color: '#00D9FF' }}>api_test_viewer</span> / <span style={{ color: '#00D9FF' }}>TestPassword123!</span>
-            </div>
-          </div>
+          <p className="login-help">Need access? Ask your Honeynet administrator for an account. Never share your password or authenticator code.</p>
         </motion.div>
       </div>
     </div>
+    </MotionConfig>
   );
 };
+
+export function StartupScreen() {
+  const reduced = useReducedMotion();
+  return (
+    <div className="blackgrid-bg honeynet-startup">
+      <div className="startup-core" aria-hidden="true"><HoneynetLogo size={94} animated={!reduced} /></div>
+      <h1>HONEYNET</h1>
+      <p>Cyber intelligence system</p>
+      <div className="startup-track" aria-hidden="true"><span /></div>
+      <p role="status">Checking your sign-in session…</p>
+    </div>
+  );
+}
