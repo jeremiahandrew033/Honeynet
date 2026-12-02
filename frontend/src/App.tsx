@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import {
   ShieldAlert,
   Eye,
@@ -68,6 +68,9 @@ export function App() {
   const [activeTab, setActiveTab] = useState<string>('viewer');
   const [lastSync, setLastSync] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const [syncError, setSyncError] = useState(false);
+  const syncGeneration = useRef(0);
+  const syncing = useRef(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(true);
   const [cmdOpen, setCmdOpen] = useState<boolean>(false);
   const [cmdSearch, setCmdSearch] = useState<string>('');
@@ -93,6 +96,9 @@ export function App() {
   const [alertSeverityFilter, setAlertSeverityFilter] = useState<string>('ALL');
 
   const loadAllData = useCallback(async () => {
+    if (syncing.current) return;
+    const generation = syncGeneration.current;
+    syncing.current = true;
     setLoading(true);
     try {
       const [ov, tl, ev, sess, att, dist, alt, ml, hl] = await Promise.all([
@@ -107,6 +113,8 @@ export function App() {
         fetchSystemHealth(),
       ]);
 
+      if (generation !== syncGeneration.current) return;
+      setSyncError(false);
       setOverview(ov);
       setTimeline(tl);
       setEvents(ev.events || []);
@@ -118,9 +126,15 @@ export function App() {
       setHealthData(hl);
       setLastSync(new Date().toISOString().substring(11, 19) + ' UTC');
     } catch (err) {
-      console.error('Failed to load SOC telemetry:', err);
+      if (generation === syncGeneration.current) {
+        setSyncError(true);
+        console.error('Failed to load SOC telemetry:', err);
+      }
     } finally {
-      setLoading(false);
+      if (generation === syncGeneration.current) {
+        syncing.current = false;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -138,6 +152,7 @@ export function App() {
       });
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('.viewer-presenting')) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdOpen((prev) => !prev);
@@ -163,19 +178,39 @@ export function App() {
   }, [operator, isLivePaused, loadAllData]);
 
   const handleLogout = async () => {
-    await logout();
-    setOperator(null);
-    setOverview(null);
-    setSessions([]);
-    setAlerts([]);
-    setLastSync('');
-    setActiveTab('viewer');
+    syncGeneration.current += 1;
+    syncing.current = false;
+    setLoading(false);
+    try { await logout(); } catch (error) {
+      console.error('Server sign-out failed:', error);
+    } finally {
+      syncGeneration.current += 1;
+      syncing.current = false;
+      setLoading(false);
+      setOperator(null);
+      setOverview(null);
+      setTimeline([]);
+      setEvents([]);
+      setSessions([]);
+      setSessionDetail(null);
+      setAttackers([]);
+      setDistribution([]);
+      setAlerts([]);
+      setMlData(null);
+      setHealthData(null);
+      setSyncError(false);
+      setLastSync('');
+      setActiveTab('viewer');
+      setCmdOpen(false);
+      setCommandCenterMode(false);
+    }
   };
 
   const handleSelectSession = async (sessId: string) => {
+    const generation = syncGeneration.current;
     try {
       const detail = await fetchSessionDetail(sessId);
-      setSessionDetail(detail);
+      if (generation === syncGeneration.current) setSessionDetail(detail);
     } catch (err) {
       console.error('Failed to load session detail', err);
     }
@@ -617,6 +652,8 @@ export function App() {
                   sessions={sessions}
                   alerts={alerts}
                   lastSync={lastSync}
+                  syncError={syncError}
+                  onRetry={() => void loadAllData()}
                   paused={isLivePaused}
                   onOpenAnalyst={() => setActiveTab('overview')}
                 />

@@ -33,12 +33,15 @@ def wait_ready(url, processes, timeout=45, health=False):
         try:
             with urlopen(url, timeout=1) as response:
                 if response.status == 200:
-                    if not health or json.load(response).get("status") == "online":
+                    if not health:
+                        return
+                    payload = json.load(response)
+                    if isinstance(payload, dict) and payload.get("status") == "online" and payload.get("database_online") is True:
                         return
         except (OSError, ValueError):
             pass
         time.sleep(0.4)
-    raise RuntimeError(f"Service did not become ready: {url}")
+    raise RuntimeError(f"Service did not become ready: {url}. For health checks, verify the database is available.")
 
 
 def main():

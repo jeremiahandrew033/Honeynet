@@ -151,3 +151,6 @@
 .presentation-results .viewer-summary { margin-top: 18px; }
 .presentation-results .viewer-summary p { font-size: 14px; }
 @media(max-width: 650px) { .viewer-summary-evidence { grid-template-columns: 1fr; } }
+
+.viewer-sync-warning { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid #ad8134; background: #2a2115; color: #ffe0a1; border-radius: 7px; padding: 12px 16px; font-size: 14px; }
+.viewer-summary-select select:focus-visible { outline: 2px solid #9aefff; outline-offset: 3px; }

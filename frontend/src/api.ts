@@ -23,6 +23,7 @@ async function request(url: string, options: RequestInit = {}) {
     // Session expired or invalid
     setAuthToken(null);
   }
+  if (!res.ok) throw new Error(`Request failed (HTTP ${res.status}).`);
   return res;
 }
 
@@ -40,9 +41,12 @@ export async function login(payload: { username: string; password: string; totp_
 }
 
 export async function logout() {
-  const res = await request(`${API_BASE}/auth/logout`, { method: 'POST' });
-  setAuthToken(null);
-  return res.json().catch(() => ({}));
+  try {
+    const res = await request(`${API_BASE}/auth/logout`, { method: 'POST' });
+    return await res.json().catch(() => ({}));
+  } finally {
+    setAuthToken(null);
+  }
 }
 
 export async function fetchCurrentUser() {

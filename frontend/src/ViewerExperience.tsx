@@ -70,11 +70,13 @@ interface ViewerProps {
   sessions: SessionRecord[];
   alerts: AlertRecord[];
   lastSync: string;
+  syncError: boolean;
+  onRetry: () => void;
   paused: boolean;
   onOpenAnalyst: () => void;
 }
 
-export function ViewerExperience({ overview, sessions, alerts, lastSync, paused, onOpenAnalyst }: ViewerProps) {
+export function ViewerExperience({ overview, sessions, alerts, lastSync, syncError, onRetry, paused, onOpenAnalyst }: ViewerProps) {
   const reduced = useReducedMotion();
   const rootRef = useRef<HTMLElement>(null);
   const [stage, setStage] = useState(0);
@@ -152,16 +154,19 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, paused,
     if (!presenting) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
+      // Let native form controls handle their own navigation keys.
+      if (event.target instanceof HTMLElement && event.target.closest('select, input, textarea, [contenteditable="true"]') && event.key !== 'Tab') return;
       if (event.key === 'Escape') { event.preventDefault(); void closePresentation(); }
       else if (event.key === 'ArrowRight' || event.key === 'PageDown') { event.preventDefault(); setChapter(value => Math.min(5, value + 1)); }
       else if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); setChapter(value => Math.max(0, value - 1)); }
       else if (event.key === 'Home') { event.preventDefault(); setChapter(0); }
       else if (event.key === 'End') { event.preventDefault(); setChapter(5); }
       else if (event.key === 'Tab') {
-        const buttons = Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+        const buttons = Array.from(rootRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]') ?? []).filter(element => element.getClientRects().length > 0);
         const first = buttons[0];
         const last = buttons[buttons.length - 1];
-        if (first && last && event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        if (first && last && !rootRef.current?.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+        else if (first && last && event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (first && last && !event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }
     };
@@ -193,6 +198,7 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, paused,
             <button ref={exitRef} type="button" className="viewer-button" onClick={() => void closePresentation()}><Minimize2 size={16} /> Exit presentation</button>
           </header>
           {fullscreenError && <p className="viewer-hint" role="status">{fullscreenError}</p>}
+          {syncError && chapter === 5 && <div className="viewer-sync-warning" role="status"><span>{lastSync ? 'Connection interrupted. Showing the last successful snapshot.' : 'Recorded results are unavailable. Check the backend connection.'}</span><button type="button" className="viewer-button" onClick={onRetry}>Retry connection</button></div>}
           {!fullscreen && !fullscreenError && <p className="viewer-hint">Presentation is running inside the application.</p>}
           <nav className="presentation-chapters" aria-label="Presentation chapters">
             {['Introduction', 'Connect', 'Capture', 'Analyze', 'Investigate', 'Results'].map((label, index) => (
@@ -275,6 +281,7 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, paused,
         </div>
       </div>
 
+      {syncError && <div className="viewer-sync-warning" role="status"><span>{lastSync ? 'Connection interrupted. Showing the last successful snapshot.' : 'Recorded activity is unavailable. Check the backend connection.'}</span><button type="button" className="viewer-button" onClick={onRetry}>Retry connection</button></div>}
       <div className="viewer-section-heading"><h2>What has Honeynet observed?</h2><span className="viewer-hint">{paused ? 'Updates paused · ' : ''}{lastSync ? 'Last successful sync: ' + lastSync : 'Waiting for telemetry'}</span></div>
       <div className="viewer-metrics">
         {metrics.map(({ label, value, icon: Icon, explanation }) => (
