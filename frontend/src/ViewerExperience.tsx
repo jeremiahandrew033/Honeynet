@@ -3,6 +3,7 @@ import { Activity, ArrowRight, ArrowLeft, Bell, BrainCircuit, Eye, Hexagon, Lapt
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import type { OverviewData, SessionRecord, AlertRecord } from './types';
 import { ThreatSummary } from './ThreatSummary';
+import { SampleDemo } from './SampleDemo';
 import './ViewerExperience.css';
 
 const stages = [
@@ -73,7 +74,7 @@ interface ViewerProps {
   syncError: boolean;
   onRetry: () => void;
   paused: boolean;
-  onOpenAnalyst: () => void;
+  onOpenAnalyst?: () => void;
 }
 
 export function ViewerExperience({ overview, sessions, alerts, lastSync, syncError, onRetry, paused, onOpenAnalyst }: ViewerProps) {
@@ -178,7 +179,7 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, syncErr
     if (document.fullscreenElement === rootRef.current) {
       try { await document.exitFullscreen(); } catch { /* The workspace remains accessible. */ }
     }
-    onOpenAnalyst();
+    onOpenAnalyst?.();
   };
 
   const metrics = [
@@ -229,8 +230,8 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, syncErr
                       {metrics.map(({ label, value, icon: Icon, explanation }) => <article key={label} className="viewer-metric"><Icon size={24} aria-hidden="true" /><strong>{value === undefined ? '—' : value.toLocaleString()}</strong><h3>{label}</h3><p>{explanation}</p></article>)}
                     </div>
                     <p className="presentation-note">Model labels are estimates, and alert counts are not a measure of prevented attacks.</p>
-                    <ThreatSummary sessions={sessions} alerts={alerts} lastSync={lastSync} animate={animate} />
-                    <button type="button" className="viewer-button primary" onClick={() => void openAnalyst()}>Explore the technical workspace <ArrowRight size={16} /></button>
+                    {onOpenAnalyst && <ThreatSummary sessions={sessions} alerts={alerts} lastSync={lastSync} animate={animate} />}
+                    {onOpenAnalyst && <button type="button" className="viewer-button primary" onClick={() => void openAnalyst()}>Explore the technical workspace <ArrowRight size={16} /></button>}
                   </div>
                 ) : (
                   <div className="presentation-explanation">
@@ -261,7 +262,7 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, syncErr
           <h1>See how cyber threats <span>are discovered.</span></h1>
           <p>Honeynet uses decoy servers to observe suspicious behavior, analyzes the recorded activity with machine learning, and helps security analysts investigate threats.</p>
           <div className="viewer-actions">
-            <button type="button" className="viewer-button primary" onClick={() => void openAnalyst()}>Technical workspace <ArrowRight size={16} /></button>
+            {onOpenAnalyst && <button type="button" className="viewer-button primary" onClick={() => void openAnalyst()}>Technical workspace <ArrowRight size={16} /></button>}
             <button ref={launchRef} type="button" className="viewer-button" onClick={() => void launchPresentation()}><Maximize2 size={16} /> Presentation mode</button>
           </div>
           {fullscreenError && <p role="status" className="viewer-hint">{fullscreenError}</p>}
@@ -281,6 +282,7 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, syncErr
         </div>
       </div>
 
+      <SampleDemo animate={animate} />
       {syncError && <div className="viewer-sync-warning" role="status"><span>{lastSync ? 'Connection interrupted. Showing the last successful snapshot.' : 'Recorded activity is unavailable. Check the backend connection.'}</span><button type="button" className="viewer-button" onClick={onRetry}>Retry connection</button></div>}
       <div className="viewer-section-heading"><h2>What has Honeynet observed?</h2><span className="viewer-hint">{paused ? 'Updates paused · ' : ''}{lastSync ? 'Last successful sync: ' + lastSync : 'Waiting for telemetry'}</span></div>
       <div className="viewer-metrics">
@@ -294,7 +296,7 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, syncErr
         ))}
       </div>
 
-      <ThreatSummary sessions={sessions} alerts={alerts} lastSync={lastSync} animate={animate} />
+      {onOpenAnalyst && <ThreatSummary sessions={sessions} alerts={alerts} lastSync={lastSync} animate={animate} />}
       <div className="viewer-story">
         <div className="viewer-section-heading">
           <div><div className="viewer-eyebrow">INTERACTIVE WALKTHROUGH / ILLUSTRATIVE</div><h2>From connection to investigation</h2></div>

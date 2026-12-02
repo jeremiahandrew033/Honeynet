@@ -141,3 +141,10 @@ export function getExportUrl(entity: string, format: 'csv' | 'json' = 'csv'): st
   const token = getAuthToken();
   return `${API_BASE}/export/${entity}?format=${format}${token ? `&auth=${token}` : ''}`;
 }
+
+export async function createAdminOperator(payload: { username: string; password: string; role: 'viewer' | 'analyst' | 'admin' }) {
+  const res = await request(`${API_BASE}/admin/operators`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  return res.json();
+}

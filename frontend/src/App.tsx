@@ -38,6 +38,7 @@ import { LoginView, StartupScreen } from './LoginView';
 import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
 import { BlackgridWorkspace } from './BlackgridWorkspace';
 import { ViewerExperience } from './ViewerExperience';
+import { AdminWorkspace } from './AdminWorkspace';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { motionTokens, pageVariants } from './motion';
 import type {
@@ -71,6 +72,7 @@ export function App() {
   const [syncError, setSyncError] = useState(false);
   const syncGeneration = useRef(0);
   const syncing = useRef(false);
+  const roleRef = useRef('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(true);
   const [cmdOpen, setCmdOpen] = useState<boolean>(false);
   const [cmdSearch, setCmdSearch] = useState<string>('');
@@ -96,11 +98,19 @@ export function App() {
   const [alertSeverityFilter, setAlertSeverityFilter] = useState<string>('ALL');
 
   const loadAllData = useCallback(async () => {
-    if (syncing.current) return;
+    if (syncing.current || !['viewer', 'analyst', 'admin'].includes(roleRef.current)) return;
     const generation = syncGeneration.current;
     syncing.current = true;
     setLoading(true);
     try {
+      if (roleRef.current === 'viewer') {
+        const ov = await fetchOverview();
+        if (generation !== syncGeneration.current) return;
+        setOverview(ov);
+        setSyncError(false);
+        setLastSync(new Date().toISOString().substring(11, 19) + ' UTC');
+        return;
+      }
       const [ov, tl, ev, sess, att, dist, alt, ml, hl] = await Promise.all([
         fetchOverview(),
         fetchTimeline(30),
@@ -141,7 +151,9 @@ export function App() {
   useEffect(() => {
     fetchCurrentUser()
       .then((res) => {
+        roleRef.current = res.operator.role;
         setOperator(res.operator);
+        setActiveTab(res.operator.role === 'admin' ? 'admin' : res.operator.role === 'analyst' ? 'overview' : 'viewer');
         loadAllData();
       })
       .catch(() => {
@@ -152,7 +164,7 @@ export function App() {
       });
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('.viewer-presenting')) return;
+      if (document.querySelector('.viewer-presenting') || !['admin', 'analyst'].includes(roleRef.current)) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdOpen((prev) => !prev);
@@ -178,6 +190,7 @@ export function App() {
   }, [operator, isLivePaused, loadAllData]);
 
   const handleLogout = async () => {
+    roleRef.current = '';
     syncGeneration.current += 1;
     syncing.current = false;
     setLoading(false);
@@ -228,11 +241,24 @@ export function App() {
     return (
       <LoginView
         onSuccess={(user) => {
+          roleRef.current = user.role;
           setOperator(user);
-          setActiveTab('viewer');
+          setActiveTab(user.role === 'admin' ? 'admin' : user.role === 'analyst' ? 'overview' : 'viewer');
           loadAllData();
         }}
       />
+    );
+  }
+
+  if (operator.role !== 'analyst' && operator.role !== 'admin') {
+    return (
+      <div className="blackgrid-bg viewer-role-shell">
+        <header className="viewer-role-header">
+          <div className="viewer-role-brand"><HoneynetLogo size={32} animated={!prefersReduced} /><div><strong>HONEYNET</strong><span>Visitor experience</span></div></div>
+          <div className="viewer-role-actions"><span>Signed in as {operator.username} · Viewer</span><button type="button" className="viewer-button" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button></div>
+        </header>
+        <ViewerExperience overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} />
+      </div>
     );
   }
 
@@ -272,6 +298,10 @@ export function App() {
     },
   ];
 
+  if (operator.role === 'admin') navCategories.unshift({
+    title: 'ADMINISTRATION',
+    items: [{ id: 'admin', label: 'Administration', icon: Users, badge: undefined }],
+  });
   const allNavItems = navCategories.flatMap((c) => c.items);
   const filteredCmdItems = allNavItems.filter(
     (item) =>
@@ -659,6 +689,8 @@ export function App() {
                 />
               )}
 
+              {operator.role === 'admin' && activeTab === 'admin' && <AdminWorkspace />}
+
               {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
               {activeTab === 'overview' && (
                 <BlackgridWorkspace
@@ -914,7 +946,7 @@ export function App() {
                 <div className="soc-panel-header">
                   <span className="soc-panel-title">Attacker Profiles</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    {operator.role !== 'viewer' && (
+                    {(operator.role === 'analyst' || operator.role === 'admin') && (
                       <a
                         href={getExportUrl('attackers', 'csv')}
                         target="_blank"

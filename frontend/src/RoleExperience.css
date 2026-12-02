@@ -1,0 +1,37 @@
+
+.viewer-role-shell { height: 100dvh; overflow-y: auto; color: #e6f4fa; }
+.viewer-role-header { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px clamp(16px, 4vw, 48px); background: #08131c; border-bottom: 1px solid #284b5a; }
+.viewer-role-brand, .viewer-role-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.viewer-role-brand div { display: grid; gap: 3px; }
+.viewer-role-brand span, .viewer-role-actions span { color: #a3bfcd; font-size: 12px; }
+.sample-demo { display: grid; gap: 16px; padding: clamp(16px, 3vw, 30px); border: 1px solid #2c5260; border-radius: 12px; background: #08151e; }
+.sample-demo h2 { font-size: clamp(20px, 2vw, 27px); color: #eafaff; }
+.sample-demo p { color: #b7cdd8; line-height: 1.6; }
+.sample-badge { color: #ffce7c; border: 1px solid #816333; padding: 6px 9px; border-radius: 4px; font-size: 10px; letter-spacing: .06em; }
+.sample-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.sample-options button { background: #0a202b; border: 1px solid #345460; border-radius: 8px; text-align: left; display: grid; gap: 8px; padding: 16px; color: #e1f5fb; cursor: pointer; font: inherit; }
+.sample-options button.selected { border-color: #00d9ff; background: #10343f; }
+.sample-options button span { color: #abc4d0; font-size: 13px; line-height: 1.5; }
+.sample-track { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 22px 0; background: radial-gradient(ellipse at center, #0d303e, transparent 68%); }
+.sample-stage { display: grid; justify-items: center; align-content: start; gap: 9px; color: #b7cdd8; position: relative; font-size: 13px; }
+.sample-stage > span { width: 62px; height: 62px; display: grid; place-items: center; border: 1px solid #365762; background: #0a202b; border-radius: 16px; transition: transform .25s, border-color .25s, background .25s; }
+.sample-stage.active > span { color: #67e8f9; border-color: #00d9ff; background: #10343f; transform: scale(1.08); box-shadow: 0 0 22px #00d9ff2d; }
+.sample-stage.completed > span { color: #64e5fa; }
+.sample-stage:not(:last-child)::after { content: ''; position: absolute; top: 31px; left: calc(50% + 34px); width: calc(100% - 58px); height: 2px; background: #345460; }
+.sample-stage.completed::after { background: #00d9ff; }
+.sample-stage small { color: #67e8f9; font-size: 11px; }
+.sample-detail { display: grid; gap: 12px; min-height: 105px; padding: 20px; border: 1px solid #345460; border-radius: 8px; background: #0a202b; }
+.sample-detail h3 { color: #eafaff; font-size: clamp(16px, 2vw, 21px); }
+.sample-counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.sample-counts div { display: grid; gap: 4px; padding: 10px; border: 1px solid #345460; border-radius: 6px; }
+.sample-counts strong { color: #67e8f9; font-size: 24px; }
+.sample-counts span { color: #a3bfcd; font-size: 12px; }
+.sample-detail .sample-result.warning { color: #ffce7c; } .sample-detail .sample-result.normal { color: #80efba; }
+.admin-workspace { display: grid; gap: 20px; padding: clamp(16px, 3vw, 36px); color: #d7eaf2; }
+.admin-workspace h1 { font-size: clamp(24px, 3vw, 36px); }
+.admin-create { display: grid; gap: 12px; max-width: 580px; }
+.admin-create label { display: grid; gap: 6px; font-size: 13px; }
+.admin-create input, .admin-create select { border: 1px solid #345460; background: #0a202b; color: #e1f5fb; border-radius: 5px; padding: 12px; font: inherit; width: 100%; }
+.admin-workspace input:focus-visible, .admin-workspace select:focus-visible, .admin-workspace button:focus-visible, .sample-demo button:focus-visible, .viewer-role-header button:focus-visible { outline: 2px solid #a9f5ff; outline-offset: 3px; }
+@media(max-width: 700px) { .sample-options { grid-template-columns: 1fr; } .sample-stage:not(:last-child)::after { display: none; } .sample-stage > span { width: 48px; height: 48px; } }
+@media(prefers-reduced-motion: reduce) { .sample-stage > span { transition: none; transform: none; } }

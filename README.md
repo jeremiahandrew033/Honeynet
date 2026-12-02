@@ -52,9 +52,9 @@ Honeynet is an enterprise-grade Security Operations Center (SOC) intelligence an
 3. **Argon2id Authentication:** Operator accounts use Argon2id password hashing ($t=3, m=64\text{MB}, p=4$).
 4. **Session Protection:** Session tokens are stored as SHA-256 hashes in SQLite. Brute-force lockout enforces a 15-minute freeze after 5 failed login attempts.
 5. **Role-Based Access Control (RBAC):**
-   - **Administrator:** Operator management, security audit logs, threshold administration.
-   - **Security Analyst:** Threat session investigation, analytics, alert review, data export.
-   - **Viewer:** Read-only dashboard access.
+   - **Administrator:** Account provisioning and listing, security audit logs, and all analyst features.
+   - **Security Analyst:** BLACKGRID, detailed telemetry, threat session investigation, analytics, alert review, data export, diagnostics.
+   - **Viewer:** Interactive simulated examples, presentation mode, and aggregate overview only. Detailed telemetry and admin APIs reject viewer tokens.
 6. **Honest Machine Learning Metrics:** Scores from tree-vote ratios are explicitly marked as *uncalibrated heuristic decision scores*, not true probabilities.
 
 ---
@@ -63,7 +63,9 @@ Honeynet is an enterprise-grade Security Operations Center (SOC) intelligence an
 
 ### 1. Provision Local Administrator
 ```powershell
-python3 -m src.auth_cli create-operator --username admin --role admin --password "YourStrongPassword!"
+python -m src.auth_cli create-operator --username admin --role admin
+python -m src.auth_cli create-operator --username analyst --role analyst
+python -m src.auth_cli create-operator --username viewer --role viewer
 ```
 
 ### 2. Run Single-Pass Ingestion or Continuous Daemon
@@ -97,7 +99,7 @@ npm --prefix frontend run dev
 
 Open http://127.0.0.1:5173. Use the provisioned account from step 1. No example passwords are displayed on the sign-in page.
 
-After login, Project Overview explains the detection process, summarizes observed sessions in plain language, and offers a six-chapter presentation. Technical Workspace opens BLACKGRID for detailed investigations. Illustrative animations are not live network packets; model labels are estimates, not proof of attacks.
+Each account opens its assigned experience: Viewer opens the demo and aggregate statistics; Analyst opens BLACKGRID; Administrator opens account management and audit history. All roles can access Project Overview and the isolated scripted demo. Sample scenarios never make network attacks, invoke the model, or write telemetry. Detailed session summaries are available only to analysts and admins. Passwords are prompted during CLI provisioning; no default accounts are created.
 
 ### 4. Run Test Suite
 ```powershell

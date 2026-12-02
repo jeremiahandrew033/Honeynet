@@ -457,7 +457,7 @@ export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
             </motion.button>
           </form>
 
-          <p className="login-help">Need access? Ask your Honeynet administrator for an account. Never share your password or authenticator code.</p>
+          <div className="login-help"><strong>Three account experiences</strong><p>Viewer: interactive demo and overview.</p><p>Analyst: BLACKGRID threat investigation.</p><p>Administrator: account management and audit logs.</p><p>Your account role is assigned by the server. Ask your administrator for access; never share your password or authenticator code.</p></div>
         </motion.div>
       </div>
     </div>

@@ -273,7 +273,7 @@ def api_auth_me(operator: Dict[str, Any] = Depends(get_current_operator)) -> Dic
 
 
 # ---------------------------------------------------------------------------
-# Protected Operational Endpoints (Minimum Role: Viewer)
+# Aggregate overview (Viewer+); detailed telemetry and diagnostics (Analyst+)
 # ---------------------------------------------------------------------------
 @app.get("/api/overview")
 def api_overview(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dict[str, Any]:
@@ -288,7 +288,7 @@ def api_overview(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dic
 @app.get("/api/timeline")
 def api_timeline(
     limit: int = Query(default=50, ge=1, le=500),
-    _user: Dict[str, Any] = Depends(require_role("viewer")),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> List[Dict[str, Any]]:
     return get_sessions_timeline(limit=limit, db_path=DB_PATH)
 
@@ -300,7 +300,7 @@ def api_events(
     event_type: Optional[str] = None,
     source_ip: Optional[str] = None,
     session_id: Optional[str] = None,
-    _user: Dict[str, Any] = Depends(require_role("viewer")),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> Dict[str, Any]:
     events = get_live_events(
         limit=limit,
@@ -325,7 +325,7 @@ def api_sessions(
     predicted_label: Optional[str] = None,
     status: Optional[str] = None,
     min_score: float = Query(default=0.0, ge=0.0, le=1.0),
-    _user: Dict[str, Any] = Depends(require_role("viewer")),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> List[Dict[str, Any]]:
     return get_sessions(
         limit=limit,
@@ -340,7 +340,7 @@ def api_sessions(
 @app.get("/api/sessions/{session_id}")
 def api_session_detail(
     session_id: str,
-    _user: Dict[str, Any] = Depends(require_role("viewer")),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> Dict[str, Any]:
     sess = get_session_detail(session_id, db_path=DB_PATH)
     if not sess:
@@ -353,12 +353,12 @@ def api_session_detail(
 
 
 @app.get("/api/attackers")
-def api_attackers(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> List[Dict[str, Any]]:
+def api_attackers(_user: Dict[str, Any] = Depends(require_role("analyst"))) -> List[Dict[str, Any]]:
     return get_attacker_summary(db_path=DB_PATH)
 
 
 @app.get("/api/distribution")
-def api_event_distribution(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> List[Dict[str, Any]]:
+def api_event_distribution(_user: Dict[str, Any] = Depends(require_role("analyst"))) -> List[Dict[str, Any]]:
     return get_event_type_distribution(db_path=DB_PATH)
 
 
@@ -367,7 +367,7 @@ def api_alerts(
     limit: int = Query(default=200, ge=1, le=1000),
     severity: Optional[str] = None,
     alert_type: Optional[str] = None,
-    _user: Dict[str, Any] = Depends(require_role("viewer")),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> List[Dict[str, Any]]:
     alerts = get_alerts(limit=limit, db_path=DB_PATH)
     filtered = alerts
@@ -379,7 +379,7 @@ def api_alerts(
 
 
 @app.get("/api/ml-performance")
-def api_ml_performance(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dict[str, Any]:
+def api_ml_performance(_user: Dict[str, Any] = Depends(require_role("analyst"))) -> Dict[str, Any]:
     meta_path = get_model_metadata_path(MODEL_PATH)
     if not meta_path.exists():
         return {
@@ -405,7 +405,7 @@ def api_ml_performance(_user: Dict[str, Any] = Depends(require_role("viewer"))) 
 
 
 @app.get("/api/system-health")
-def api_system_health(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dict[str, Any]:
+def api_system_health(_user: Dict[str, Any] = Depends(require_role("analyst"))) -> Dict[str, Any]:
     return get_system_health(db_path=DB_PATH)
 
 

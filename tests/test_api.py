@@ -1,9 +1,12 @@
 """Tests for FastAPI Read-Only Backend and Security Constraints."""
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from secrets import token_urlsafe
 from fastapi.testclient import TestClient
 
-from config import DB_PATH
 from database import init_db
 from src.api import app
 from src.auth import create_operator, create_session
@@ -14,24 +17,42 @@ class TestFastAPIBackend(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        init_db(DB_PATH)
-        # Ensure a test viewer exists
-        try:
-            op = create_operator("api_test_viewer", "TestPassword123!", role="viewer", db_path=DB_PATH)
-            op_id = op["id"]
-        except ValueError:
-            from database import get_connection
-            conn = get_connection(DB_PATH)
-            cur = conn.cursor()
-            cur.execute("SELECT id FROM operators WHERE username = 'api_test_viewer';")
-            op_id = cur.fetchone()["id"]
-            conn.close()
-
-        cls.token = create_session(op_id, db_path=DB_PATH)
+        temp = TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.db_path = Path(temp.name) / "api_test.db"
+        init_db(cls.db_path)
+        mock_db = patch("src.api.DB_PATH", cls.db_path)
+        mock_db.start()
+        cls.addClassCleanup(mock_db.stop)
+        cls.tokens = {}
+        for role in ("viewer", "analyst", "admin"):
+            op = create_operator("api_test_" + role, token_urlsafe(24), role=role, db_path=cls.db_path)
+            cls.tokens[role] = create_session(op["id"], db_path=cls.db_path)
+        cls.token = cls.tokens["analyst"]
 
     def setUp(self):
         self.client = TestClient(app)
         self.auth_headers = {"Authorization": f"Bearer {self.token}"}
+
+    def test_role_access_matrix(self):
+        detailed = ["/api/timeline", "/api/events", "/api/sessions", "/api/sessions/missing", "/api/attackers", "/api/distribution", "/api/alerts", "/api/ml-performance", "/api/system-health", "/api/export/sessions"]
+        admin_only = ["/api/admin/operators", "/api/admin/audit-logs"]
+        for role, token in self.tokens.items():
+            headers = {"Authorization": f"Bearer {token}"}
+            with self.subTest(role=role, path="/api/overview"):
+                self.assertEqual(self.client.get("/api/overview", headers=headers).status_code, 200)
+            for path in detailed:
+                with self.subTest(role=role, path=path):
+                    expected = 403 if role == "viewer" else (404 if path.endswith("/missing") else 200)
+                    self.assertEqual(self.client.get(path, headers=headers).status_code, expected)
+            for path in admin_only:
+                with self.subTest(role=role, path=path):
+                    self.assertEqual(self.client.get(path, headers=headers).status_code, 200 if role == "admin" else 403)
+
+    def test_viewer_and_analyst_cannot_provision_accounts(self):
+        for role in ("viewer", "analyst"):
+            response = self.client.post("/api/admin/operators", headers={"Authorization": f"Bearer {self.tokens[role]}"}, json={"username": "forbidden_test", "password": token_urlsafe(24), "role": "admin"})
+            self.assertEqual(response.status_code, 403)
 
     def test_health_endpoint(self):
         response = self.client.get("/api/health")
