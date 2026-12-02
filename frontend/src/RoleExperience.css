@@ -58,3 +58,8 @@
 .iam-dialog { color:#e6f4fa; background:#08151e; border:1px solid #315563; border-radius:12px; padding:24px; width:min(460px,calc(100vw - 24px)); max-height:90dvh; overflow:auto; margin:auto; }
 .iam-dialog::backdrop { background:#000a; backdrop-filter:blur(4px); }.iam-dialog .admin-create { margin-top:16px; }
 @media(max-width:900px){.iam-filters{grid-template-columns:1fr 1fr}.iam-bottom{grid-template-columns:1fr}}
+
+.viewer-local-nav { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+#simulation-lab { scroll-margin-top: 90px; }
+.login-v2-card .login-demo-choice { display:flex; align-items:center; gap:7px; font-size:12px; font-weight:400; }
+.login-v2-card .login-demo-choice input { width:16px; height:16px; margin:0; accent-color:#00d9ff; }

@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from pathlib import Path
 import time
 import secrets
+import sqlite3
 from threading import Lock
 from typing import Any, Callable, Dict, List, Optional
 
@@ -25,12 +26,12 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Res
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from config import DB_PATH, MODEL_PATH, DEMO_MODE
+from config import DB_PATH, MODEL_PATH, DEMO_MODE, DEMO_USERNAMES
 from src.demo_data import demo_accounts
 from database import get_connection, init_db
 from src.auth import (
     authenticate_operator,
-    create_operator,
+    hash_password,
     create_session,
     has_permission,
     hash_token,
@@ -205,11 +206,11 @@ class UpdateOperatorRequest(BaseModel):
 @app.get("/api/health")
 def api_health() -> Dict[str, Any]:
     """Unauthenticated health status endpoint."""
-    online, msg = check_database_status(DB_PATH)
+    online, _ = check_database_status(DB_PATH)
     return {
         "status": "online",
         "database_online": online,
-        "database_status": msg,
+        "database_status": "Database online" if online else "Database unavailable",
         "read_only": True,
         "demo_mode": DEMO_MODE,
         "demo_accounts": demo_accounts() if DEMO_MODE else [],
@@ -554,23 +555,33 @@ def api_admin_create_operator(
     if payload.totp_secret is not None:
         raise HTTPException(status_code=400, detail="TOTP secrets must be enrolled by the account owner.")
     require_step_up(request, admin, x_step_up)
+    username = payload.username.strip()
+    if len(username) < 3 or len(payload.password) < 12 or (not DEMO_MODE and username.casefold() in DEMO_USERNAMES):
+        raise HTTPException(status_code=400, detail="Invalid account details.")
+    password_hash = hash_password(payload.password)
+    conn = get_connection(DB_PATH)
     try:
-        op = create_operator(
-            username=payload.username.strip(),
-            password=payload.password,
-            role=payload.role,
-            totp_secret=payload.totp_secret,
-            db_path=DB_PATH,
-        )
-        log_audit_event(
-            "OPERATOR_PROVISIONED_BY_ADMIN",
-            username=admin.get("username"),
-            details=f"Target: {payload.username}, Role: {payload.role}",
-            db_path=DB_PATH,
-        )
-        return op
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        conn.execute("BEGIN IMMEDIATE")
+        actor = conn.execute("SELECT role,is_active FROM operators WHERE id=?", (admin["operator_id"],)).fetchone()
+        session = conn.execute("SELECT 1 FROM operator_sessions WHERE operator_id=? AND session_token_hash=? AND julianday(expires_at)>julianday('now')", (admin["operator_id"], hash_token(request.state.session_token))).fetchone()
+        if not actor or actor["role"] != "admin" or not actor["is_active"] or not session:
+            raise HTTPException(status_code=403, detail="Administrator access changed.")
+        cursor = conn.execute("INSERT INTO operators(username,password_hash,role) VALUES(?,?,?)", (username, password_hash, payload.role))
+        op_id = cursor.lastrowid
+        conn.execute("INSERT INTO auth_audit_log(event_type,username,details) VALUES(?,?,?)",
+                     ("OPERATOR_PROVISIONED_BY_ADMIN", admin["username"], f"Target id: {op_id}; role: {payload.role}"))
+        conn.commit()
+        return {"id": op_id, "username": username, "role": payload.role, "totp_enabled": False}
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        log_audit_event("OPERATOR_CREATE_DENIED", username=admin["username"], db_path=DB_PATH)
+        raise HTTPException(status_code=409, detail="Account cannot be created.")
+    except HTTPException:
+        conn.rollback()
+        log_audit_event("OPERATOR_CREATE_DENIED", username=admin["username"], db_path=DB_PATH)
+        raise
+    finally:
+        conn.close()
 
 
 @app.patch("/api/admin/operators/{operator_id}")

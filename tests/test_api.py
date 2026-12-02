@@ -120,6 +120,15 @@ class TestFastAPIBackend(unittest.TestCase):
         self.assertEqual(set(payload["metrics"]), {"total_events", "total_sessions", "total_alerts", "flagged_sessions"})
         self.assertTrue(all(v is None or (v >= 5 and v % 5 == 0) for v in payload["metrics"].values()))
 
+    def test_admin_reauth_requires_role(self):
+        for role in ("viewer", "analyst"):
+            response = self.client.post("/api/admin/reauth", headers={"Authorization": f"Bearer {self.tokens[role]}"}, json={"password": self.passwords[role]})
+            self.assertEqual(response.status_code, 403)
+
+    def test_cookie_only_authentication_denied(self):
+        response = self.client.get("/api/auth/me", headers={"Cookie": "soc_session=" + self.tokens["admin"]})
+        self.assertEqual(response.status_code, 401)
+
     def test_health_endpoint(self):
         response = self.client.get("/api/health")
         self.assertEqual(response.status_code, 200)

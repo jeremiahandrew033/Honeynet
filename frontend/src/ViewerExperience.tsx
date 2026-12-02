@@ -260,6 +260,7 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, syncErr
           </footer>
         </div>
       ) : <>
+      <nav className="viewer-local-nav" aria-label="Project navigation"><button type="button" className="viewer-button" onClick={()=>rootRef.current?.scrollIntoView({block:"start",behavior:"auto"})}>Project overview</button><button type="button" className="viewer-button" onClick={()=>document.getElementById("simulation-lab")?.scrollIntoView({block:"start",behavior:animate?"smooth":"auto"})}>Simulation Lab</button><button type="button" className="viewer-button" onClick={()=>void launchPresentation()}>Presentation</button></nav>
       <div className="viewer-hero">
         <div className="viewer-hero-copy">
           <div className="viewer-eyebrow"><Hexagon size={15} /> HONEYNET / PROJECT OVERVIEW</div>
@@ -286,7 +287,7 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, syncErr
         </div>
       </div>
 
-      <div id="simulation-lab"><SampleDemo animate={animate} /></div>
+      <div id="simulation-lab" tabIndex={-1}><SampleDemo animate={animate} /></div>
       {syncError && <div className="viewer-sync-warning" role="status"><span>{lastSync ? 'Connection interrupted. Showing the last successful snapshot.' : 'Recorded activity is unavailable. Check the backend connection.'}</span><button type="button" className="viewer-button" onClick={onRetry}>Retry connection</button></div>}
       <div className="viewer-section-heading"><h2>What has Honeynet observed?</h2><span className="viewer-hint">{paused ? 'Updates paused · ' : ''}{lastSync ? onOpenAnalyst ? 'Last successful sync: ' + lastSync : 'Overview updated' : 'Waiting for telemetry'}</span></div>
       {bucketed && <p className="viewer-hint">Privacy-protected counts are grouped into ranges of five.</p>}

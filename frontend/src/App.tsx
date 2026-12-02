@@ -70,6 +70,7 @@ export function App() {
   const prefersReduced = useReducedMotion();
   const [operator, setOperator] = useState<{ username: string; role: string } | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [sessionMessage, setSessionMessage] = useState('');
   const [demoMode, setDemoMode] = useState(false);
   const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
   const [activeTab, setActiveTab] = useState<string>('viewer');
@@ -211,11 +212,13 @@ export function App() {
       setSyncError(false); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
   }, []);
   useEffect(() => {
-    window.addEventListener('honeynet-session-ended', clearSession);
-    return () => window.removeEventListener('honeynet-session-ended', clearSession);
+    const expire = () => { clearSession(); setSessionMessage('Your session has expired or was revoked. Please sign in again.'); };
+    window.addEventListener('honeynet-session-ended', expire);
+    return () => window.removeEventListener('honeynet-session-ended', expire);
   }, [clearSession]);
 
   const handleLogout = async () => {
+    setSessionMessage('');
     roleRef.current = '';
     syncGeneration.current += 1;
     syncing.current = false;
@@ -266,8 +269,9 @@ export function App() {
 
   if (!operator) {
     return (
-      <LoginView demoMode={false} demoAccounts={demoAccounts}
+      <LoginView demoMode={false} demoAccounts={demoAccounts} sessionMessage={sessionMessage}
         onSuccess={(user) => {
+          setSessionMessage('');
           setDemoMode(getEnvironment() === 'demo');
           roleRef.current = user.role;
           setOperator(user);

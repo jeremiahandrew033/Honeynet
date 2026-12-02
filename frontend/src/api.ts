@@ -47,8 +47,8 @@ async function request(url: string, options: RequestInit = {}) {
   return res;
 }
 
-export async function login(payload: { username: string; password: string; totp_code?: string }) {
-  const environment: Environment = standaloneDemo || ['demo_viewer', 'demo_analyst', 'demo_admin'].includes(payload.username.trim().toLowerCase()) ? 'demo' : 'normal';
+export async function login(payload: { username: string; password: string; totp_code?: string }, useDemo = false) {
+  const environment: Environment = standaloneDemo || useDemo || ['demo_viewer', 'demo_analyst', 'demo_admin'].includes(payload.username.trim().toLowerCase()) ? 'demo' : 'normal';
   const res = await fetch(route(`${API_BASE}/auth/login`, environment), {
     credentials: 'omit',
     method: 'POST',
