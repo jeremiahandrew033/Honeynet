@@ -20,7 +20,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 import pyotp
 
-from config import DB_PATH
+from config import DB_PATH, DEMO_MODE, DEMO_USERNAMES
 from database import get_connection, init_db
 
 logger = logging.getLogger("honeynet.auth")
@@ -100,6 +100,8 @@ def create_operator(
     db_path: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """Provision a new operator account."""
+    if not DEMO_MODE and username.strip().casefold() in DEMO_USERNAMES:
+        raise ValueError("Reserved demo username.")
     if role not in ROLE_HIERARCHY:
         raise ValueError(f"Invalid role: {role}. Must be one of {list(ROLE_HIERARCHY.keys())}")
     if len(password) < 8:
@@ -152,6 +154,9 @@ def authenticate_operator(
     Returns:
         (success: bool, error_message: Optional[str], operator_data: Optional[Dict])
     """
+    if not DEMO_MODE and username.strip().casefold() in DEMO_USERNAMES:
+        hash_password("dummy-password-for-timing")
+        return False, "Invalid credentials or account locked.", None
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -299,7 +304,7 @@ def validate_session(
             return None
 
         data = dict(row)
-        if not data["is_active"]:
+        if not data["is_active"] or (not DEMO_MODE and data["username"].strip().casefold() in DEMO_USERNAMES):
             return None
 
         # Check expiration

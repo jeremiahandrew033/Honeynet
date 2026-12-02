@@ -1,4 +1,5 @@
 """Start Honeynet's local development API and UI together (Windows)."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ def port_available(port):
             return False
 
 
-def wait_ready(url, processes, timeout=45, health=False):
+def wait_ready(url, processes, timeout=45, health=False, demo=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if any(proc.poll() is not None for proc in processes):
@@ -36,7 +37,7 @@ def wait_ready(url, processes, timeout=45, health=False):
                     if not health:
                         return
                     payload = json.load(response)
-                    if isinstance(payload, dict) and payload.get("status") == "online" and payload.get("database_online") is True:
+                    if isinstance(payload, dict) and payload.get("status") == "online" and payload.get("database_online") is True and (demo is None or payload.get("demo_mode") is demo):
                         return
         except (OSError, ValueError):
             pass
@@ -45,34 +46,38 @@ def wait_ready(url, processes, timeout=45, health=False):
 
 
 def main():
-    if os.name != "nt":
-        print("This launcher targets Windows. See README.md for manual startup.")
-        return 1
-    if not shutil.which("npm.cmd"):
+    parser = argparse.ArgumentParser(description="Start Honeynet locally")
+    parser.add_argument("--demo", action="store_true", help="Use disposable synthetic demo data")
+    args = parser.parse_args()
+    demo = args.demo
+    api_port, ui_port = (8003, 5175) if demo else (8001, 5173)
+    api_url, ui_url = f"http://{HOST}:{api_port}", f"http://{HOST}:{ui_port}"
+    env = os.environ.copy()
+    env["HONEYNET_DEMO"] = "1" if demo else "0"
+    npm = "npm.cmd" if os.name == "nt" else "npm"
+    if not shutil.which(npm):
         print("Node.js/npm is required. Install it, then run npm ci in frontend.")
         return 1
     if not (ROOT / "frontend" / "node_modules").is_dir():
         print("Frontend dependencies missing. Run: npm --prefix frontend ci")
         return 1
-    for port in (8001, 5173):
+    for port in (api_port, ui_port):
         if not port_available(port):
             print(f"Port {port} is in use. Stop the existing service and retry.")
             return 1
     children = []
     try:
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP
-        children.append(subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "src.api:app", "--host", HOST, "--port", "8001", "--reload"],
-            cwd=ROOT, creationflags=flags))
-        children.append(subprocess.Popen(
-            [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "npm run dev -- --host 127.0.0.1 --port 5173 --strictPort"],
-            cwd=ROOT / "frontend", creationflags=flags))
-        wait_ready(API + "/api/health", children, health=True)
-        wait_ready(UI + "/api/health", children, health=True)
-        wait_ready(UI, children)
-        print(f"Honeynet API and frontend are responding. Open {UI}.")
+        process_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        backend = [sys.executable, "-m", "src.demo_server"] if demo else [sys.executable, "-m", "uvicorn", "src.api:app", "--host", HOST, "--port", str(api_port), "--reload"]
+        frontend = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", f"npm run dev -- --host {HOST} --port {ui_port} --strictPort"] if os.name == "nt" else [npm, "run", "dev", "--", "--host", HOST, "--port", str(ui_port), "--strictPort"]
+        children.append(subprocess.Popen(backend, cwd=ROOT, env=env, **process_options))
+        children.append(subprocess.Popen(frontend, cwd=ROOT / "frontend", env=env, **process_options))
+        wait_ready(api_url + "/api/health", children, health=True, demo=demo)
+        wait_ready(ui_url + "/api/health", children, health=True, demo=demo)
+        wait_ready(ui_url, children)
+        print(f"Honeynet {'DEMO (synthetic data)' if demo else 'normal mode'} is responding. Open {ui_url}.")
         print("Press Ctrl+C to stop both services. Cowrie collection is managed separately.")
-        webbrowser.open(UI)
+        webbrowser.open(ui_url)
         while all(proc.poll() is None for proc in children):
             time.sleep(0.5)
         raise RuntimeError("One service stopped unexpectedly.")
@@ -86,8 +91,18 @@ def main():
         for proc in reversed(children):
             if proc.poll() is None:
                 # Stop only process trees created by this launcher.
-                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                else:
+                    import signal
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
 
 if __name__ == "__main__":

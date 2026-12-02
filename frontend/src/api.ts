@@ -57,6 +57,7 @@ export async function fetchCurrentUser() {
 
 export async function fetchHealth() {
   const res = await fetch(`${API_BASE}/health`);
+  if (!res.ok) throw new Error("Health check failed.");
   return res.json();
 }
 
@@ -137,9 +138,16 @@ export async function fetchAdminAuditLogs() {
   return res.json();
 }
 
-export function getExportUrl(entity: string, format: 'csv' | 'json' = 'csv'): string {
-  const token = getAuthToken();
-  return `${API_BASE}/export/${entity}?format=${format}${token ? `&auth=${token}` : ''}`;
+export async function downloadExport(entity: string, format: 'csv' | 'json' = 'csv') {
+  const res = await request(`${API_BASE}/export/${encodeURIComponent(entity)}?format=${format}`);
+  const url = URL.createObjectURL(await res.blob());
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `honeynet_${entity}.${format}`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function createAdminOperator(payload: { username: string; password: string; role: 'viewer' | 'analyst' | 'admin' }) {

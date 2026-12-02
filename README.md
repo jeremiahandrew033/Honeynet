@@ -105,3 +105,11 @@ Each account opens its assigned experience: Viewer opens the demo and aggregate 
 ```powershell
 python3 -m unittest discover tests -v
 ```
+
+## Isolated local demonstration (v2)
+
+Run `start-demo.cmd` on Windows or `python start.py --demo` on other supported local systems. The demo uses loopback UI port 5175 and API port 8003; normal startup remains on 5173/8001. The demo creates a fresh process-owned temporary database and synthetic telemetry, ignores operational data/model/log/key path overrides, does not run the ingestion daemon, and does not issue or accept session cookies. Public demo credentials are shown only when the backend reports demo mode. The scripted sample session labels are not ML predictions. Data resets on restart; abrupt process termination may leave disposable temporary files behind.
+
+Normal mode rejects the reserved demo usernames for login, provisioning, and session validation. Existing operational accounts are never automatically overwritten. If those usernames already exist in an older operational database, review them manually; they are blocked, not silently deleted.
+
+The isolation is application/process-level, not an operating-system sandbox. Do not expose the demo through a reverse proxy or public tunnel. Demo mode does not copy production data, keys, models or configuration. Windows shutdown and browser layout require local verification.

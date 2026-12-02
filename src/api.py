@@ -23,7 +23,8 @@ from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Requ
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from config import DB_PATH, MODEL_PATH
+from config import DB_PATH, MODEL_PATH, DEMO_MODE
+from src.demo_data import demo_accounts
 from database import get_connection, init_db
 from src.auth import (
     authenticate_operator,
@@ -58,7 +59,7 @@ app = FastAPI(
 # CORS: Restricted strictly to the local frontend Vite dev/preview server
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
+    allow_origins=["http://127.0.0.1:5175"] if DEMO_MODE else [
         "http://127.0.0.1:5173",
         "http://localhost:5173",
         "http://127.0.0.1:5174",
@@ -106,7 +107,7 @@ def get_current_operator(
     token: Optional[str] = None
     if authorization and authorization.startswith("Bearer "):
         token = authorization[7:].strip()
-    elif soc_session:
+    elif soc_session and not DEMO_MODE:
         token = soc_session.strip()
 
     if not token:
@@ -152,7 +153,17 @@ def require_role(min_role: str) -> Callable:
 # ---------------------------------------------------------------------------
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    if DEMO_MODE:
+        # Reject non-loopback clients and unexpected Host values, even if launched incorrectly.
+        from ipaddress import ip_address
+        try:
+            local = request.client is not None and ip_address(request.client.host).is_loopback
+        except ValueError:
+            local = False
+        if not local or request.headers.get("host", "") not in ("127.0.0.1:8003", "127.0.0.1:5175"):
+            return Response(status_code=403, content="Local demo access only.")
     response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
@@ -194,6 +205,8 @@ def api_health() -> Dict[str, Any]:
         "database_online": online,
         "database_status": msg,
         "read_only": True,
+        "demo_mode": DEMO_MODE,
+        "demo_accounts": demo_accounts() if DEMO_MODE else [],
     }
 
 
@@ -220,7 +233,7 @@ def api_login(
     if not success or not op_data:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=err_msg or "Invalid username or password.",
+            detail="TOTP 2FA code required" if err_msg and err_msg.startswith("TOTP 2FA code required") else "Invalid username or password.",
         )
 
     token = create_session(
@@ -230,15 +243,16 @@ def api_login(
         db_path=DB_PATH,
     )
 
-    # Set secure HTTP-only cookie
-    response.set_cookie(
-        key="soc_session",
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=False,  # Set to True in production HTTPS
-        max_age=12 * 3600,
-    )
+    # Demo sessions use only the origin-scoped Bearer token. Cookies are not isolated by port.
+    if not DEMO_MODE:
+        response.set_cookie(
+            key="soc_session",
+            value=token,
+            httponly=True,
+            samesite="lax",
+            secure=False,  # Set to True in production HTTPS
+            max_age=12 * 3600,
+        )
 
     return {
         "token": token,
@@ -261,7 +275,8 @@ def api_logout(
     token = getattr(request.state, "session_token", None)
     if token:
         revoke_session(token, db_path=DB_PATH)
-    response.delete_cookie("soc_session")
+    if not DEMO_MODE:
+        response.delete_cookie("soc_session")
     log_audit_event("LOGOUT", username=operator.get("username"), db_path=DB_PATH)
     return {"status": "logged_out"}
 

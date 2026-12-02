@@ -32,9 +32,11 @@ import {
   fetchSystemHealth,
   fetchCurrentUser,
   logout,
-  getExportUrl,
+  downloadExport,
+  fetchHealth,
 } from './api';
-import { LoginView, StartupScreen } from './LoginView';
+import { LoginView, StartupScreen, DemoBanner } from './LoginView';
+import type { DemoAccount } from './LoginView';
 import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
 import { BlackgridWorkspace } from './BlackgridWorkspace';
 import { ViewerExperience } from './ViewerExperience';
@@ -66,6 +68,8 @@ export function App() {
   const prefersReduced = useReducedMotion();
   const [operator, setOperator] = useState<{ username: string; role: string } | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [demoMode, setDemoMode] = useState(false);
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
   const [activeTab, setActiveTab] = useState<string>('viewer');
   const [lastSync, setLastSync] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
@@ -149,7 +153,12 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    fetchCurrentUser()
+    fetchHealth()
+      .then(health => {
+        setDemoMode(health.demo_mode === true);
+        setDemoAccounts(health.demo_mode === true && Array.isArray(health.demo_accounts) ? health.demo_accounts : []);
+        return fetchCurrentUser();
+      })
       .then((res) => {
         roleRef.current = res.operator.role;
         setOperator(res.operator);
@@ -239,7 +248,7 @@ export function App() {
 
   if (!operator) {
     return (
-      <LoginView
+      <LoginView demoMode={demoMode} demoAccounts={demoAccounts}
         onSuccess={(user) => {
           roleRef.current = user.role;
           setOperator(user);
@@ -253,11 +262,12 @@ export function App() {
   if (operator.role !== 'analyst' && operator.role !== 'admin') {
     return (
       <div className="blackgrid-bg viewer-role-shell">
+        {demoMode && <DemoBanner />}
         <header className="viewer-role-header">
           <div className="viewer-role-brand"><HoneynetLogo size={32} animated={!prefersReduced} /><div><strong>HONEYNET</strong><span>Visitor experience</span></div></div>
           <div className="viewer-role-actions"><span>Signed in as {operator.username} · Viewer</span><button type="button" className="viewer-button" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button></div>
         </header>
-        <ViewerExperience overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} />
+        <ViewerExperience demoMode={demoMode} overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} />
       </div>
     );
   }
@@ -450,6 +460,7 @@ export function App() {
 
       {/* Main Content Area */}
       <main className="soc-main">
+        {demoMode && <DemoBanner />}
         {/* Slim Technical HUD Header */}
         <header className="soc-header">
           <div className="soc-header-left">
@@ -677,7 +688,7 @@ export function App() {
               }}
             >
               {activeTab === 'viewer' && (
-                <ViewerExperience
+                <ViewerExperience demoMode={demoMode}
                   overview={overview}
                   sessions={sessions}
                   alerts={alerts}
@@ -947,10 +958,9 @@ export function App() {
                   <span className="soc-panel-title">Attacker Profiles</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     {(operator.role === 'analyst' || operator.role === 'admin') && (
-                      <a
-                        href={getExportUrl('attackers', 'csv')}
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
+                        onClick={() => { void downloadExport('attackers', 'csv').catch(() => window.alert('Export failed. Check your connection and permissions.')); }}
                         style={{
                           display: 'flex',
                           alignItems: 'center',
@@ -967,7 +977,7 @@ export function App() {
                       >
                         <Download size={11} />
                         <span>Export CSV</span>
-                      </a>
+                      </button>
                     )}
                     <span className="soc-panel-meta">ORIGIN IP AGGREGATION</span>
                   </div>
