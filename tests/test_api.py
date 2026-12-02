@@ -54,6 +54,47 @@ class TestFastAPIBackend(unittest.TestCase):
             response = self.client.post("/api/admin/operators", headers={"Authorization": f"Bearer {self.tokens[role]}"}, json={"username": "forbidden_test", "password": token_urlsafe(24), "role": "admin"})
             self.assertEqual(response.status_code, 403)
 
+    def test_all_protected_endpoints_require_authentication(self):
+        requests = [
+            ("GET", "/api/auth/me", None),
+            ("POST", "/api/auth/logout", None),
+            ("GET", "/api/overview", None),
+            ("GET", "/api/timeline", None),
+            ("GET", "/api/events", None),
+            ("GET", "/api/sessions", None),
+            ("GET", "/api/sessions/missing", None),
+            ("GET", "/api/attackers", None),
+            ("GET", "/api/distribution", None),
+            ("GET", "/api/alerts", None),
+            ("GET", "/api/ml-performance", None),
+            ("GET", "/api/system-health", None),
+            ("GET", "/api/export/sessions", None),
+            ("GET", "/api/admin/operators", None),
+            ("POST", "/api/admin/operators", {
+                "username": "unauthorized_test",
+                "password": token_urlsafe(24),
+                "role": "viewer",
+            }),
+            ("PATCH", "/api/admin/operators/99999999", {"unlock": True}),
+            ("GET", "/api/admin/audit-logs", None),
+        ]
+        for method, path, payload in requests:
+            with self.subTest(method=method, path=path):
+                options = {"json": payload} if payload is not None else {}
+                response = self.client.request(method, path, **options)
+                self.assertEqual(response.status_code, 401)
+
+    def test_only_admin_can_reach_operator_update(self):
+        path = "/api/admin/operators/99999999"
+        for role, token in self.tokens.items():
+            with self.subTest(role=role):
+                response = self.client.patch(
+                    path,
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"unlock": True},
+                )
+                self.assertEqual(response.status_code, 404 if role == "admin" else 403)
+
     def test_health_endpoint(self):
         response = self.client.get("/api/health")
         self.assertEqual(response.status_code, 200)
