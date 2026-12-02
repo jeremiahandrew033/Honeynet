@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, ArrowRight, ArrowLeft, Bell, BrainCircuit, Eye, Hexagon, Laptop, Maximize2, Minimize2, Pause, Play, Radar, RotateCcw, ShieldAlert } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import type { OverviewData } from './types';
@@ -79,6 +79,11 @@ export function ViewerExperience({ overview, lastSync, paused, onOpenAnalyst }: 
   const [motionEnabled, setMotionEnabled] = useState(true);
   const animate = motionEnabled && !reduced;
   const [fullscreen, setFullscreen] = useState(false);
+  const [presenting, setPresenting] = useState(false);
+  const [chapter, setChapter] = useState(0);
+  const launchRef = useRef<HTMLButtonElement>(null);
+  const exitRef = useRef<HTMLButtonElement>(null);
+  const wasPresenting = useRef(false);
   const [fullscreenError, setFullscreenError] = useState('');
   const current = stages[stage];
   const StageIcon = current.icon;
@@ -109,16 +114,57 @@ export function ViewerExperience({ overview, lastSync, paused, onOpenAnalyst }: 
     setStage(index);
   };
 
-  const togglePresentation = async () => {
+  const launchPresentation = async () => {
     setFullscreenError('');
+    setPlaying(false);
+    setChapter(0);
+    setPresenting(true);
     try {
-      if (document.fullscreenElement === rootRef.current) await document.exitFullscreen();
-      else if (rootRef.current?.requestFullscreen) await rootRef.current.requestFullscreen();
-      else setFullscreenError('Fullscreen is not supported in this browser. You can still present this page.');
+      if (rootRef.current?.requestFullscreen) await rootRef.current.requestFullscreen();
+      else setFullscreenError('Browser fullscreen unavailable. Presenting inside the application.');
     } catch {
-      setFullscreenError('Fullscreen could not be opened. You can still present this page.');
+      setFullscreenError('Browser fullscreen unavailable. Presenting inside the application.');
     }
   };
+
+  const closePresentation = useCallback(async () => {
+    setPresenting(false);
+    setFullscreenError('');
+    if (document.fullscreenElement === rootRef.current) {
+      try { await document.exitFullscreen(); } catch { /* The overview remains usable. */ }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (presenting) {
+      wasPresenting.current = true;
+      exitRef.current?.focus();
+    } else if (wasPresenting.current) {
+      launchRef.current?.focus();
+      wasPresenting.current = false;
+    }
+  }, [presenting]);
+
+  useEffect(() => {
+    if (!presenting) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === 'Escape') { event.preventDefault(); void closePresentation(); }
+      else if (event.key === 'ArrowRight' || event.key === 'PageDown') { event.preventDefault(); setChapter(value => Math.min(5, value + 1)); }
+      else if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); setChapter(value => Math.max(0, value - 1)); }
+      else if (event.key === 'Home') { event.preventDefault(); setChapter(0); }
+      else if (event.key === 'End') { event.preventDefault(); setChapter(5); }
+      else if (event.key === 'Tab') {
+        const buttons = Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (first && last && event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (first && last && !event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [presenting, closePresentation]);
 
   const openAnalyst = async () => {
     if (document.fullscreenElement === rootRef.current) {
@@ -135,7 +181,70 @@ export function ViewerExperience({ overview, lastSync, paused, onOpenAnalyst }: 
   ];
 
   return (
-    <section ref={rootRef} className={'viewer-experience' + (animate ? '' : ' motion-paused')} aria-label="Honeynet project overview">
+    <section ref={rootRef} className={'viewer-experience' + (animate ? '' : ' motion-paused') + (presenting ? ' viewer-presenting' : '')} aria-label={presenting ? 'Honeynet presentation' : 'Honeynet project overview'} role={presenting ? 'dialog' : undefined} aria-modal={presenting ? true : undefined}>
+      {presenting ? (
+        <div className="presentation-shell">
+          <header className="presentation-header">
+            <div className="viewer-eyebrow"><Hexagon size={24} /> HONEYNET / PROJECT SHOWCASE</div>
+            <span className="presentation-count">CHAPTER {String(chapter + 1).padStart(2, '0')} / 06</span>
+            <button ref={exitRef} type="button" className="viewer-button" onClick={() => void closePresentation()}><Minimize2 size={16} /> Exit presentation</button>
+          </header>
+          {fullscreenError && <p className="viewer-hint" role="status">{fullscreenError}</p>}
+          {!fullscreen && !fullscreenError && <p className="viewer-hint">Presentation is running inside the application.</p>}
+          <nav className="presentation-chapters" aria-label="Presentation chapters">
+            {['Introduction', 'Connect', 'Capture', 'Analyze', 'Investigate', 'Results'].map((label, index) => (
+              <button key={label} type="button" className={index === chapter ? 'selected' : ''} aria-current={index === chapter ? 'step' : undefined} onClick={() => setChapter(index)}><span>{String(index + 1).padStart(2, '0')}</span>{label}</button>
+            ))}
+          </nav>
+          <main className="presentation-content">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div className="presentation-slide" key={chapter} initial={animate ? { opacity: 0, y: 18 } : false} animate={{ opacity: 1, y: 0 }} exit={animate ? { opacity: 0, y: -12 } : undefined} transition={{ duration: animate ? .28 : 0 }} aria-live="polite">
+                {chapter === 0 ? (
+                  <div className="presentation-intro">
+                    <div className="viewer-eyebrow">THE PROBLEM / THE SOLUTION</div>
+                    <h1>Make invisible threats<br /><span>understandable.</span></h1>
+                    <p>Suspicious behavior can be difficult to recognize in thousands of technical records. Honeynet turns recorded decoy-server activity into organized sessions, machine learning classifications and investigation alerts.</p>
+                    <div className="presentation-principles">
+                      {[{ title: 'Observe', description: 'Capture behavior in a decoy environment.', icon: Eye }, { title: 'Understand', description: 'Analyze patterns with machine learning.', icon: BrainCircuit }, { title: 'Investigate', description: 'Give analysts evidence to review.', icon: ShieldAlert }].map(({ title, description, icon: Icon }) => (
+                        <article key={title}><Icon size={32} aria-hidden="true" /><h3>{title}</h3><p>{description}</p></article>
+                      ))}
+                    </div>
+                    <p className="presentation-note">Honeynet is a monitoring and research system, not an automatic attack-blocking product.</p>
+                  </div>
+                ) : chapter === 5 ? (
+                  <div className="presentation-results">
+                    <div className="viewer-eyebrow">RECORDED RESULTS / ACTUAL SYSTEM DATA</div>
+                    <h1>What has Honeynet observed?</h1>
+                    <p>{paused ? 'Updates paused. ' : ''}{lastSync ? 'Last successful sync: ' + lastSync : 'Waiting for recorded activity data.'}</p>
+                    <div className="viewer-metrics">
+                      {metrics.map(({ label, value, icon: Icon, explanation }) => <article key={label} className="viewer-metric"><Icon size={24} aria-hidden="true" /><strong>{value === undefined ? '—' : value.toLocaleString()}</strong><h3>{label}</h3><p>{explanation}</p></article>)}
+                    </div>
+                    <p className="presentation-note">Model labels are estimates, and alert counts are not a measure of prevented attacks.</p>
+                    <button type="button" className="viewer-button primary" onClick={() => void openAnalyst()}>Explore the technical workspace <ArrowRight size={16} /></button>
+                  </div>
+                ) : (
+                  <div className="presentation-explanation">
+                    <div className="viewer-eyebrow">HOW IT WORKS / ILLUSTRATIVE EXAMPLE</div>
+                    <h1>{stages[chapter - 1].title}</h1>
+                    <ThreatJourney stage={chapter - 1} animate={animate} />
+                    <p>{stages[chapter - 1].detail}</p>
+                    <p className="presentation-note">{stages[chapter - 1].note}</p>
+                  </div>
+                )}
+              </motion.div>
+            </AnimatePresence>
+          </main>
+          <footer className="presentation-footer">
+            <div className="presentation-progress" role="progressbar" aria-label="Presentation progress" aria-valuemin={0} aria-valuemax={6} aria-valuenow={chapter + 1}><div style={{ width: ((chapter + 1) / 6 * 100) + '%' }} /></div>
+            <div className="presentation-controls">
+              <button type="button" className="viewer-button" disabled={chapter === 0} onClick={() => setChapter(value => Math.max(0, value - 1))}><ArrowLeft size={16} /> Previous</button>
+              <span className="viewer-hint">← / → Navigate · Esc Exit</span>
+              {!reduced && <button type="button" className="viewer-button" aria-pressed={!motionEnabled} onClick={() => setMotionEnabled(value => !value)}>{motionEnabled ? 'Pause effects' : 'Resume effects'}</button>}
+              <button type="button" className="viewer-button primary" onClick={() => setChapter(value => value === 5 ? 0 : value + 1)}>{chapter === 5 ? 'Restart presentation' : 'Next chapter'} <ArrowRight size={16} /></button>
+            </div>
+          </footer>
+        </div>
+      ) : <>
       <div className="viewer-hero">
         <div className="viewer-hero-copy">
           <div className="viewer-eyebrow"><Hexagon size={15} /> HONEYNET / PROJECT OVERVIEW</div>
@@ -143,7 +252,7 @@ export function ViewerExperience({ overview, lastSync, paused, onOpenAnalyst }: 
           <p>Honeynet uses decoy servers to observe suspicious behavior, analyzes the recorded activity with machine learning, and helps security analysts investigate threats.</p>
           <div className="viewer-actions">
             <button type="button" className="viewer-button primary" onClick={() => void openAnalyst()}>Technical workspace <ArrowRight size={16} /></button>
-            <button type="button" className="viewer-button" onClick={() => void togglePresentation()}>{fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}{fullscreen ? 'Exit presentation' : 'Presentation mode'}</button>
+            <button ref={launchRef} type="button" className="viewer-button" onClick={() => void launchPresentation()}><Maximize2 size={16} /> Presentation mode</button>
           </div>
           {fullscreenError && <p role="status" className="viewer-hint">{fullscreenError}</p>}
           {!reduced && <button type="button" className="viewer-button viewer-motion-control" aria-pressed={!motionEnabled} onClick={() => { setMotionEnabled(!motionEnabled); setPlaying(false); }}>{motionEnabled ? 'Pause visual effects' : 'Resume visual effects'}</button>}
@@ -202,6 +311,7 @@ export function ViewerExperience({ overview, lastSync, paused, onOpenAnalyst }: 
         </div>
       </div>
       <p className="viewer-footer">Honeynet is a monitoring and deception research system. Alerts and model classifications require interpretation. This presentation does not change access permissions.</p>
+      </>}
     </section>
   );
 }

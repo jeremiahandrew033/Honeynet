@@ -97,3 +97,38 @@
   .viewer-journey svg { min-width: 540px; }
   .viewer-journey { overflow-x: auto; }
 }
+
+/* Exhibition mode: large, readable chapters with a fixed in-app fallback. */
+.viewer-experience.viewer-presenting {
+  position: fixed; inset: 0; z-index: 500; width: 100%; height: 100%; max-width: none;
+  padding: clamp(14px, 2.5vw, 40px); overflow: auto; background: radial-gradient(ellipse at 50% 30%, #0b202b, #03070b 68%);
+}
+.presentation-shell { width: min(100%, 1500px); min-height: 100%; margin: auto; display: flex; flex-direction: column; gap: clamp(14px, 2vh, 24px); }
+.presentation-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; border-bottom: 1px solid #284b5a; padding-bottom: 14px; }
+.presentation-count { color: #a3bfcd; font: 600 12px var(--font-mono); }
+.presentation-chapters { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; }
+.presentation-chapters button { border: 1px solid #294754; background: #0a1720; color: #b3c9d6; border-radius: 5px; padding: 10px 7px; min-height: 44px; font: 600 13px var(--font-sans); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 7px; }
+.presentation-chapters button span { color: #8ca6b8; font: 11px var(--font-mono); }
+.presentation-chapters button.selected { border-color: #00d9ff; background: #10303d; color: #e7fcff; }
+.presentation-chapters button.selected span { color: #00d9ff; }
+.presentation-content { flex: 1; display: flex; align-items: center; min-width: 0; }
+.presentation-slide { width: 100%; padding: clamp(16px, 3vw, 42px); background: #07121be8; border: 1px solid #28505d; border-radius: 12px; }
+.presentation-slide h1 { font-size: clamp(30px, 4.1vw, 65px); line-height: 1.08; letter-spacing: -.035em; margin: 12px 0 18px; color: #eefaff; }
+.presentation-slide h1 span { color: #00d9ff; }
+.presentation-slide p { font-size: clamp(16px, 1.5vw, 23px); color: #c0d6e1; line-height: 1.55; max-width: 1000px; }
+.presentation-slide .presentation-note { font-size: clamp(13px, 1.1vw, 17px); margin-top: 14px; color: #a3bfcd; }
+.presentation-principles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 25px; }
+.presentation-principles article { padding: clamp(15px, 2vw, 28px); border: 1px solid #315563; background: #0b202b; border-radius: 8px; }
+.presentation-principles svg { color: #64e5fa; }
+.presentation-principles h3 { font-size: clamp(20px, 2vw, 28px); margin: 8px 0; }
+.presentation-principles p { font-size: clamp(14px, 1.2vw, 18px); }
+.presentation-explanation .viewer-journey { margin: 12px 0 18px; }
+.presentation-explanation .viewer-journey svg { max-height: min(37vh, 420px); }
+.presentation-results .viewer-metrics { margin-top: 24px; }
+.presentation-results .viewer-button { margin-top: 22px; }
+.presentation-footer { margin-top: auto; display: grid; gap: 12px; }
+.presentation-progress { height: 4px; background: #29404b; border-radius: 4px; overflow: hidden; }
+.presentation-progress > div { height: 100%; background: #00d9ff; transition: width .3s ease; }
+.presentation-controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 800px) { .presentation-chapters { grid-template-columns: repeat(3, minmax(0, 1fr)); } .presentation-principles { grid-template-columns: 1fr; } }
+@media (max-width: 480px) { .presentation-chapters button { font-size: 11px; } .presentation-controls .viewer-hint { display: none; } }
