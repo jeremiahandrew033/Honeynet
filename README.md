@@ -97,7 +97,7 @@ python -m uvicorn src.api:app --host 127.0.0.1 --port 8001 --reload
 npm --prefix frontend run dev
 ```
 
-Open http://127.0.0.1:5173. Use the provisioned account from step 1. No example passwords are displayed on the sign-in page.
+Open http://127.0.0.1:5173. Use your provisioned account or the local demo credentials. The manual startup commands above are normal-only; they do not launch the demo API.
 
 Each account opens its assigned experience: Viewer opens the demo and aggregate statistics; Analyst opens BLACKGRID; Administrator opens account management and audit history. All roles can access Project Overview and the isolated scripted demo. Sample scenarios never make network attacks, invoke the model, or write telemetry. Detailed session summaries are available only to analysts and admins. Passwords are prompted during CLI provisioning; no default accounts are created.
 
@@ -105,3 +105,33 @@ Each account opens its assigned experience: Viewer opens the demo and aggregate 
 ```powershell
 python3 -m unittest discover tests -v
 ```
+
+## Isolated local demonstration (v2)
+
+Run `start-demo.cmd` on Windows or `python start.py --demo` on other supported local systems. The demo uses loopback UI port 5175 and API port 8003; normal startup remains on 5173/8001. The demo creates a fresh process-owned temporary database and synthetic telemetry, ignores operational data/model/log/key path overrides, does not run the ingestion daemon, and does not issue or accept session cookies. Public demo credentials are shown only when the backend reports demo mode. The scripted sample session labels are not ML predictions. Data resets on restart; abrupt process termination may leave disposable temporary files behind.
+
+Normal mode rejects the reserved demo usernames for login, provisioning, and session validation. Existing operational accounts are never automatically overwritten. If those usernames already exist in an older operational database, review them manually; they are blocked, not silently deleted.
+
+The isolation is application/process-level, not an operating-system sandbox. Do not expose the demo through a reverse proxy or public tunnel. Demo mode does not copy production data, keys, models or configuration. Windows shutdown and browser layout require local verification.
+
+### Unified local login
+
+`start.cmd` now launches the normal API (8001), disposable demo API (8003), and one frontend (5173). The local UI discovers the demo API at /demo-api/health and sends reserved demo usernames exclusively to that API. All subsequent calls follow the authenticated session's environment. Both APIs validate their own session stores and accept explicit Bearer tokens only. Browser tokens are held in per-tab sessionStorage. Use `python start.py --normal-only` for normal operation without demonstration credentials; `start-demo.cmd` remains a standalone compatibility launcher. No demo credentials are accepted by the normal API. Never expose combined/demo mode through a public proxy.
+
+### IAM security and visitor privacy
+
+Administrators can view account statistics, filter/paginate accounts, create accounts, change other accounts' roles/status, unlock and revoke sessions. Each mutation requires a fresh single-use two-minute step-up proof tied to the administrator's session; role/status mutations revoke target sessions. Account recovery uses the operator_security table, with a checked pre-migration backup. Sessions expire after 12 hours absolute or 30 minutes without API activity; active polling counts as activity. Viewer counts are returned in five-count buckets, suppressing values below five. This is a coarse privacy measure, not a formal differential privacy guarantee.
+
+### Local verification
+
+For browser verification, install Playwright separately (`python -m pip install playwright && python -m playwright install chromium`), then run `python scripts/verify_browser.py` from the repository root with the frontend dependencies installed. It launches isolated test services on 8001/8003/5173 (stop other instances first), uses a temporary normal database, captures 12 screenshots in docs/screenshots, and checks demo role navigation, simulation integrity, and normal login. The browser check is also configured in CI; screenshots must be inspected before release. UI fonts now use local system fallbacks, with no Google Fonts network calls. No font binaries have been added.
+
+### Account recovery and two-factor setup
+
+The IAM Manage dialog can reset another account's password or reset its authenticator. Each action requires fresh admin reauthentication and revokes the target's sessions. A temporary password is supplied privately by the administrator, then must be replaced at sign-in before API access. Resetting 2FA requires the owner to enroll a new authenticator before access. Any account can change its password or enroll a factor via Account security. Setup keys are generated server-side, returned only to the authenticated owner after password confirmation, expire after five minutes, and require a valid code. New passwords and confirmed enrollment revoke all sessions. Recovery is administrator-mediated: verify the person's identity out of band before resetting credentials. If the only admin loses access, use a trusted local owner recovery process; no public reset endpoint is provided.
+
+The first migration of an existing operator database creates a timestamped SQLite backup in its sibling backups/ directory and checks its integrity before creating operator_security. The backup contains sensitive data; protect it with local OS access controls. Before any rollback, stop services and preserve a separate current snapshot. Restore the pre-migration snapshot to a separate test path, confirm integrity, then deliberately restore the operational DB using the SQLite backup API (do not copy a live WAL database or discard post-backup records unknowingly). No data is automatically restored or deleted.
+
+### Offline recovery for the last administrator
+
+If the only administrator loses their password or authenticator, the trusted local database owner can stop the API and monitor, back up the database and run `python -m src.auth_cli recover-admin --username YOUR_ADMIN` (add `--reset-totp` only when the factor is lost). The command prompts for confirmation and a temporary password, does not create or promote accounts, and revokes sessions. Recovery relies on OS-level access to the database; restrict that access. Use the configured virtual environment's Python. Never pass an operational password as a command-line argument. `python start.py --check` verifies startup and shuts down without opening the browser; `--normal-only --check` tests the normal-only path.

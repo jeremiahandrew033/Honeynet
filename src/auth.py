@@ -20,7 +20,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 import pyotp
 
-from config import DB_PATH
+from config import DB_PATH, DEMO_MODE, DEMO_USERNAMES
 from database import get_connection, init_db
 
 logger = logging.getLogger("honeynet.auth")
@@ -43,6 +43,7 @@ ROLE_HIERARCHY = {
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_DURATION_MINUTES = 15
 SESSION_LIFETIME_HOURS = 12
+SESSION_IDLE_MINUTES = 30
 
 
 def hash_password(password: str) -> str:
@@ -100,6 +101,8 @@ def create_operator(
     db_path: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """Provision a new operator account."""
+    if not DEMO_MODE and username.strip().casefold() in DEMO_USERNAMES:
+        raise ValueError("Reserved demo username.")
     if role not in ROLE_HIERARCHY:
         raise ValueError(f"Invalid role: {role}. Must be one of {list(ROLE_HIERARCHY.keys())}")
     if len(password) < 8:
@@ -152,6 +155,9 @@ def authenticate_operator(
     Returns:
         (success: bool, error_message: Optional[str], operator_data: Optional[Dict])
     """
+    if not DEMO_MODE and username.strip().casefold() in DEMO_USERNAMES:
+        hash_password("dummy-password-for-timing")
+        return False, "Invalid credentials or account locked.", None
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -159,8 +165,11 @@ def authenticate_operator(
         cur.execute(
             """
             SELECT id, username, password_hash, role, totp_secret, totp_enabled,
-                   is_active, failed_login_attempts, locked_until
-            FROM operators
+                   is_active, failed_login_attempts, locked_until,
+                   COALESCE(sec.must_change_password,0) AS must_change_password,
+                   COALESCE(sec.must_enroll_totp,0) AS must_enroll_totp,
+                   COALESCE(sec.auth_epoch,0) AS auth_epoch
+            FROM operators LEFT JOIN operator_security sec ON sec.operator_id=operators.id
             WHERE username = ?;
             """,
             (username,),
@@ -215,11 +224,18 @@ def authenticate_operator(
             return False, "Invalid credentials or account locked.", None
 
         # 4. Verify TOTP if enabled
-        if op["totp_enabled"] and op["totp_secret"]:
+        if op["totp_enabled"]:
+            if not op["totp_secret"]:
+                return False, "Invalid credentials or account locked.", None
             if not totp_code:
                 return False, "TOTP 2FA code required for this account.", None
             totp = pyotp.TOTP(op["totp_secret"])
             if not totp.verify(totp_code.strip(), valid_window=1):
+                # Count failed second-factor attempts in the same account lockout budget.
+                failed = op["failed_login_attempts"] + 1
+                locked = (now_utc + timedelta(minutes=LOCKOUT_DURATION_MINUTES)).isoformat() if failed >= MAX_FAILED_ATTEMPTS else None
+                cur.execute("UPDATE operators SET failed_login_attempts=?, locked_until=?, updated_at=datetime('now','utc') WHERE id=?", (failed,locked,op["id"]))
+                conn.commit()
                 log_audit_event("LOGIN_FAILED_TOTP", username=username, ip_address=ip_address, db_path=db_path)
                 return False, "Invalid two-factor authentication code.", None
 
@@ -240,6 +256,9 @@ def authenticate_operator(
             "username": op["username"],
             "role": op["role"],
             "totp_enabled": bool(op["totp_enabled"]),
+            "must_change_password": bool(op["must_change_password"]),
+            "must_enroll_totp": bool(op["must_enroll_totp"]),
+            "auth_epoch": op["auth_epoch"],
         }
     finally:
         conn.close()
@@ -250,6 +269,7 @@ def create_session(
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
     db_path: Optional[Union[str, Path]] = None,
+    expected_epoch: Optional[int] = None,
 ) -> str:
     """Generate 256-bit cryptographically secure session token and store its SHA-256 hash."""
     raw_token = secrets.token_urlsafe(32)
@@ -259,6 +279,12 @@ def create_session(
     conn = get_connection(db_path)
     try:
         cur = conn.cursor()
+        cur.execute("BEGIN IMMEDIATE")
+        if expected_epoch is not None:
+            row = cur.execute("""SELECT o.is_active,COALESCE(s.auth_epoch,0) AS auth_epoch
+                FROM operators o LEFT JOIN operator_security s ON s.operator_id=o.id WHERE o.id=?""", (operator_id,)).fetchone()
+            if not row or not row["is_active"] or row["auth_epoch"] != expected_epoch:
+                raise ValueError("Account changed during authentication.")
         cur.execute(
             """
             INSERT INTO operator_sessions (operator_id, session_token_hash, user_agent, ip_address, expires_at)
@@ -283,13 +309,21 @@ def validate_session(
     token_h = hash_token(token)
     conn = get_connection(db_path)
     try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_security'").fetchone():
+            conn.close()
+            init_db(db_path)
+            conn = get_connection(db_path)
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT s.id AS session_id, s.expires_at, o.id AS operator_id,
-                   o.username, o.role, o.is_active
+            SELECT s.id AS session_id, s.expires_at, s.last_seen_at, o.id AS operator_id,
+                   o.username, o.role, o.is_active, o.totp_enabled,
+                   COALESCE(sec.must_change_password,0) AS must_change_password,
+                   COALESCE(sec.must_enroll_totp,0) AS must_enroll_totp,
+                   COALESCE(sec.auth_epoch,0) AS auth_epoch
             FROM operator_sessions s
             JOIN operators o ON s.operator_id = o.id
+            LEFT JOIN operator_security sec ON sec.operator_id=o.id
             WHERE s.session_token_hash = ?;
             """,
             (token_h,),
@@ -299,14 +333,28 @@ def validate_session(
             return None
 
         data = dict(row)
-        if not data["is_active"]:
+        if not data["is_active"] or (not DEMO_MODE and data["username"].strip().casefold() in DEMO_USERNAMES):
             return None
 
         # Check expiration
         now_utc = datetime.now(timezone.utc)
-        expires_dt = datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00"))
-        if now_utc > expires_dt:
-            # Expired session - purge
+        try:
+            expires_dt = datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00"))
+            last_seen = datetime.fromisoformat(data["last_seen_at"].replace("Z", "+00:00"))
+            if expires_dt.tzinfo is None:
+                expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+            if last_seen.tzinfo is None:
+                last_seen = last_seen.replace(tzinfo=timezone.utc)
+            invalid = (now_utc >= expires_dt
+                       or now_utc - last_seen >= timedelta(minutes=SESSION_IDLE_MINUTES)
+                       or last_seen > now_utc + timedelta(seconds=60)
+                       or last_seen > expires_dt)
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            # Invalid persisted timestamps must never cause an authenticated request
+            # to fail open or produce an unhandled server error.
+            invalid = True
+        if invalid:
+            # Expired or corrupt session - purge
             cur.execute("DELETE FROM operator_sessions WHERE id = ?;", (data["session_id"],))
             conn.commit()
             return None
@@ -317,11 +365,18 @@ def validate_session(
             (data["session_id"],),
         )
         conn.commit()
+        if cur.rowcount != 1:
+            # A concurrent revocation may have removed the session after lookup.
+            return None
 
         return {
             "operator_id": data["operator_id"],
             "username": data["username"],
             "role": data["role"],
+            "totp_enabled": bool(data["totp_enabled"]),
+            "must_change_password": bool(data["must_change_password"]),
+            "must_enroll_totp": bool(data["must_enroll_totp"]),
+            "auth_epoch": data["auth_epoch"],
         }
     finally:
         conn.close()

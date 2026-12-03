@@ -94,6 +94,98 @@ class TestAuthenticationAndRBAC(unittest.TestCase):
         self.assertTrue(revoke_session(token, db_path=self.db_path))
         self.assertIsNone(validate_session(token, db_path=self.db_path))
 
+    def test_logout_rejects_replayed_token_without_revoking_other_session(self) -> None:
+        """Verify API logout invalidates only the current bearer session."""
+        from unittest.mock import patch
+
+        token = create_session(self.viewer["id"], db_path=self.db_path)
+        other_token = create_session(self.viewer["id"], db_path=self.db_path)
+        headers = {"Authorization": f"Bearer {token}"}
+        other_headers = {"Authorization": f"Bearer {other_token}"}
+
+        with patch("src.api.DB_PATH", self.db_path):
+            self.assertEqual(self.client.get("/api/auth/me", headers=headers).status_code, 200)
+            self.assertEqual(self.client.get("/api/auth/me", headers=other_headers).status_code, 200)
+
+            response = self.client.post("/api/auth/logout", headers=headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["status"], "logged_out")
+
+            for endpoint in ("/api/auth/me", "/api/overview"):
+                with self.subTest(endpoint=endpoint):
+                    replay = self.client.get(endpoint, headers=headers)
+                    self.assertEqual(replay.status_code, 401)
+                    self.assertEqual(replay.headers.get("WWW-Authenticate"), "Bearer")
+
+            self.assertEqual(self.client.get("/api/auth/me", headers=other_headers).status_code, 200)
+
+        self.assertIsNone(validate_session(token, db_path=self.db_path))
+        self.assertIsNotNone(validate_session(other_token, db_path=self.db_path))
+
+    def test_session_idle_and_absolute_expiration(self) -> None:
+        now = datetime.now(timezone.utc)
+        cases = (
+            (now + timedelta(hours=1), now - timedelta(minutes=31)),
+            (now - timedelta(seconds=1), now - timedelta(minutes=1)),
+        )
+        for expires, last_seen in cases:
+            with self.subTest(expires=expires, last_seen=last_seen):
+                token = create_session(self.viewer["id"], db_path=self.db_path)
+                conn = get_connection(self.db_path)
+                try:
+                    conn.execute(
+                        "UPDATE operator_sessions SET expires_at=?, last_seen_at=? WHERE session_token_hash=?",
+                        (expires.isoformat(), last_seen.isoformat(), hash_token(token)),
+                    )
+                    conn.commit()
+                    self.assertIsNone(validate_session(token, db_path=self.db_path))
+                    self.assertIsNone(conn.execute(
+                        "SELECT id FROM operator_sessions WHERE session_token_hash=?", (hash_token(token),)
+                    ).fetchone())
+                finally:
+                    conn.close()
+
+    def test_corrupt_or_future_session_timestamps_fail_closed(self) -> None:
+        from unittest.mock import patch
+        now = datetime.now(timezone.utc)
+        cases = (
+            ("not-a-date", now.isoformat()),
+            ((now + timedelta(hours=1)).isoformat(), "not-a-date"),
+            ((now + timedelta(hours=1)).isoformat(), (now + timedelta(minutes=10)).isoformat()),
+        )
+        for expires, last_seen in cases:
+            with self.subTest(expires=expires, last_seen=last_seen):
+                token = create_session(self.viewer["id"], db_path=self.db_path)
+                conn = get_connection(self.db_path)
+                try:
+                    conn.execute(
+                        "UPDATE operator_sessions SET expires_at=?, last_seen_at=? WHERE session_token_hash=?",
+                        (expires, last_seen, hash_token(token)),
+                    )
+                    conn.commit()
+                    with patch("src.api.DB_PATH", self.db_path):
+                        response = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+                    self.assertEqual(response.status_code, 401)
+                    self.assertIsNone(conn.execute(
+                        "SELECT id FROM operator_sessions WHERE session_token_hash=?", (hash_token(token),)
+                    ).fetchone())
+                finally:
+                    conn.close()
+
+    def test_legacy_naive_utc_session_timestamp(self) -> None:
+        token = create_session(self.viewer["id"], db_path=self.db_path)
+        conn = get_connection(self.db_path)
+        try:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            conn.execute(
+                "UPDATE operator_sessions SET expires_at=?, last_seen_at=? WHERE session_token_hash=?",
+                ((now + timedelta(hours=1)).isoformat(), now.isoformat(), hash_token(token)),
+            )
+            conn.commit()
+            self.assertIsNotNone(validate_session(token, db_path=self.db_path))
+        finally:
+            conn.close()
+
     def test_rbac_hierarchy(self) -> None:
         """Verify role permissions hierarchy: admin >= analyst >= viewer."""
         self.assertTrue(has_permission("admin", "admin"))

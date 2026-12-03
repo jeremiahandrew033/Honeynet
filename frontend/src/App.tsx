@@ -32,9 +32,17 @@ import {
   fetchSystemHealth,
   fetchCurrentUser,
   logout,
-  getExportUrl,
+  downloadExport,
+  discoverDemo,
+  getEnvironment,
+  getAuthToken,
+  setAuthToken,
+  accountRestricted,
 } from './api';
-import { LoginView, StartupScreen } from './LoginView';
+import { LoginView, StartupScreen, DemoBanner } from './LoginView';
+import type { DemoAccount } from './LoginView';
+import type { OperatorIdentity } from './api';
+import { AccountSecurity } from './AccountSecurity';
 import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
 import { BlackgridWorkspace } from './BlackgridWorkspace';
 import { ViewerExperience } from './ViewerExperience';
@@ -64,8 +72,12 @@ import {
 
 export function App() {
   const prefersReduced = useReducedMotion();
-  const [operator, setOperator] = useState<{ username: string; role: string } | null>(null);
+  const [operator, setOperator] = useState<OperatorIdentity | null>(null);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [sessionMessage, setSessionMessage] = useState('');
+  const [demoMode, setDemoMode] = useState(false);
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
   const [activeTab, setActiveTab] = useState<string>('viewer');
   const [lastSync, setLastSync] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
@@ -73,7 +85,7 @@ export function App() {
   const syncGeneration = useRef(0);
   const syncing = useRef(false);
   const roleRef = useRef('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => window.innerWidth < 1000);
   const [cmdOpen, setCmdOpen] = useState<boolean>(false);
   const [cmdSearch, setCmdSearch] = useState<string>('');
   const [commandCenterMode, setCommandCenterMode] = useState<boolean>(false);
@@ -149,9 +161,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    fetchCurrentUser()
+    discoverDemo()
+      .then(health => {
+        setDemoMode(getEnvironment() === 'demo');
+        setDemoAccounts(health.demo_mode === true && Array.isArray(health.demo_accounts) ? health.demo_accounts : []);
+        if (!getAuthToken()) throw new Error('No active session');
+        return fetchCurrentUser();
+      })
       .then((res) => {
-        roleRef.current = res.operator.role;
+        roleRef.current = accountRestricted(res.operator) ? '' : res.operator.role;
         setOperator(res.operator);
         setActiveTab(res.operator.role === 'admin' ? 'admin' : res.operator.role === 'analyst' ? 'overview' : 'viewer');
         loadAllData();
@@ -180,16 +198,33 @@ export function App() {
 
   // Real telemetry polling when live stream is active
   useEffect(() => {
-    if (!operator || isLivePaused) return;
+    if (!operator || accountRestricted(operator) || isLivePaused || securityOpen) return;
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadAllData();
       }
     }, 8000);
     return () => clearInterval(intervalId);
-  }, [operator, isLivePaused, loadAllData]);
+  }, [operator, isLivePaused, securityOpen, loadAllData]);
+
+  const clearSession = useCallback(() => {
+      roleRef.current = '';
+      syncGeneration.current += 1;
+      syncing.current = false;
+      setLoading(false); setOperator(null); setDemoMode(false); setSecurityOpen(false);
+      setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
+      setAttackers([]); setDistribution([]); setAlerts([]); setMlData(null); setHealthData(null);
+      setSyncError(false); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
+  }, []);
+  useEffect(() => {
+    const expire = () => { clearSession(); setSessionMessage('Your session has expired or was revoked. Please sign in again.'); };
+    window.addEventListener('honeynet-session-ended', expire);
+    return () => window.removeEventListener('honeynet-session-ended', expire);
+  }, [clearSession]);
 
   const handleLogout = async () => {
+    setSessionMessage('');
+    setSecurityOpen(false);
     roleRef.current = '';
     syncGeneration.current += 1;
     syncing.current = false;
@@ -201,6 +236,7 @@ export function App() {
       syncing.current = false;
       setLoading(false);
       setOperator(null);
+      setDemoMode(false);
       setOverview(null);
       setTimeline([]);
       setEvents([]);
@@ -239,9 +275,11 @@ export function App() {
 
   if (!operator) {
     return (
-      <LoginView
+      <LoginView demoMode={false} demoAccounts={demoAccounts} sessionMessage={sessionMessage}
         onSuccess={(user) => {
-          roleRef.current = user.role;
+          setSessionMessage('');
+          setDemoMode(getEnvironment() === 'demo');
+          roleRef.current = accountRestricted(user) ? '' : user.role;
           setOperator(user);
           setActiveTab(user.role === 'admin' ? 'admin' : user.role === 'analyst' ? 'overview' : 'viewer');
           loadAllData();
@@ -250,14 +288,20 @@ export function App() {
     );
   }
 
+  if (securityOpen || accountRestricted(operator)) {
+    return <AccountSecurity operator={operator} demoMode={demoMode} onBack={() => setSecurityOpen(false)}
+      onSignOut={() => void handleLogout()} onComplete={() => { setAuthToken(null); clearSession(); setSessionMessage('Account security updated. Sign in again.'); }} />;
+  }
+
   if (operator.role !== 'analyst' && operator.role !== 'admin') {
     return (
       <div className="blackgrid-bg viewer-role-shell">
+        {demoMode && <DemoBanner />}
         <header className="viewer-role-header">
           <div className="viewer-role-brand"><HoneynetLogo size={32} animated={!prefersReduced} /><div><strong>HONEYNET</strong><span>Visitor experience</span></div></div>
-          <div className="viewer-role-actions"><span>Signed in as {operator.username} · Viewer</span><button type="button" className="viewer-button" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button></div>
+          <div className="viewer-role-actions"><span>Signed in as {operator.username} · Viewer</span><button type="button" className="viewer-button" onClick={()=>setSecurityOpen(true)}>Account security</button><button type="button" className="viewer-button" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button></div>
         </header>
-        <ViewerExperience overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} />
+        <ViewerExperience demoMode={demoMode} overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} />
       </div>
     );
   }
@@ -272,15 +316,15 @@ export function App() {
       items: [
         { id: 'viewer', label: 'Project Overview', icon: Eye },
         { id: 'overview', label: 'Technical Workspace', icon: BarChart3 },
-        { id: 'live-events', label: 'Live Telemetry', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
-        { id: 'threat-detection', label: 'Session Drill', icon: Radar },
+        { id: 'live-events', label: 'Threat Monitoring', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
+        { id: 'threat-detection', label: 'Investigations', icon: Radar },
       ],
     },
     {
       title: 'INTELLIGENCE',
       items: [
         { id: 'attackers', label: 'Threat Origins', icon: Users },
-        { id: 'analytics', label: 'Behavior Matrix', icon: ShieldAlert },
+        { id: 'analytics', label: 'Behavior Analytics', icon: ShieldAlert },
         {
           id: 'alerts',
           label: 'Security Alerts',
@@ -450,6 +494,7 @@ export function App() {
 
       {/* Main Content Area */}
       <main className="soc-main">
+        {demoMode && <DemoBanner />}
         {/* Slim Technical HUD Header */}
         <header className="soc-header">
           <div className="soc-header-left">
@@ -477,6 +522,7 @@ export function App() {
           </div>
 
           <div className="soc-header-right">
+            <button type="button" className="viewer-button" onClick={()=>setSecurityOpen(true)}>Account security</button>
             <UtcClock />
             <span className="soc-tag soc-tag-primary" style={{ textTransform: 'uppercase' }}>
               {operator.username} [{operator.role}]
@@ -677,7 +723,7 @@ export function App() {
               }}
             >
               {activeTab === 'viewer' && (
-                <ViewerExperience
+                <ViewerExperience demoMode={demoMode}
                   overview={overview}
                   sessions={sessions}
                   alerts={alerts}
@@ -689,7 +735,7 @@ export function App() {
                 />
               )}
 
-              {operator.role === 'admin' && activeTab === 'admin' && <AdminWorkspace />}
+              {operator.role === 'admin' && activeTab === 'admin' && <AdminWorkspace username={operator.username} />}
 
               {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
               {activeTab === 'overview' && (
@@ -947,10 +993,9 @@ export function App() {
                   <span className="soc-panel-title">Attacker Profiles</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     {(operator.role === 'analyst' || operator.role === 'admin') && (
-                      <a
-                        href={getExportUrl('attackers', 'csv')}
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
+                        onClick={() => { void downloadExport('attackers', 'csv').catch(() => window.alert('Export failed. Check your connection and permissions.')); }}
                         style={{
                           display: 'flex',
                           alignItems: 'center',
@@ -967,7 +1012,7 @@ export function App() {
                       >
                         <Download size={11} />
                         <span>Export CSV</span>
-                      </a>
+                      </button>
                     )}
                     <span className="soc-panel-meta">ORIGIN IP AGGREGATION</span>
                   </div>

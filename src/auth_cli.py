@@ -5,7 +5,8 @@ import getpass
 import sys
 from typing import Optional
 
-from src.auth import create_operator, log_audit_event
+from src.auth import create_operator, hash_password
+from config import DEMO_MODE, DEMO_USERNAMES
 from database import get_connection, init_db
 
 
@@ -14,6 +15,8 @@ def cmd_create_operator(args: argparse.Namespace) -> None:
     username = args.username.strip()
     role = args.role.strip().lower()
     password = args.password
+    if password:
+        print('Warning: command-line passwords may appear in shell history. Prefer the interactive prompt.', file=sys.stderr)
 
     if not password:
         password = getpass.getpass("Enter operator password (min 8 chars): ")
@@ -64,6 +67,39 @@ def cmd_list_operators(args: argparse.Namespace) -> None:
         conn.close()
 
 
+def cmd_recover_admin(args: argparse.Namespace) -> None:
+    """Trusted offline recovery; possession of the local DB is the security boundary."""
+    username = args.username.strip()
+    if DEMO_MODE or username.casefold() in DEMO_USERNAMES:
+        sys.exit("Refusing operational recovery for demo accounts.")
+    if input("Stop the API and monitor first. Type RECOVER to confirm local database-owner recovery: ") != "RECOVER":
+        sys.exit("Recovery canceled.")
+    temporary = getpass.getpass("Temporary password (min 12 characters): ")
+    if len(temporary) < 12 or temporary != getpass.getpass("Confirm temporary password: "):
+        sys.exit("Password too short or confirmation mismatch.")
+    init_db(args.db_path)
+    conn = get_connection(args.db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT id,role,is_active FROM operators WHERE username=?", (username,)).fetchone()
+        if not row or row["role"] != "admin" or not row["is_active"]:
+            sys.exit("Recovery requires an existing enabled administrator.")
+        oid = row["id"]
+        conn.execute("UPDATE operators SET password_hash=?, failed_login_attempts=0, locked_until=NULL, updated_at=datetime('now','utc') WHERE id=?", (hash_password(temporary),oid))
+        conn.execute("""INSERT INTO operator_security(operator_id,must_change_password,auth_epoch) VALUES(?,1,1)
+            ON CONFLICT(operator_id) DO UPDATE SET must_change_password=1,auth_epoch=auth_epoch+1""",(oid,))
+        if args.reset_totp:
+            conn.execute("UPDATE operators SET totp_secret=NULL,totp_enabled=0 WHERE id=?",(oid,))
+            conn.execute("UPDATE operator_security SET must_enroll_totp=1 WHERE operator_id=?",(oid,))
+        conn.execute("DELETE FROM operator_sessions WHERE operator_id=?",(oid,))
+        conn.execute("INSERT INTO auth_audit_log(event_type,username,details) VALUES(?,?,?)",
+                     ("OFFLINE_ADMIN_RECOVERY",username,f"Local DB owner recovery; factor reset: {args.reset_totp}"))
+        conn.commit()
+        print("Recovery saved. Sign in with the temporary password and complete required security setup.")
+    finally:
+        conn.close()
+
+
 def main() -> None:
     """CLI parser setup."""
     parser = argparse.ArgumentParser(description="Honeynet SOC Operator Account Provisioning")
@@ -81,6 +117,12 @@ def main() -> None:
     p_list = subparsers.add_parser("list-operators", help="List registered operators")
     p_list.add_argument("--db-path", help="Path to SQLite database")
     p_list.set_defaults(func=cmd_list_operators)
+
+    p_recover = subparsers.add_parser("recover-admin", help="Offline recovery by a trusted local database owner")
+    p_recover.add_argument("--username", required=True)
+    p_recover.add_argument("--db-path", help="Path to SQLite database")
+    p_recover.add_argument("--reset-totp", action="store_true", help="Invalidate lost authenticator and require new enrollment")
+    p_recover.set_defaults(func=cmd_recover_admin)
 
     args = parser.parse_args()
     args.func(args)

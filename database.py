@@ -1,6 +1,9 @@
 """Database management and schema definition for Intelligent Honeypot System."""
 
 import sqlite3
+import os
+from datetime import datetime, timezone
+from secrets import token_hex
 from pathlib import Path
 from typing import Optional, Union
 
@@ -57,6 +60,32 @@ def migrate_sessions_table(conn: sqlite3.Connection) -> None:
             cursor.execute(f"ALTER TABLE sessions ADD COLUMN {col_name} {col_def};")
 
 
+def backup_before_security_migration(conn: sqlite3.Connection, db_path=None) -> None:
+    """Make a consistent SQLite snapshot before introducing recovery state."""
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "operators" not in tables or "operator_security" in tables:
+        return
+    target = Path(db_path) if db_path is not None else DB_PATH
+    if str(target) == ":memory:":
+        return
+    folder = target.parent / "backups"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    snapshot = folder / f"pre-recovery-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-{token_hex(4)}.db"
+    fd = os.open(snapshot, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    try:
+        backup = sqlite3.connect(snapshot)
+        try:
+            conn.backup(backup)
+            if backup.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise RuntimeError("Migration backup integrity check failed.")
+        finally:
+            backup.close()
+    except Exception:
+        snapshot.unlink(missing_ok=True)
+        raise
+
+
 def init_db(db_path: Optional[Union[str, Path]] = None) -> None:
     """Initialize SQLite database tables and indexes safely.
 
@@ -69,6 +98,8 @@ def init_db(db_path: Optional[Union[str, Path]] = None) -> None:
     conn = get_connection(db_path)
     try:
         cursor = conn.cursor()
+
+        backup_before_security_migration(conn, db_path)
 
         # 1. raw_events table
         cursor.execute(
@@ -186,6 +217,15 @@ def init_db(db_path: Optional[Union[str, Path]] = None) -> None:
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_operators_username ON operators(username);"
         )
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS operator_security (
+                operator_id INTEGER PRIMARY KEY REFERENCES operators(id) ON DELETE CASCADE,
+                must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0,1)),
+                must_enroll_totp INTEGER NOT NULL DEFAULT 0 CHECK(must_enroll_totp IN (0,1)),
+                auth_epoch INTEGER NOT NULL DEFAULT 0
+            )
+        """)
 
         # 6. operator_sessions table (SHA-256 session token hashes, sliding expiry)
         cursor.execute(

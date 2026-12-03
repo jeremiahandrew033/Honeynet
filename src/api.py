@@ -17,19 +17,25 @@ import asyncio
 from fastapi.responses import StreamingResponse
 from pathlib import Path
 import time
+import secrets
+import sqlite3
+import pyotp
+from threading import Lock
 from typing import Any, Callable, Dict, List, Optional
 
-from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from config import DB_PATH, MODEL_PATH
+from config import DB_PATH, MODEL_PATH, DEMO_MODE, DEMO_USERNAMES
+from src.demo_data import demo_accounts
 from database import get_connection, init_db
 from src.auth import (
     authenticate_operator,
-    create_operator,
+    hash_password,
     create_session,
     has_permission,
+    hash_token,
     log_audit_event,
     revoke_session,
     validate_session,
@@ -58,7 +64,7 @@ app = FastAPI(
 # CORS: Restricted strictly to the local frontend Vite dev/preview server
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
+    allow_origins=["http://127.0.0.1:5175"] if DEMO_MODE else [
         "http://127.0.0.1:5173",
         "http://localhost:5173",
         "http://127.0.0.1:5174",
@@ -66,7 +72,7 @@ app.add_middleware(
         "http://127.0.0.1:4173",
         "http://localhost:4173",
     ],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
@@ -77,21 +83,25 @@ app.add_middleware(
 LOGIN_ATTEMPTS: Dict[str, List[float]] = defaultdict(list)
 LOGIN_RATE_LIMIT = 10  # Max 10 attempts per minute per IP
 LOGIN_RATE_WINDOW = 60.0  # 60 seconds
+_LOGIN_RATE_LOCK = Lock()
 
 
 def check_login_rate_limit(request: Request) -> None:
     """Enforce IP-level rate limiting on operator login endpoint."""
     ip = request.client.host if request.client else "127.0.0.1"
-    now = time.time()
-    # Filter timestamps within window
-    timestamps = [t for t in LOGIN_ATTEMPTS[ip] if now - t < LOGIN_RATE_WINDOW]
-    if len(timestamps) >= LOGIN_RATE_LIMIT:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many login attempts. Please wait before retrying.",
-        )
-    timestamps.append(now)
-    LOGIN_ATTEMPTS[ip] = timestamps
+    now = time.monotonic()
+    with _LOGIN_RATE_LOCK:
+        if len(LOGIN_ATTEMPTS) >= 1024 and ip not in LOGIN_ATTEMPTS:
+            for key in list(LOGIN_ATTEMPTS):
+                if not any(now - t < LOGIN_RATE_WINDOW for t in LOGIN_ATTEMPTS[key]):
+                    del LOGIN_ATTEMPTS[key]
+            if len(LOGIN_ATTEMPTS) >= 1024:
+                raise HTTPException(status_code=429, detail="Retry later.")
+        timestamps = [t for t in LOGIN_ATTEMPTS[ip] if now - t < LOGIN_RATE_WINDOW]
+        if len(timestamps) >= LOGIN_RATE_LIMIT:
+            raise HTTPException(status_code=429, detail="Too many login attempts. Please wait before retrying.")
+        timestamps.append(now)
+        LOGIN_ATTEMPTS[ip] = timestamps
 
 
 # ---------------------------------------------------------------------------
@@ -100,14 +110,11 @@ def check_login_rate_limit(request: Request) -> None:
 def get_current_operator(
     request: Request,
     authorization: Optional[str] = Header(None),
-    soc_session: Optional[str] = Cookie(None),
 ) -> Dict[str, Any]:
-    """Resolve active operator from Bearer header or HTTP-only cookie."""
+    """Resolve active operator exclusively from an explicit Bearer header."""
     token: Optional[str] = None
     if authorization and authorization.startswith("Bearer "):
         token = authorization[7:].strip()
-    elif soc_session:
-        token = soc_session.strip()
 
     if not token:
         raise HTTPException(
@@ -126,6 +133,10 @@ def get_current_operator(
 
     # Attach token to request state for revocation on logout
     request.state.session_token = token
+    if (operator_data["must_change_password"] or operator_data["must_enroll_totp"]) and request.url.path not in {
+        "/api/auth/me", "/api/auth/logout", "/api/auth/password/change", "/api/auth/totp/begin", "/api/auth/totp/confirm"
+    }:
+        raise HTTPException(status_code=403, detail="Complete account security setup first.")
     return operator_data
 
 
@@ -152,7 +163,17 @@ def require_role(min_role: str) -> Callable:
 # ---------------------------------------------------------------------------
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    if DEMO_MODE:
+        # Reject non-loopback clients and unexpected Host values, even if launched incorrectly.
+        from ipaddress import ip_address
+        try:
+            local = request.client is not None and ip_address(request.client.host).is_loopback
+        except ValueError:
+            local = False
+        if not local or request.headers.get("host", "") not in ("127.0.0.1:8003", "127.0.0.1:5175"):
+            return Response(status_code=403, content="Local demo access only.")
     response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
@@ -165,21 +186,29 @@ async def add_security_headers(request: Request, call_next):
 # ---------------------------------------------------------------------------
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
-    password: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1, max_length=1024)
     totp_code: Optional[str] = None
 
 
 class CreateOperatorRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
-    password: str = Field(..., min_length=8)
+    password: str = Field(..., min_length=12, max_length=1024)
     role: str = Field(default="analyst", pattern="^(admin|analyst|viewer)$")
     totp_secret: Optional[str] = None
+
+
+class StepUpRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=1024)
+    totp_code: Optional[str] = None
 
 
 class UpdateOperatorRequest(BaseModel):
     role: Optional[str] = Field(None, pattern="^(admin|analyst|viewer)$")
     is_active: Optional[bool] = None
     unlock: Optional[bool] = None
+    revoke_sessions: bool = False
+    temporary_password: Optional[str] = Field(None, min_length=12, max_length=1024)
+    reset_totp: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -188,12 +217,14 @@ class UpdateOperatorRequest(BaseModel):
 @app.get("/api/health")
 def api_health() -> Dict[str, Any]:
     """Unauthenticated health status endpoint."""
-    online, msg = check_database_status(DB_PATH)
+    online, _ = check_database_status(DB_PATH)
     return {
         "status": "online",
         "database_online": online,
-        "database_status": msg,
+        "database_status": "Database online" if online else "Database unavailable",
         "read_only": True,
+        "demo_mode": DEMO_MODE,
+        "demo_accounts": demo_accounts() if DEMO_MODE else [],
     }
 
 
@@ -220,25 +251,23 @@ def api_login(
     if not success or not op_data:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=err_msg or "Invalid username or password.",
+            detail="TOTP 2FA code required" if err_msg and err_msg.startswith("TOTP 2FA code required") else "Invalid username or password.",
         )
 
-    token = create_session(
-        operator_id=op_data["id"],
-        ip_address=ip,
-        user_agent=ua,
-        db_path=DB_PATH,
-    )
+    try:
+        token = create_session(
+            operator_id=op_data["id"],
+            ip_address=ip,
+            user_agent=ua,
+            db_path=DB_PATH,
+            expected_epoch=op_data["auth_epoch"],
+        )
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Sign in again.")
 
-    # Set secure HTTP-only cookie
-    response.set_cookie(
-        key="soc_session",
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=False,  # Set to True in production HTTPS
-        max_age=12 * 3600,
-    )
+    # Explicit bearer tokens prevent ambient cookie authentication across environments.
+    if not DEMO_MODE:
+        response.delete_cookie("soc_session")
 
     return {
         "token": token,
@@ -247,6 +276,8 @@ def api_login(
             "username": op_data["username"],
             "role": op_data["role"],
             "totp_enabled": op_data["totp_enabled"],
+            "must_change_password": op_data["must_change_password"],
+            "must_enroll_totp": op_data["must_enroll_totp"],
         },
     }
 
@@ -261,7 +292,8 @@ def api_logout(
     token = getattr(request.state, "session_token", None)
     if token:
         revoke_session(token, db_path=DB_PATH)
-    response.delete_cookie("soc_session")
+    if not DEMO_MODE:
+        response.delete_cookie("soc_session")
     log_audit_event("LOGOUT", username=operator.get("username"), db_path=DB_PATH)
     return {"status": "logged_out"}
 
@@ -269,7 +301,108 @@ def api_logout(
 @app.get("/api/auth/me")
 def api_auth_me(operator: Dict[str, Any] = Depends(get_current_operator)) -> Dict[str, Any]:
     """Retrieve profile of authenticated operator."""
-    return {"operator": operator}
+    return {"operator": {key: value for key, value in operator.items() if key != "auth_epoch"}}
+
+
+# ---------------------------------------------------------------------------
+# Account-owner security actions
+# ---------------------------------------------------------------------------
+class PasswordChangeRequest(StepUpRequest):
+    new_password: str = Field(..., min_length=12, max_length=1024)
+
+class TotpConfirmRequest(BaseModel):
+    code: str = Field(..., pattern=r"^\d{6}$")
+
+_TOTP_PENDING = {}
+_TOTP_LOCK = Lock()
+_TOTP_TTL = 300
+
+def security_session(conn, request, operator):
+    row = conn.execute("""SELECT o.is_active, o.totp_enabled, COALESCE(s.auth_epoch,0) AS auth_epoch,
+        COALESCE(s.must_change_password,0) AS must_change_password
+        FROM operators o JOIN operator_sessions ses ON ses.operator_id=o.id
+        LEFT JOIN operator_security s ON s.operator_id=o.id
+        WHERE o.id=? AND ses.session_token_hash=? AND julianday(ses.expires_at)>julianday('now')""",
+        (operator["operator_id"], hash_token(request.state.session_token))).fetchone()
+    if not row or not row["is_active"] or row["auth_epoch"] != operator["auth_epoch"]:
+        raise HTTPException(status_code=403, detail="Account changed. Sign in again.")
+    return row
+
+def verify_owner(payload, operator):
+    success, _, data = authenticate_operator(operator["username"], payload.password, totp_code=payload.totp_code, db_path=DB_PATH)
+    if not success or not data or data["id"] != operator["operator_id"] or data["auth_epoch"] != operator["auth_epoch"]:
+        raise HTTPException(status_code=403, detail="Reauthentication failed.")
+
+@app.post("/api/auth/password/change")
+def api_change_password(payload: PasswordChangeRequest, request: Request,
+                        operator: Dict[str,Any] = Depends(get_current_operator),
+                        _rate: None = Depends(check_login_rate_limit)):
+    verify_owner(payload, operator)
+    if payload.new_password == payload.password:
+        raise HTTPException(status_code=400, detail="Choose a different password.")
+    new_hash = hash_password(payload.new_password)
+    conn = get_connection(DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        security_session(conn, request, operator)
+        oid = operator["operator_id"]
+        conn.execute("UPDATE operators SET password_hash=?, failed_login_attempts=0, locked_until=NULL, updated_at=datetime('now','utc') WHERE id=?", (new_hash, oid))
+        conn.execute("""INSERT INTO operator_security(operator_id,must_change_password,auth_epoch) VALUES(?,0,1)
+            ON CONFLICT(operator_id) DO UPDATE SET must_change_password=0,auth_epoch=auth_epoch+1""", (oid,))
+        conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (oid,))
+        conn.execute("INSERT INTO auth_audit_log(event_type,username) VALUES(?,?)", ("PASSWORD_CHANGED", operator["username"]))
+        conn.commit()
+        return {"status":"changed", "sign_in_required":True}
+    finally:
+        conn.close()
+
+@app.post("/api/auth/totp/begin")
+def api_totp_begin(payload: StepUpRequest, request: Request,
+                   operator: Dict[str,Any] = Depends(get_current_operator),
+                   _rate: None = Depends(check_login_rate_limit)):
+    if operator["must_change_password"] or operator["totp_enabled"]:
+        raise HTTPException(status_code=409, detail="Complete password change first, or use administrator recovery for an existing factor.")
+    verify_owner(payload, operator)
+    key = (str(DB_PATH), hash_token(request.state.session_token))
+    secret = pyotp.random_base32()
+    now = time.monotonic()
+    with _TOTP_LOCK:
+        for k in list(_TOTP_PENDING):
+            if _TOTP_PENDING[k][3] <= now:
+                del _TOTP_PENDING[k]
+        if len(_TOTP_PENDING) >= 1024 and key not in _TOTP_PENDING:
+            raise HTTPException(status_code=429, detail="Retry later.")
+        _TOTP_PENDING[key] = (operator["operator_id"], operator["auth_epoch"], secret, now + _TOTP_TTL)
+    log_audit_event("TOTP_ENROLLMENT_STARTED", username=operator["username"], db_path=DB_PATH)
+    return {"secret":secret, "expires_in":_TOTP_TTL}
+
+@app.post("/api/auth/totp/confirm")
+def api_totp_confirm(payload: TotpConfirmRequest, request: Request,
+                     operator: Dict[str,Any] = Depends(get_current_operator),
+                     _rate: None = Depends(check_login_rate_limit)):
+    key = (str(DB_PATH), hash_token(request.state.session_token))
+    with _TOTP_LOCK:
+        record = _TOTP_PENDING.pop(key, None)
+    if (not record or record[:2] != (operator["operator_id"], operator["auth_epoch"])
+            or record[3] <= time.monotonic() or not pyotp.TOTP(record[2]).verify(payload.code, valid_window=1)):
+        log_audit_event("TOTP_ENROLLMENT_DENIED", username=operator["username"], db_path=DB_PATH)
+        raise HTTPException(status_code=403, detail="Enrollment expired or code invalid. Start again.")
+    conn = get_connection(DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = security_session(conn, request, operator)
+        if row["totp_enabled"] or row["must_change_password"]:
+            raise HTTPException(status_code=409, detail="Account security state changed.")
+        oid = operator["operator_id"]
+        conn.execute("UPDATE operators SET totp_secret=?, totp_enabled=1, updated_at=datetime('now','utc') WHERE id=?", (record[2],oid))
+        conn.execute("""INSERT INTO operator_security(operator_id,must_enroll_totp,auth_epoch) VALUES(?,0,1)
+            ON CONFLICT(operator_id) DO UPDATE SET must_enroll_totp=0,auth_epoch=auth_epoch+1""", (oid,))
+        conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (oid,))
+        conn.execute("INSERT INTO auth_audit_log(event_type,username) VALUES(?,?)", ("TOTP_ENROLLED", operator["username"]))
+        conn.commit()
+        return {"status":"enabled", "sign_in_required":True}
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +411,11 @@ def api_auth_me(operator: Dict[str, Any] = Depends(get_current_operator)) -> Dic
 @app.get("/api/overview")
 def api_overview(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dict[str, Any]:
     metrics = get_overview_metrics(DB_PATH)
+    if _user["role"] == "viewer":
+        counts = {key: metrics[key] for key in ("total_events", "total_sessions", "total_alerts")}
+        counts["flagged_sessions"] = metrics["malicious_sessions"] + metrics["suspicious_sessions"]
+        # Bucket every count to reduce small-number inference from exact totals.
+        return {"metrics": {key: (value // 5 * 5 if value >= 5 else None) for key, value in counts.items()}, "bucket_size": 5}
     attackers = get_attacker_summary(db_path=DB_PATH)
     return {
         "metrics": metrics,
@@ -451,6 +589,60 @@ def api_export_data(
 # ---------------------------------------------------------------------------
 # Administrator-Only Endpoints
 # ---------------------------------------------------------------------------
+# Single-use step-up proofs are bound to the acting session and database.
+_STEP_UP = {}
+_STEP_UP_LOCK = Lock()
+_STEP_UP_TTL = 120
+
+@app.post("/api/admin/reauth")
+def api_admin_reauth(payload: StepUpRequest, request: Request,
+                     admin: Dict[str, Any] = Depends(require_role("admin")),
+                     _rate: None = Depends(check_login_rate_limit)) -> Dict[str, Any]:
+    success, _, data = authenticate_operator(admin["username"], payload.password,
+                                            totp_code=payload.totp_code, db_path=DB_PATH)
+    if not success or not data or data["role"] != "admin" or data["id"] != admin["operator_id"]:
+        log_audit_event("ADMIN_STEP_UP_DENIED", username=admin["username"], db_path=DB_PATH)
+        raise HTTPException(status_code=403, detail="Reauthentication failed.")
+    proof = secrets.token_urlsafe(32)
+    now = time.monotonic()
+    with _STEP_UP_LOCK:
+        for key in list(_STEP_UP):
+            if _STEP_UP[key][3] <= now:
+                del _STEP_UP[key]
+        if len(_STEP_UP) >= 1024:
+            raise HTTPException(status_code=429, detail="Retry later.")
+        _STEP_UP[hash_token(proof)] = (str(DB_PATH), admin["operator_id"],
+                                    hash_token(request.state.session_token), now + _STEP_UP_TTL)
+    log_audit_event("ADMIN_STEP_UP_GRANTED", username=admin["username"], db_path=DB_PATH)
+    return {"proof": proof, "expires_in": _STEP_UP_TTL}
+
+def require_step_up(request: Request, admin: Dict[str, Any], proof: Optional[str]) -> None:
+    with _STEP_UP_LOCK:
+        record = _STEP_UP.pop(hash_token(proof), None) if proof else None
+    if (not record or record[:3] != (str(DB_PATH), admin["operator_id"], hash_token(request.state.session_token))
+            or record[3] <= time.monotonic()):
+        log_audit_event("ADMIN_STEP_UP_DENIED", username=admin["username"], db_path=DB_PATH)
+        raise HTTPException(status_code=403, detail="Fresh administrator reauthentication required.")
+
+@app.get("/api/admin/stats")
+def api_admin_stats(_admin: Dict[str, Any] = Depends(require_role("admin"))) -> Dict[str, Any]:
+    conn = get_connection(DB_PATH)
+    try:
+        row = conn.execute("""SELECT COUNT(*) AS total,
+            COALESCE(SUM(is_active = 1),0) AS active,
+            COALESCE(SUM(is_active = 0),0) AS disabled,
+            COALESCE(SUM(is_active = 1 AND julianday(locked_until) > julianday('now')),0) AS locked,
+            COALESCE(SUM(totp_enabled = 1),0) AS two_factor
+            FROM operators""").fetchone()
+        counts = dict(row)
+        counts["failed_logins_24h"] = conn.execute(
+            "SELECT COUNT(*) FROM auth_audit_log WHERE event_type LIKE 'LOGIN_FAILED_%' AND julianday(timestamp) >= julianday('now','-1 day')"
+        ).fetchone()[0]
+        counts["roles"] = {r["role"]: r["count"] for r in conn.execute("SELECT role, COUNT(*) AS count FROM operators GROUP BY role")}
+        return counts
+    finally:
+        conn.close()
+
 @app.get("/api/admin/operators")
 def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admin"))) -> List[Dict[str, Any]]:
     """List operator accounts (Administrator privilege required)."""
@@ -459,10 +651,12 @@ def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admi
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT id, username, role, totp_enabled, is_active, failed_login_attempts,
-                   locked_until, created_at, updated_at
-            FROM operators
-            ORDER BY id ASC;
+            SELECT operators.id, username, role, totp_enabled, is_active, failed_login_attempts,
+                   locked_until, created_at, updated_at,
+                   COALESCE(sec.must_change_password,0) AS must_change_password,
+                   COALESCE(sec.must_enroll_totp,0) AS must_enroll_totp
+            FROM operators LEFT JOIN operator_security sec ON sec.operator_id=operators.id
+            ORDER BY operators.id ASC;
             """
         )
         return [dict(row) for row in cur.fetchall()]
@@ -473,72 +667,99 @@ def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admi
 @app.post("/api/admin/operators")
 def api_admin_create_operator(
     payload: CreateOperatorRequest,
+    request: Request,
     admin: Dict[str, Any] = Depends(require_role("admin")),
+    x_step_up: Optional[str] = Header(None),
 ) -> Dict[str, Any]:
     """Provision a new operator account (Administrator privilege required)."""
+    if payload.totp_secret is not None:
+        raise HTTPException(status_code=400, detail="TOTP secrets must be enrolled by the account owner.")
+    require_step_up(request, admin, x_step_up)
+    username = payload.username.strip()
+    if len(username) < 3 or len(payload.password) < 12 or (not DEMO_MODE and username.casefold() in DEMO_USERNAMES):
+        raise HTTPException(status_code=400, detail="Invalid account details.")
+    password_hash = hash_password(payload.password)
+    conn = get_connection(DB_PATH)
     try:
-        op = create_operator(
-            username=payload.username.strip(),
-            password=payload.password,
-            role=payload.role,
-            totp_secret=payload.totp_secret,
-            db_path=DB_PATH,
-        )
-        log_audit_event(
-            "OPERATOR_PROVISIONED_BY_ADMIN",
-            username=admin.get("username"),
-            details=f"Target: {payload.username}, Role: {payload.role}",
-            db_path=DB_PATH,
-        )
-        return op
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        conn.execute("BEGIN IMMEDIATE")
+        actor = conn.execute("SELECT role,is_active FROM operators WHERE id=?", (admin["operator_id"],)).fetchone()
+        session = conn.execute("SELECT 1 FROM operator_sessions WHERE operator_id=? AND session_token_hash=? AND julianday(expires_at)>julianday('now')", (admin["operator_id"], hash_token(request.state.session_token))).fetchone()
+        if not actor or actor["role"] != "admin" or not actor["is_active"] or not session:
+            raise HTTPException(status_code=403, detail="Administrator access changed.")
+        cursor = conn.execute("INSERT INTO operators(username,password_hash,role) VALUES(?,?,?)", (username, password_hash, payload.role))
+        op_id = cursor.lastrowid
+        conn.execute("INSERT INTO auth_audit_log(event_type,username,details) VALUES(?,?,?)",
+                     ("OPERATOR_PROVISIONED_BY_ADMIN", admin["username"], f"Target id: {op_id}; role: {payload.role}"))
+        conn.commit()
+        return {"id": op_id, "username": username, "role": payload.role, "totp_enabled": False}
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        log_audit_event("OPERATOR_CREATE_DENIED", username=admin["username"], db_path=DB_PATH)
+        raise HTTPException(status_code=409, detail="Account cannot be created.")
+    except HTTPException:
+        conn.rollback()
+        log_audit_event("OPERATOR_CREATE_DENIED", username=admin["username"], db_path=DB_PATH)
+        raise
+    finally:
+        conn.close()
 
 
 @app.patch("/api/admin/operators/{operator_id}")
 def api_admin_update_operator(
     operator_id: int,
     payload: UpdateOperatorRequest,
+    request: Request,
     admin: Dict[str, Any] = Depends(require_role("admin")),
+    x_step_up: Optional[str] = Header(None),
 ) -> Dict[str, Any]:
-    """Update operator status, role, or unlock account (Administrator privilege required)."""
+    """Update role/status and perform audited account recovery atomically."""
+    require_step_up(request, admin, x_step_up)
+    if operator_id == admin["operator_id"] and (payload.temporary_password is not None or payload.reset_totp):
+        raise HTTPException(status_code=409, detail="Use account security settings for your own account.")
+    temp_hash = hash_password(payload.temporary_password) if payload.temporary_password is not None else None
     conn = get_connection(DB_PATH)
     try:
-        cur = conn.cursor()
-        cur.execute("SELECT id, username FROM operators WHERE id = ?;", (operator_id,))
-        target = cur.fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        actor = conn.execute("SELECT role, is_active FROM operators WHERE id = ?", (admin["operator_id"],)).fetchone()
+        live_session = conn.execute("SELECT 1 FROM operator_sessions WHERE operator_id=? AND session_token_hash=? AND julianday(expires_at)>julianday('now')", (admin["operator_id"], hash_token(request.state.session_token))).fetchone()
+        if not actor or actor["role"] != "admin" or not actor["is_active"] or not live_session:
+            raise HTTPException(status_code=403, detail="Administrator access changed.")
+        target = conn.execute("SELECT id, username, role, is_active FROM operators WHERE id=?", (operator_id,)).fetchone()
         if not target:
-            raise HTTPException(status_code=404, detail="Operator not found")
-
-        updates: List[str] = []
-        params: List[Any] = []
-
-        if payload.role:
-            updates.append("role = ?")
-            params.append(payload.role)
-        if payload.is_active is not None:
-            updates.append("is_active = ?")
-            params.append(1 if payload.is_active else 0)
+            raise HTTPException(status_code=404, detail="Operator not found.")
+        new_role = payload.role if payload.role is not None else target["role"]
+        new_active = int(payload.is_active) if payload.is_active is not None else target["is_active"]
+        if operator_id == admin["operator_id"] and (new_role != "admin" or not new_active):
+            raise HTTPException(status_code=409, detail="Cannot change your own role or disable your own account.")
+        if target["role"] == "admin" and target["is_active"] and (new_role != "admin" or not new_active):
+            remaining = conn.execute("SELECT COUNT(*) FROM operators WHERE id != ? AND role='admin' AND is_active=1", (operator_id,)).fetchone()[0]
+            if remaining == 0:
+                raise HTTPException(status_code=409, detail="At least one active administrator is required.")
+        changed = new_role != target["role"] or new_active != target["is_active"]
+        conn.execute("UPDATE operators SET role=?, is_active=?, updated_at=datetime('now','utc') WHERE id=?", (new_role, new_active, operator_id))
         if payload.unlock:
-            updates.append("failed_login_attempts = 0, locked_until = NULL")
-
-        if not updates:
-            return {"status": "no_changes"}
-
-        updates.append("updated_at = datetime('now', 'utc')")
-        params.append(operator_id)
-
-        sql = f"UPDATE operators SET {', '.join(updates)} WHERE id = ?;"
-        cur.execute(sql, tuple(params))
+            conn.execute("UPDATE operators SET failed_login_attempts=0, locked_until=NULL WHERE id=?", (operator_id,))
+        if temp_hash is not None:
+            conn.execute("UPDATE operators SET password_hash=?, failed_login_attempts=0, locked_until=NULL WHERE id=?", (temp_hash,operator_id))
+            conn.execute("""INSERT INTO operator_security(operator_id,must_change_password) VALUES(?,1)
+                ON CONFLICT(operator_id) DO UPDATE SET must_change_password=1""",(operator_id,))
+        if payload.reset_totp:
+            conn.execute("UPDATE operators SET totp_secret=NULL,totp_enabled=0 WHERE id=?", (operator_id,))
+            conn.execute("""INSERT INTO operator_security(operator_id,must_enroll_totp) VALUES(?,1)
+                ON CONFLICT(operator_id) DO UPDATE SET must_enroll_totp=1""",(operator_id,))
+        revoked = changed or payload.revoke_sessions or temp_hash is not None or payload.reset_totp
+        if revoked:
+            conn.execute("""INSERT INTO operator_security(operator_id,auth_epoch) VALUES(?,1)
+                ON CONFLICT(operator_id) DO UPDATE SET auth_epoch=auth_epoch+1""", (operator_id,))
+            conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (operator_id,))
+        conn.execute("INSERT INTO auth_audit_log(event_type,username,details) VALUES(?,?,?)",
+                     ("OPERATOR_UPDATED_BY_ADMIN", admin["username"], f"Target id: {operator_id}; role: {new_role}; active: {new_active}; unlock: {bool(payload.unlock)}; revoked: {bool(revoked)}; password_reset: {temp_hash is not None}; totp_reset: {payload.reset_totp}"))
         conn.commit()
-
-        log_audit_event(
-            "OPERATOR_UPDATED_BY_ADMIN",
-            username=admin.get("username"),
-            details=f"Target: {target['username']}, Changes: {payload.model_dump(exclude_unset=True)}",
-            db_path=DB_PATH,
-        )
         return {"status": "updated", "operator_id": operator_id}
+    except HTTPException as exc:
+        conn.rollback()
+        log_audit_event("OPERATOR_UPDATE_DENIED", username=admin["username"], details=f"Target id: {operator_id}; HTTP {exc.status_code}", db_path=DB_PATH)
+        raise
     finally:
         conn.close()
 
