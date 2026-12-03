@@ -338,12 +338,23 @@ def validate_session(
 
         # Check expiration
         now_utc = datetime.now(timezone.utc)
-        expires_dt = datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00"))
-        last_seen = datetime.fromisoformat(data['last_seen_at'].replace('Z', '+00:00'))
-        if last_seen.tzinfo is None:
-            last_seen = last_seen.replace(tzinfo=timezone.utc)
-        if now_utc >= expires_dt or now_utc - last_seen >= timedelta(minutes=SESSION_IDLE_MINUTES):
-            # Expired session - purge
+        try:
+            expires_dt = datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00"))
+            last_seen = datetime.fromisoformat(data["last_seen_at"].replace("Z", "+00:00"))
+            if expires_dt.tzinfo is None:
+                expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+            if last_seen.tzinfo is None:
+                last_seen = last_seen.replace(tzinfo=timezone.utc)
+            invalid = (now_utc >= expires_dt
+                       or now_utc - last_seen >= timedelta(minutes=SESSION_IDLE_MINUTES)
+                       or last_seen > now_utc + timedelta(seconds=60)
+                       or last_seen > expires_dt)
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            # Invalid persisted timestamps must never cause an authenticated request
+            # to fail open or produce an unhandled server error.
+            invalid = True
+        if invalid:
+            # Expired or corrupt session - purge
             cur.execute("DELETE FROM operator_sessions WHERE id = ?;", (data["session_id"],))
             conn.commit()
             return None
@@ -354,6 +365,9 @@ def validate_session(
             (data["session_id"],),
         )
         conn.commit()
+        if cur.rowcount != 1:
+            # A concurrent revocation may have removed the session after lookup.
+            return None
 
         return {
             "operator_id": data["operator_id"],
