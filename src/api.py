@@ -83,21 +83,25 @@ app.add_middleware(
 LOGIN_ATTEMPTS: Dict[str, List[float]] = defaultdict(list)
 LOGIN_RATE_LIMIT = 10  # Max 10 attempts per minute per IP
 LOGIN_RATE_WINDOW = 60.0  # 60 seconds
+_LOGIN_RATE_LOCK = Lock()
 
 
 def check_login_rate_limit(request: Request) -> None:
     """Enforce IP-level rate limiting on operator login endpoint."""
     ip = request.client.host if request.client else "127.0.0.1"
-    now = time.time()
-    # Filter timestamps within window
-    timestamps = [t for t in LOGIN_ATTEMPTS[ip] if now - t < LOGIN_RATE_WINDOW]
-    if len(timestamps) >= LOGIN_RATE_LIMIT:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many login attempts. Please wait before retrying.",
-        )
-    timestamps.append(now)
-    LOGIN_ATTEMPTS[ip] = timestamps
+    now = time.monotonic()
+    with _LOGIN_RATE_LOCK:
+        if len(LOGIN_ATTEMPTS) >= 1024 and ip not in LOGIN_ATTEMPTS:
+            for key in list(LOGIN_ATTEMPTS):
+                if not any(now - t < LOGIN_RATE_WINDOW for t in LOGIN_ATTEMPTS[key]):
+                    del LOGIN_ATTEMPTS[key]
+            if len(LOGIN_ATTEMPTS) >= 1024:
+                raise HTTPException(status_code=429, detail="Retry later.")
+        timestamps = [t for t in LOGIN_ATTEMPTS[ip] if now - t < LOGIN_RATE_WINDOW]
+        if len(timestamps) >= LOGIN_RATE_LIMIT:
+            raise HTTPException(status_code=429, detail="Too many login attempts. Please wait before retrying.")
+        timestamps.append(now)
+        LOGIN_ATTEMPTS[ip] = timestamps
 
 
 # ---------------------------------------------------------------------------
@@ -182,13 +186,13 @@ async def add_security_headers(request: Request, call_next):
 # ---------------------------------------------------------------------------
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
-    password: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1, max_length=1024)
     totp_code: Optional[str] = None
 
 
 class CreateOperatorRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
-    password: str = Field(..., min_length=8)
+    password: str = Field(..., min_length=12, max_length=1024)
     role: str = Field(default="analyst", pattern="^(admin|analyst|viewer)$")
     totp_secret: Optional[str] = None
 

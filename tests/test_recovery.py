@@ -16,9 +16,10 @@ class RecoveryTests(TestCase):
         self.addCleanup(tmp.cleanup)
         self.path=Path(tmp.name)/"test.db"
         init_db(self.path)
-        self.addCleanup(patch.stopall)
-        patch("src.api.DB_PATH",self.path).start()
-        patch("src.api.LOGIN_RATE_LIMIT",100).start()
+        db_patch=patch("src.api.DB_PATH",self.path)
+        rate_patch=patch("src.api.LOGIN_RATE_LIMIT",100)
+        db_patch.start();self.addCleanup(db_patch.stop)
+        rate_patch.start();self.addCleanup(rate_patch.stop)
         LOGIN_ATTEMPTS.clear()
         self.admin_password=secrets.token_urlsafe(24)
         self.user_password=secrets.token_urlsafe(24)
@@ -68,6 +69,13 @@ class RecoveryTests(TestCase):
         response=self.client.get("/api/admin/operators",headers=self.headers)
         self.assertNotIn("totp_secret",response.text)
         self.assertNotIn(secret,response.text)
+    def test_stale_login_epoch_cannot_issue_session(self):
+        from src.auth import authenticate_operator
+        ok,_,data=authenticate_operator("recovery_viewer",self.user_password,db_path=self.path)
+        self.assertTrue(ok)
+        self.assertEqual(self.client.patch(f"/api/admin/operators/{self.user['id']}",headers=self.proof(),json={"revoke_sessions":True}).status_code,200)
+        with self.assertRaises(ValueError):
+            create_session(self.user["id"],db_path=self.path,expected_epoch=data["auth_epoch"])
     def test_security_migration_backup(self):
         conn=get_connection(self.path)
         conn.execute("DROP TABLE operator_security")

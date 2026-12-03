@@ -62,6 +62,9 @@ class TestFastAPIBackend(unittest.TestCase):
         requests = [
             ("GET", "/api/auth/me", None),
             ("POST", "/api/auth/logout", None),
+            ("POST", "/api/auth/password/change", {"password": "example-only", "new_password": token_urlsafe(24)}),
+            ("POST", "/api/auth/totp/begin", {"password": "example-only"}),
+            ("POST", "/api/auth/totp/confirm", {"code": "123456"}),
             ("GET", "/api/overview", None),
             ("GET", "/api/timeline", None),
             ("GET", "/api/events", None),

@@ -58,6 +58,8 @@ export function AdminWorkspace({ username }: { username: string }) {
     event.preventDefault();
     if (saving) return;
     if ((dialogMode === 'create' || action === 'reset-password') && password !== confirm) { setFormError('Passwords do not match.'); return; }
+    if (dialogMode === 'create' && role === 'admin' && !window.confirm('Create an administrator with full account management access?')) return;
+    if (dialogMode === 'update' && action === 'reset-totp' && !window.confirm('Invalidate this authenticator and require verified re-enrollment?')) return;
     setSaving(true); setFormError(''); setNotice('');
     try {
       const { proof } = await adminReauth(ownPassword, totp || undefined);

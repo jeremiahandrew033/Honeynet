@@ -50,6 +50,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="Legacy standalone synthetic demo")
     mode.add_argument("--normal-only", action="store_true", help="Disable demonstration access")
+    parser.add_argument("--check", action="store_true", help="Start services, verify readiness, then stop without opening a browser")
     args = parser.parse_args()
     demo = args.demo
     combined = not demo and not args.normal_only
@@ -71,6 +72,10 @@ def main():
             return 1
     children = []
     try:
+        if not demo:
+            result = subprocess.run([sys.executable, "-c", "from database import init_db; init_db()"], cwd=ROOT, env=env)
+            if result.returncode != 0:
+                raise RuntimeError("Database initialization or backup failed; operational startup refused.")
         process_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         backend = [sys.executable, "-m", "src.demo_server"] if demo else [sys.executable, "-m", "uvicorn", "src.api:app", "--host", HOST, "--port", str(api_port), "--reload"]
         frontend = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", f"npm run dev -- --host {HOST} --port {ui_port} --strictPort"] if os.name == "nt" else [npm, "run", "dev", "--", "--host", HOST, "--port", str(ui_port), "--strictPort"]
@@ -85,6 +90,8 @@ def main():
         wait_ready(ui_url, children)
         print(f"Honeynet {'DEMO (synthetic data)' if demo else 'local combined mode' if combined else 'normal mode'} is responding. Open {ui_url}.")
         print("Press Ctrl+C to stop both services. Cowrie collection is managed separately.")
+        if args.check:
+            return 0
         webbrowser.open(ui_url)
         while all(proc.poll() is None for proc in children):
             time.sleep(0.5)
@@ -102,6 +109,11 @@ def main():
                 if os.name == "nt":
                     subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
                 else:
                     import signal
                     try:

@@ -231,6 +231,11 @@ def authenticate_operator(
                 return False, "TOTP 2FA code required for this account.", None
             totp = pyotp.TOTP(op["totp_secret"])
             if not totp.verify(totp_code.strip(), valid_window=1):
+                # Count failed second-factor attempts in the same account lockout budget.
+                failed = op["failed_login_attempts"] + 1
+                locked = (now_utc + timedelta(minutes=LOCKOUT_DURATION_MINUTES)).isoformat() if failed >= MAX_FAILED_ATTEMPTS else None
+                cur.execute("UPDATE operators SET failed_login_attempts=?, locked_until=?, updated_at=datetime('now','utc') WHERE id=?", (failed,locked,op["id"]))
+                conn.commit()
                 log_audit_event("LOGIN_FAILED_TOTP", username=username, ip_address=ip_address, db_path=db_path)
                 return False, "Invalid two-factor authentication code.", None
 
