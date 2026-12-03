@@ -4,11 +4,12 @@ import { Eye, EyeOff, ArrowRight, ArrowUpRight, Loader2, ShieldCheck } from 'luc
 import { motion, MotionConfig, useReducedMotion } from 'motion/react';
 import './LoginExperience.css';
 import { login, setAuthToken } from './api';
+import type { OperatorIdentity } from './api';
 import { HoneynetLogo, HoneycombCanvas } from './MotionPrimitives';
 
 export type DemoAccount = { label: string; username: string; password: string };
 type LoginProps = {
-  onSuccess: (operator: { username: string; role: string }) => void;
+  onSuccess: (operator: OperatorIdentity) => void;
   demoMode: boolean;
   demoAccounts: DemoAccount[];
   sessionMessage?: string;

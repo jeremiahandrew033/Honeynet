@@ -19,6 +19,7 @@ from pathlib import Path
 import time
 import secrets
 import sqlite3
+import pyotp
 from threading import Lock
 from typing import Any, Callable, Dict, List, Optional
 
@@ -128,6 +129,10 @@ def get_current_operator(
 
     # Attach token to request state for revocation on logout
     request.state.session_token = token
+    if (operator_data["must_change_password"] or operator_data["must_enroll_totp"]) and request.url.path not in {
+        "/api/auth/me", "/api/auth/logout", "/api/auth/password/change", "/api/auth/totp/begin", "/api/auth/totp/confirm"
+    }:
+        raise HTTPException(status_code=403, detail="Complete account security setup first.")
     return operator_data
 
 
@@ -198,6 +203,8 @@ class UpdateOperatorRequest(BaseModel):
     is_active: Optional[bool] = None
     unlock: Optional[bool] = None
     revoke_sessions: bool = False
+    temporary_password: Optional[str] = Field(None, min_length=12, max_length=1024)
+    reset_totp: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -243,12 +250,16 @@ def api_login(
             detail="TOTP 2FA code required" if err_msg and err_msg.startswith("TOTP 2FA code required") else "Invalid username or password.",
         )
 
-    token = create_session(
-        operator_id=op_data["id"],
-        ip_address=ip,
-        user_agent=ua,
-        db_path=DB_PATH,
-    )
+    try:
+        token = create_session(
+            operator_id=op_data["id"],
+            ip_address=ip,
+            user_agent=ua,
+            db_path=DB_PATH,
+            expected_epoch=op_data["auth_epoch"],
+        )
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Sign in again.")
 
     # Explicit bearer tokens prevent ambient cookie authentication across environments.
     if not DEMO_MODE:
@@ -261,6 +272,8 @@ def api_login(
             "username": op_data["username"],
             "role": op_data["role"],
             "totp_enabled": op_data["totp_enabled"],
+            "must_change_password": op_data["must_change_password"],
+            "must_enroll_totp": op_data["must_enroll_totp"],
         },
     }
 
@@ -284,7 +297,108 @@ def api_logout(
 @app.get("/api/auth/me")
 def api_auth_me(operator: Dict[str, Any] = Depends(get_current_operator)) -> Dict[str, Any]:
     """Retrieve profile of authenticated operator."""
-    return {"operator": operator}
+    return {"operator": {key: value for key, value in operator.items() if key != "auth_epoch"}}
+
+
+# ---------------------------------------------------------------------------
+# Account-owner security actions
+# ---------------------------------------------------------------------------
+class PasswordChangeRequest(StepUpRequest):
+    new_password: str = Field(..., min_length=12, max_length=1024)
+
+class TotpConfirmRequest(BaseModel):
+    code: str = Field(..., pattern=r"^\d{6}$")
+
+_TOTP_PENDING = {}
+_TOTP_LOCK = Lock()
+_TOTP_TTL = 300
+
+def security_session(conn, request, operator):
+    row = conn.execute("""SELECT o.is_active, o.totp_enabled, COALESCE(s.auth_epoch,0) AS auth_epoch,
+        COALESCE(s.must_change_password,0) AS must_change_password
+        FROM operators o JOIN operator_sessions ses ON ses.operator_id=o.id
+        LEFT JOIN operator_security s ON s.operator_id=o.id
+        WHERE o.id=? AND ses.session_token_hash=? AND julianday(ses.expires_at)>julianday('now')""",
+        (operator["operator_id"], hash_token(request.state.session_token))).fetchone()
+    if not row or not row["is_active"] or row["auth_epoch"] != operator["auth_epoch"]:
+        raise HTTPException(status_code=403, detail="Account changed. Sign in again.")
+    return row
+
+def verify_owner(payload, operator):
+    success, _, data = authenticate_operator(operator["username"], payload.password, totp_code=payload.totp_code, db_path=DB_PATH)
+    if not success or not data or data["id"] != operator["operator_id"] or data["auth_epoch"] != operator["auth_epoch"]:
+        raise HTTPException(status_code=403, detail="Reauthentication failed.")
+
+@app.post("/api/auth/password/change")
+def api_change_password(payload: PasswordChangeRequest, request: Request,
+                        operator: Dict[str,Any] = Depends(get_current_operator),
+                        _rate: None = Depends(check_login_rate_limit)):
+    verify_owner(payload, operator)
+    if payload.new_password == payload.password:
+        raise HTTPException(status_code=400, detail="Choose a different password.")
+    new_hash = hash_password(payload.new_password)
+    conn = get_connection(DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        security_session(conn, request, operator)
+        oid = operator["operator_id"]
+        conn.execute("UPDATE operators SET password_hash=?, failed_login_attempts=0, locked_until=NULL, updated_at=datetime('now','utc') WHERE id=?", (new_hash, oid))
+        conn.execute("""INSERT INTO operator_security(operator_id,must_change_password,auth_epoch) VALUES(?,0,1)
+            ON CONFLICT(operator_id) DO UPDATE SET must_change_password=0,auth_epoch=auth_epoch+1""", (oid,))
+        conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (oid,))
+        conn.execute("INSERT INTO auth_audit_log(event_type,username) VALUES(?,?)", ("PASSWORD_CHANGED", operator["username"]))
+        conn.commit()
+        return {"status":"changed", "sign_in_required":True}
+    finally:
+        conn.close()
+
+@app.post("/api/auth/totp/begin")
+def api_totp_begin(payload: StepUpRequest, request: Request,
+                   operator: Dict[str,Any] = Depends(get_current_operator),
+                   _rate: None = Depends(check_login_rate_limit)):
+    if operator["must_change_password"] or operator["totp_enabled"]:
+        raise HTTPException(status_code=409, detail="Complete password change first, or use administrator recovery for an existing factor.")
+    verify_owner(payload, operator)
+    key = (str(DB_PATH), hash_token(request.state.session_token))
+    secret = pyotp.random_base32()
+    now = time.monotonic()
+    with _TOTP_LOCK:
+        for k in list(_TOTP_PENDING):
+            if _TOTP_PENDING[k][3] <= now:
+                del _TOTP_PENDING[k]
+        if len(_TOTP_PENDING) >= 1024 and key not in _TOTP_PENDING:
+            raise HTTPException(status_code=429, detail="Retry later.")
+        _TOTP_PENDING[key] = (operator["operator_id"], operator["auth_epoch"], secret, now + _TOTP_TTL)
+    log_audit_event("TOTP_ENROLLMENT_STARTED", username=operator["username"], db_path=DB_PATH)
+    return {"secret":secret, "expires_in":_TOTP_TTL}
+
+@app.post("/api/auth/totp/confirm")
+def api_totp_confirm(payload: TotpConfirmRequest, request: Request,
+                     operator: Dict[str,Any] = Depends(get_current_operator),
+                     _rate: None = Depends(check_login_rate_limit)):
+    key = (str(DB_PATH), hash_token(request.state.session_token))
+    with _TOTP_LOCK:
+        record = _TOTP_PENDING.pop(key, None)
+    if (not record or record[:2] != (operator["operator_id"], operator["auth_epoch"])
+            or record[3] <= time.monotonic() or not pyotp.TOTP(record[2]).verify(payload.code, valid_window=1)):
+        log_audit_event("TOTP_ENROLLMENT_DENIED", username=operator["username"], db_path=DB_PATH)
+        raise HTTPException(status_code=403, detail="Enrollment expired or code invalid. Start again.")
+    conn = get_connection(DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = security_session(conn, request, operator)
+        if row["totp_enabled"] or row["must_change_password"]:
+            raise HTTPException(status_code=409, detail="Account security state changed.")
+        oid = operator["operator_id"]
+        conn.execute("UPDATE operators SET totp_secret=?, totp_enabled=1, updated_at=datetime('now','utc') WHERE id=?", (record[2],oid))
+        conn.execute("""INSERT INTO operator_security(operator_id,must_enroll_totp,auth_epoch) VALUES(?,0,1)
+            ON CONFLICT(operator_id) DO UPDATE SET must_enroll_totp=0,auth_epoch=auth_epoch+1""", (oid,))
+        conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (oid,))
+        conn.execute("INSERT INTO auth_audit_log(event_type,username) VALUES(?,?)", ("TOTP_ENROLLED", operator["username"]))
+        conn.commit()
+        return {"status":"enabled", "sign_in_required":True}
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -533,10 +647,12 @@ def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admi
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT id, username, role, totp_enabled, is_active, failed_login_attempts,
-                   locked_until, created_at, updated_at
-            FROM operators
-            ORDER BY id ASC;
+            SELECT operators.id, username, role, totp_enabled, is_active, failed_login_attempts,
+                   locked_until, created_at, updated_at,
+                   COALESCE(sec.must_change_password,0) AS must_change_password,
+                   COALESCE(sec.must_enroll_totp,0) AS must_enroll_totp
+            FROM operators LEFT JOIN operator_security sec ON sec.operator_id=operators.id
+            ORDER BY operators.id ASC;
             """
         )
         return [dict(row) for row in cur.fetchall()]
@@ -592,8 +708,11 @@ def api_admin_update_operator(
     admin: Dict[str, Any] = Depends(require_role("admin")),
     x_step_up: Optional[str] = Header(None),
 ) -> Dict[str, Any]:
-    """Update role/status, unlock, or revoke sessions atomically."""
+    """Update role/status and perform audited account recovery atomically."""
     require_step_up(request, admin, x_step_up)
+    if operator_id == admin["operator_id"] and (payload.temporary_password is not None or payload.reset_totp):
+        raise HTTPException(status_code=409, detail="Use account security settings for your own account.")
+    temp_hash = hash_password(payload.temporary_password) if payload.temporary_password is not None else None
     conn = get_connection(DB_PATH)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -616,10 +735,21 @@ def api_admin_update_operator(
         conn.execute("UPDATE operators SET role=?, is_active=?, updated_at=datetime('now','utc') WHERE id=?", (new_role, new_active, operator_id))
         if payload.unlock:
             conn.execute("UPDATE operators SET failed_login_attempts=0, locked_until=NULL WHERE id=?", (operator_id,))
-        if changed or payload.revoke_sessions:
+        if temp_hash is not None:
+            conn.execute("UPDATE operators SET password_hash=?, failed_login_attempts=0, locked_until=NULL WHERE id=?", (temp_hash,operator_id))
+            conn.execute("""INSERT INTO operator_security(operator_id,must_change_password) VALUES(?,1)
+                ON CONFLICT(operator_id) DO UPDATE SET must_change_password=1""",(operator_id,))
+        if payload.reset_totp:
+            conn.execute("UPDATE operators SET totp_secret=NULL,totp_enabled=0 WHERE id=?", (operator_id,))
+            conn.execute("""INSERT INTO operator_security(operator_id,must_enroll_totp) VALUES(?,1)
+                ON CONFLICT(operator_id) DO UPDATE SET must_enroll_totp=1""",(operator_id,))
+        revoked = changed or payload.revoke_sessions or temp_hash is not None or payload.reset_totp
+        if revoked:
+            conn.execute("""INSERT INTO operator_security(operator_id,auth_epoch) VALUES(?,1)
+                ON CONFLICT(operator_id) DO UPDATE SET auth_epoch=auth_epoch+1""", (operator_id,))
             conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (operator_id,))
         conn.execute("INSERT INTO auth_audit_log(event_type,username,details) VALUES(?,?,?)",
-                     ("OPERATOR_UPDATED_BY_ADMIN", admin["username"], f"Target id: {operator_id}; role: {new_role}; active: {new_active}; unlock: {bool(payload.unlock)}; revoked: {bool(changed or payload.revoke_sessions)}"))
+                     ("OPERATOR_UPDATED_BY_ADMIN", admin["username"], f"Target id: {operator_id}; role: {new_role}; active: {new_active}; unlock: {bool(payload.unlock)}; revoked: {bool(revoked)}; password_reset: {temp_hash is not None}; totp_reset: {payload.reset_totp}"))
         conn.commit()
         return {"status": "updated", "operator_id": operator_id}
     except HTTPException as exc:

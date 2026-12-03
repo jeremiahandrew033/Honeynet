@@ -165,8 +165,11 @@ def authenticate_operator(
         cur.execute(
             """
             SELECT id, username, password_hash, role, totp_secret, totp_enabled,
-                   is_active, failed_login_attempts, locked_until
-            FROM operators
+                   is_active, failed_login_attempts, locked_until,
+                   COALESCE(sec.must_change_password,0) AS must_change_password,
+                   COALESCE(sec.must_enroll_totp,0) AS must_enroll_totp,
+                   COALESCE(sec.auth_epoch,0) AS auth_epoch
+            FROM operators LEFT JOIN operator_security sec ON sec.operator_id=operators.id
             WHERE username = ?;
             """,
             (username,),
@@ -221,7 +224,9 @@ def authenticate_operator(
             return False, "Invalid credentials or account locked.", None
 
         # 4. Verify TOTP if enabled
-        if op["totp_enabled"] and op["totp_secret"]:
+        if op["totp_enabled"]:
+            if not op["totp_secret"]:
+                return False, "Invalid credentials or account locked.", None
             if not totp_code:
                 return False, "TOTP 2FA code required for this account.", None
             totp = pyotp.TOTP(op["totp_secret"])
@@ -246,6 +251,9 @@ def authenticate_operator(
             "username": op["username"],
             "role": op["role"],
             "totp_enabled": bool(op["totp_enabled"]),
+            "must_change_password": bool(op["must_change_password"]),
+            "must_enroll_totp": bool(op["must_enroll_totp"]),
+            "auth_epoch": op["auth_epoch"],
         }
     finally:
         conn.close()
@@ -256,6 +264,7 @@ def create_session(
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
     db_path: Optional[Union[str, Path]] = None,
+    expected_epoch: Optional[int] = None,
 ) -> str:
     """Generate 256-bit cryptographically secure session token and store its SHA-256 hash."""
     raw_token = secrets.token_urlsafe(32)
@@ -265,6 +274,12 @@ def create_session(
     conn = get_connection(db_path)
     try:
         cur = conn.cursor()
+        cur.execute("BEGIN IMMEDIATE")
+        if expected_epoch is not None:
+            row = cur.execute("""SELECT o.is_active,COALESCE(s.auth_epoch,0) AS auth_epoch
+                FROM operators o LEFT JOIN operator_security s ON s.operator_id=o.id WHERE o.id=?""", (operator_id,)).fetchone()
+            if not row or not row["is_active"] or row["auth_epoch"] != expected_epoch:
+                raise ValueError("Account changed during authentication.")
         cur.execute(
             """
             INSERT INTO operator_sessions (operator_id, session_token_hash, user_agent, ip_address, expires_at)
@@ -289,13 +304,21 @@ def validate_session(
     token_h = hash_token(token)
     conn = get_connection(db_path)
     try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_security'").fetchone():
+            conn.close()
+            init_db(db_path)
+            conn = get_connection(db_path)
         cur = conn.cursor()
         cur.execute(
             """
             SELECT s.id AS session_id, s.expires_at, s.last_seen_at, o.id AS operator_id,
-                   o.username, o.role, o.is_active
+                   o.username, o.role, o.is_active, o.totp_enabled,
+                   COALESCE(sec.must_change_password,0) AS must_change_password,
+                   COALESCE(sec.must_enroll_totp,0) AS must_enroll_totp,
+                   COALESCE(sec.auth_epoch,0) AS auth_epoch
             FROM operator_sessions s
             JOIN operators o ON s.operator_id = o.id
+            LEFT JOIN operator_security sec ON sec.operator_id=o.id
             WHERE s.session_token_hash = ?;
             """,
             (token_h,),
@@ -331,6 +354,10 @@ def validate_session(
             "operator_id": data["operator_id"],
             "username": data["username"],
             "role": data["role"],
+            "totp_enabled": bool(data["totp_enabled"]),
+            "must_change_password": bool(data["must_change_password"]),
+            "must_enroll_totp": bool(data["must_enroll_totp"]),
+            "auth_epoch": data["auth_epoch"],
         }
     finally:
         conn.close()

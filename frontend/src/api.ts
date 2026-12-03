@@ -187,6 +187,18 @@ export async function fetchAdminStats() {
 export async function adminReauth(password: string, totp_code?: string) {
   return (await request(`${API_BASE}/admin/reauth`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, totp_code }) })).json();
 }
-export async function updateAdminOperator(id: number, changes: { role?: 'viewer' | 'analyst' | 'admin'; is_active?: boolean; unlock?: boolean; revoke_sessions?: boolean }, proof: string) {
+export async function updateAdminOperator(id: number, changes: { role?: 'viewer' | 'analyst' | 'admin'; is_active?: boolean; unlock?: boolean; revoke_sessions?: boolean; temporary_password?: string; reset_totp?: boolean }, proof: string) {
   return (await request(`${API_BASE}/admin/operators/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Step-Up': proof }, body: JSON.stringify(changes) })).json();
+}
+
+export type OperatorIdentity = { username: string; role: string; totp_enabled?: boolean; must_change_password?: boolean; must_enroll_totp?: boolean };
+export function accountRestricted(operator: OperatorIdentity) { return !!(operator.must_change_password || operator.must_enroll_totp); }
+export async function changePassword(password: string, new_password: string, totp_code?: string) {
+  return (await request(`${API_BASE}/auth/password/change`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,new_password,totp_code})})).json();
+}
+export async function beginTotp(password: string) {
+  return (await request(`${API_BASE}/auth/totp/begin`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})})).json();
+}
+export async function confirmTotp(code: string) {
+  return (await request(`${API_BASE}/auth/totp/confirm`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})})).json();
 }

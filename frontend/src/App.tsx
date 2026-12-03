@@ -36,9 +36,13 @@ import {
   discoverDemo,
   getEnvironment,
   getAuthToken,
+  setAuthToken,
+  accountRestricted,
 } from './api';
 import { LoginView, StartupScreen, DemoBanner } from './LoginView';
 import type { DemoAccount } from './LoginView';
+import type { OperatorIdentity } from './api';
+import { AccountSecurity } from './AccountSecurity';
 import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
 import { BlackgridWorkspace } from './BlackgridWorkspace';
 import { ViewerExperience } from './ViewerExperience';
@@ -68,7 +72,8 @@ import {
 
 export function App() {
   const prefersReduced = useReducedMotion();
-  const [operator, setOperator] = useState<{ username: string; role: string } | null>(null);
+  const [operator, setOperator] = useState<OperatorIdentity | null>(null);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [sessionMessage, setSessionMessage] = useState('');
   const [demoMode, setDemoMode] = useState(false);
@@ -164,7 +169,7 @@ export function App() {
         return fetchCurrentUser();
       })
       .then((res) => {
-        roleRef.current = res.operator.role;
+        roleRef.current = accountRestricted(res.operator) ? '' : res.operator.role;
         setOperator(res.operator);
         setActiveTab(res.operator.role === 'admin' ? 'admin' : res.operator.role === 'analyst' ? 'overview' : 'viewer');
         loadAllData();
@@ -193,20 +198,20 @@ export function App() {
 
   // Real telemetry polling when live stream is active
   useEffect(() => {
-    if (!operator || isLivePaused) return;
+    if (!operator || accountRestricted(operator) || isLivePaused || securityOpen) return;
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadAllData();
       }
     }, 8000);
     return () => clearInterval(intervalId);
-  }, [operator, isLivePaused, loadAllData]);
+  }, [operator, isLivePaused, securityOpen, loadAllData]);
 
   const clearSession = useCallback(() => {
       roleRef.current = '';
       syncGeneration.current += 1;
       syncing.current = false;
-      setLoading(false); setOperator(null); setDemoMode(false);
+      setLoading(false); setOperator(null); setDemoMode(false); setSecurityOpen(false);
       setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
       setAttackers([]); setDistribution([]); setAlerts([]); setMlData(null); setHealthData(null);
       setSyncError(false); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
@@ -219,6 +224,7 @@ export function App() {
 
   const handleLogout = async () => {
     setSessionMessage('');
+    setSecurityOpen(false);
     roleRef.current = '';
     syncGeneration.current += 1;
     syncing.current = false;
@@ -273,7 +279,7 @@ export function App() {
         onSuccess={(user) => {
           setSessionMessage('');
           setDemoMode(getEnvironment() === 'demo');
-          roleRef.current = user.role;
+          roleRef.current = accountRestricted(user) ? '' : user.role;
           setOperator(user);
           setActiveTab(user.role === 'admin' ? 'admin' : user.role === 'analyst' ? 'overview' : 'viewer');
           loadAllData();
@@ -282,13 +288,18 @@ export function App() {
     );
   }
 
+  if (securityOpen || accountRestricted(operator)) {
+    return <AccountSecurity operator={operator} demoMode={demoMode} onBack={() => setSecurityOpen(false)}
+      onSignOut={() => void handleLogout()} onComplete={() => { setAuthToken(null); clearSession(); setSessionMessage('Account security updated. Sign in again.'); }} />;
+  }
+
   if (operator.role !== 'analyst' && operator.role !== 'admin') {
     return (
       <div className="blackgrid-bg viewer-role-shell">
         {demoMode && <DemoBanner />}
         <header className="viewer-role-header">
           <div className="viewer-role-brand"><HoneynetLogo size={32} animated={!prefersReduced} /><div><strong>HONEYNET</strong><span>Visitor experience</span></div></div>
-          <div className="viewer-role-actions"><span>Signed in as {operator.username} · Viewer</span><button type="button" className="viewer-button" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button></div>
+          <div className="viewer-role-actions"><span>Signed in as {operator.username} · Viewer</span><button type="button" className="viewer-button" onClick={()=>setSecurityOpen(true)}>Account security</button><button type="button" className="viewer-button" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button></div>
         </header>
         <ViewerExperience demoMode={demoMode} overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} />
       </div>
@@ -511,6 +522,7 @@ export function App() {
           </div>
 
           <div className="soc-header-right">
+            <button type="button" className="viewer-button" onClick={()=>setSecurityOpen(true)}>Account security</button>
             <UtcClock />
             <span className="soc-tag soc-tag-primary" style={{ textTransform: 'uppercase' }}>
               {operator.username} [{operator.role}]
