@@ -94,6 +94,34 @@ class TestAuthenticationAndRBAC(unittest.TestCase):
         self.assertTrue(revoke_session(token, db_path=self.db_path))
         self.assertIsNone(validate_session(token, db_path=self.db_path))
 
+    def test_logout_rejects_replayed_token_without_revoking_other_session(self) -> None:
+        """Verify API logout invalidates only the current bearer session."""
+        from unittest.mock import patch
+
+        token = create_session(self.viewer["id"], db_path=self.db_path)
+        other_token = create_session(self.viewer["id"], db_path=self.db_path)
+        headers = {"Authorization": f"Bearer {token}"}
+        other_headers = {"Authorization": f"Bearer {other_token}"}
+
+        with patch("src.api.DB_PATH", self.db_path):
+            self.assertEqual(self.client.get("/api/auth/me", headers=headers).status_code, 200)
+            self.assertEqual(self.client.get("/api/auth/me", headers=other_headers).status_code, 200)
+
+            response = self.client.post("/api/auth/logout", headers=headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["status"], "logged_out")
+
+            for endpoint in ("/api/auth/me", "/api/overview"):
+                with self.subTest(endpoint=endpoint):
+                    replay = self.client.get(endpoint, headers=headers)
+                    self.assertEqual(replay.status_code, 401)
+                    self.assertEqual(replay.headers.get("WWW-Authenticate"), "Bearer")
+
+            self.assertEqual(self.client.get("/api/auth/me", headers=other_headers).status_code, 200)
+
+        self.assertIsNone(validate_session(token, db_path=self.db_path))
+        self.assertIsNotNone(validate_session(other_token, db_path=self.db_path))
+
     def test_session_idle_and_absolute_expiration(self) -> None:
         now = datetime.now(timezone.utc)
         cases = (
