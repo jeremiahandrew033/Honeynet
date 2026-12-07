@@ -10,8 +10,6 @@ Security Architecture:
 """
 
 from collections import defaultdict
-import csv
-import io
 import json
 import asyncio
 import os
@@ -59,6 +57,7 @@ from src.dashboard_data import (
     get_system_health,
 )
 from src.ml.classifier import get_model_metadata_path
+from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
 
 app = FastAPI(
     title="Intelligent Honeypot SOC API",
@@ -604,35 +603,44 @@ def api_system_health(_user: Dict[str, Any] = Depends(require_role("analyst"))) 
 def api_export_data(
     entity: str,
     format: str = Query(default="csv", pattern="^(csv|json)$"),
+    limit: int = Query(default=MAX_EXPORT_ROWS, ge=1, le=MAX_EXPORT_ROWS),
     user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> Response:
-    """Export threat data for authorized security analysts."""
-    if entity == "attackers":
-        data = get_attacker_summary(db_path=DB_PATH)
-    elif entity == "alerts":
-        data = get_alerts(limit=1000, db_path=DB_PATH)
-    elif entity == "sessions":
-        data = get_sessions(limit=1000, db_path=DB_PATH)
-    else:
+    """Export a bounded, explicitly allowlisted subset of threat data."""
+    if entity not in EXPORT_FIELDS:
         raise HTTPException(status_code=400, detail="Invalid export entity.")
+    # Fetch one extra row to tell the caller whether the result was truncated.
+    if entity == "attackers":
+        data = get_attacker_summary(db_path=DB_PATH, limit=limit + 1)
+    elif entity == "alerts":
+        data = get_alerts(limit=limit + 1, db_path=DB_PATH)
+    else:
+        data = get_sessions(limit=limit + 1, db_path=DB_PATH)
 
-    log_audit_event("DATA_EXPORTED", username=user.get("username"), details=f"Entity: {entity}, Format: {format}", db_path=DB_PATH)
+    truncated = len(data) > limit
+    rows = data[:limit]
+    try:
+        content, media_type = serialize_export(entity, rows, format)
+    except ExportTooLarge:
+        raise HTTPException(
+            status_code=413, detail="Export is too large. Retry with a smaller limit."
+        ) from None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=500, detail="Unable to serialize export.") from None
 
-    if format == "json":
-        return Response(content=json.dumps(data, indent=2), media_type="application/json")
-
-    # CSV formatting
-    if not data:
-        return Response(content="", media_type="text/csv")
-
-    output = io.StringIO()
-    writer = csv.DictWriter(output, fieldnames=list(data[0].keys()))
-    writer.writeheader()
-    writer.writerows(data)
+    log_audit_event(
+        "DATA_EXPORTED", username=user.get("username"),
+        details=f"Entity: {entity}, Format: {format}, Rows: {len(rows)}, Truncated: {truncated}",
+        db_path=DB_PATH,
+    )
     return Response(
-        content=output.getvalue(),
-        media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=honeynet_{entity}.csv"},
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f"attachment; filename=honeynet_{entity}.{format}",
+            "X-Export-Row-Count": str(len(rows)),
+            "X-Export-Truncated": "true" if truncated else "false",
+        },
     )
 
 

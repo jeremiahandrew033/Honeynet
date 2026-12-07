@@ -997,7 +997,7 @@ export function App() {
                     {(operator.role === 'analyst' || operator.role === 'admin') && (
                       <button
                         type="button"
-                        onClick={() => { void downloadExport('attackers', 'csv').catch(() => window.alert('Export failed. Check your connection and permissions.')); }}
+                        onClick={() => { void downloadExport('attackers', 'csv').then(result => { if (result.truncated) window.alert(`Export limited to ${result.rowCount ?? '1000'} rows. The file contains a subset of the records.`); }).catch(error => window.alert(error instanceof Error && error.message.includes('HTTP 413') ? 'Export exceeds the size limit. Use the API with a smaller row limit.' : 'Export failed. Check your connection and permissions.')); }}
                         style={{
                           display: 'flex',
                           alignItems: 'center',

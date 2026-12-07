@@ -187,6 +187,7 @@ export async function downloadExport(entity: string, format: 'csv' | 'json' = 'c
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { truncated: res.headers.get('X-Export-Truncated') === 'true', rowCount: res.headers.get('X-Export-Row-Count') };
 }
 
 export async function createAdminOperator(payload: { username: string; password: string; role: 'viewer' | 'analyst' | 'admin' }, proof: string) {

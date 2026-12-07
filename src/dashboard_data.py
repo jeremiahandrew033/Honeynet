@@ -183,7 +183,9 @@ def get_sessions(
         conn.close()
 
 
-def get_attacker_summary(db_path: Optional[Union[str, Path]] = None) -> List[Dict[str, Any]]:
+def get_attacker_summary(
+    db_path: Optional[Union[str, Path]] = None, limit: Optional[int] = None,
+) -> List[Dict[str, Any]]:
     """Aggregate threat activity by source IP."""
     target_path = Path(db_path) if db_path is not None else DB_PATH
     online, _ = check_database_status(target_path)
@@ -207,8 +209,10 @@ def get_attacker_summary(db_path: Optional[Union[str, Path]] = None) -> List[Dic
             FROM sessions
             WHERE source_ip IS NOT NULL AND source_ip != ''
             GROUP BY source_ip
-            ORDER BY session_count DESC, total_login_attempts DESC;
-            """
+            ORDER BY session_count DESC, total_login_attempts DESC, source_ip ASC
+            LIMIT ?;
+            """,
+            (limit if limit is not None else -1,),
         )
         return [dict(row) for row in cursor.fetchall()]
     finally:
