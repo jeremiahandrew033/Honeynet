@@ -229,6 +229,42 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
             """
         )
 
+        # Investigation records are separate from immutable detector evidence.
+        cursor.execute("""CREATE TABLE IF NOT EXISTS alert_cases (
+            alert_id INTEGER PRIMARY KEY REFERENCES alerts(id) ON DELETE RESTRICT,
+            status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','ACKNOWLEDGED','INVESTIGATING','RESOLVED','FALSE_POSITIVE')),
+            assignee_id INTEGER,
+            assignee_name TEXT,
+            severity_override TEXT CHECK(severity_override IN ('INFO','WARNING','HIGH','CRITICAL')),
+            version INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now','utc'))
+        )""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS alert_case_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_id INTEGER NOT NULL REFERENCES alert_cases(alert_id) ON DELETE RESTRICT,
+            actor_id INTEGER NOT NULL,
+            actor_name TEXT NOT NULL,
+            action TEXT NOT NULL,
+            note TEXT,
+            changes TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now','utc'))
+        )""")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_case_history_alert ON alert_case_history(alert_id,id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_case_status ON alert_cases(status,alert_id)")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS detection_policy (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            revision INTEGER NOT NULL,
+            settings TEXT NOT NULL
+        )""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS detection_policy_history (
+            revision INTEGER PRIMARY KEY,
+            actor_id INTEGER NOT NULL,
+            actor_name TEXT NOT NULL,
+            settings TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now','utc'))
+        )""")
+
         if combined:
             create_auth_schema(conn)
 

@@ -231,3 +231,37 @@ export async function confirmTotp(code: string) {
 export async function regenerateRecoveryCodes(password: string, totp_code: string): Promise<{ recovery_codes: string[] }> {
   return (await request(`${API_BASE}/auth/recovery-codes/regenerate`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,totp_code})})).json();
 }
+
+export type CaseStatus = 'OPEN' | 'ACKNOWLEDGED' | 'INVESTIGATING' | 'RESOLVED' | 'FALSE_POSITIVE';
+export type CaseSeverity = 'INFO' | 'WARNING' | 'HIGH' | 'CRITICAL';
+export interface SocCase {
+  id:number; alert_type:string; detector_severity:CaseSeverity; severity:CaseSeverity;
+  session_id:string|null; source_ip:string|null; details:string|null; timestamp:string;
+  status:CaseStatus; assignee_id:number|null; assignee_name:string|null; version:number;
+}
+export interface CaseHistory { id:number; actor_name:string; action:string; note:string|null; changes:string; created_at:string }
+export interface CaseDetail { case:SocCase; history:CaseHistory[]; next_history_before:number|null }
+export interface DetectionPolicy { revision:number; settings:{ login_attempts:number; commands:number; downloads:number; ml_malicious:number; ml_suspicious_min:number } }
+export interface PolicyHistory { revision:number; actor_name:string; settings:string; reason:string; created_at:string }
+export type CaseMutation = {version:number;action:'status'|'assign'|'note'|'escalate';status?:CaseStatus;assignee_id?:number|null;severity?:CaseSeverity;note?:string};
+export async function fetchSocAlerts(query:URLSearchParams):Promise<{items:SocCase[];next_before:number|null}> {
+  return (await request(`${API_BASE}/soc/alerts?${query}`)).json();
+}
+export async function fetchSocCase(id:number,before?:number):Promise<CaseDetail> {
+  return (await request(`${API_BASE}/soc/alerts/${id}${before ? '?before='+before : ''}`)).json();
+}
+export async function fetchSocAssignees():Promise<{id:number;username:string;role:string}[]> {
+  return (await request(`${API_BASE}/soc/assignees`)).json();
+}
+export async function mutateSocCase(id:number, payload:CaseMutation):Promise<CaseDetail> {
+  return (await request(`${API_BASE}/soc/alerts/${id}/actions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})).json();
+}
+export async function fetchDetectionPolicy():Promise<DetectionPolicy> {
+  return (await request(`${API_BASE}/soc/policy`)).json();
+}
+export async function updateDetectionPolicy(policy:DetectionPolicy,reason:string,proof:string):Promise<DetectionPolicy> {
+  return (await request(`${API_BASE}/soc/policy`,{method:'PUT',headers:{'Content-Type':'application/json','X-Step-Up':proof},body:JSON.stringify({...policy,reason})})).json();
+}
+export async function fetchPolicyHistory(before?:number):Promise<{items:PolicyHistory[];next_before:number|null}> {
+  return (await request(`${API_BASE}/soc/policy/history${before?'?before='+before:''}`)).json();
+}

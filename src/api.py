@@ -2,7 +2,7 @@
 
 Security Architecture:
 - Bound strictly to 127.0.0.1 (loopback only).
-- Pure read-only queries against honeypot telemetry (raw_events immutable).
+- Raw detector evidence is read-only through the API; analyst case state is separately writable.
 - Argon2id password hashing and SHA-256 session token hashing.
 - Role-Based Access Control: admin (manage operators/audit), analyst (export/investigate), viewer (read-only).
 - Endpoint rate limiting on /api/auth/login to protect against brute-force attacks.
@@ -59,6 +59,8 @@ from src.dashboard_data import (
 )
 from src.ml.classifier import get_model_metadata_path
 from src.ml.artifact_security import verified_model_bytes
+from src.soc_operations import CaseAction, PolicyChange, list_cases, case_detail, apply_action, policy, change_policy
+from contextlib import closing
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
 from src.totp_crypto import TotpStorageError, encrypt_for_operator
 from src.mfa import matching_totp_step, consume_totp_step, replace_recovery_codes, clear_factor_state
@@ -85,7 +87,7 @@ app.add_middleware(
         "http://localhost:4173",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -307,7 +309,7 @@ async def redact_registration_validation_errors(request: Request, exc: RequestVa
             status_code=422,
             content={"detail": "Use a 3–64 character username and a 12–128 character password."},
         )
-    if request.url.path.startswith(("/api/auth/", "/api/admin/")):
+    if request.url.path.startswith(("/api/auth/", "/api/admin/", "/api/soc/")):
         return JSONResponse(status_code=422, content={"detail": "Invalid account security request."})
     return await request_validation_exception_handler(request, exc)
 
@@ -681,13 +683,81 @@ def api_alerts(
     alert_type: Optional[str] = None,
     _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> List[Dict[str, Any]]:
-    alerts = get_alerts(limit=limit, db_path=DB_PATH)
-    filtered = alerts
-    if severity and severity != "ALL":
-        filtered = [a for a in filtered if a.get("severity") == severity]
-    if alert_type and alert_type != "ALL":
-        filtered = [a for a in filtered if a.get("alert_type") == alert_type]
-    return filtered
+    return get_alerts(limit=limit, db_path=DB_PATH, severity=severity, alert_type=alert_type)
+
+
+
+@app.get("/api/soc/alerts")
+def api_soc_alerts(limit: int = Query(25, ge=1, le=100),
+                   before: Optional[int] = Query(None, ge=1),
+                   severity: Optional[str] = Query(None, pattern="^(INFO|WARNING|HIGH|CRITICAL)$"),
+                   state: Optional[str] = Query(None, pattern="^(OPEN|ACKNOWLEDGED|INVESTIGATING|RESOLVED|FALSE_POSITIVE)$"),
+                   search: Optional[str] = Query(None, max_length=128),
+                   mine: bool = False, actor: Dict[str, Any] = Depends(require_role("analyst"))):
+    return list_cases(DB_PATH, limit=limit, before=before, severity=severity, state=state,
+                      search=search, assignee=actor["operator_id"] if mine else None)
+
+
+@app.get("/api/soc/assignees")
+def api_soc_assignees(actor: Dict[str, Any] = Depends(require_role("analyst"))):
+    with closing(get_connection(auth_db_path(DB_PATH))) as conn:
+        return [dict(r) for r in conn.execute("""SELECT o.id,o.username,o.role FROM operators o
+          LEFT JOIN operator_security s ON s.operator_id=o.id
+          WHERE o.is_active=1 AND o.role IN ('analyst','admin') AND (o.totp_enabled=1 OR ?)
+          AND COALESCE(s.must_change_password,0)=0 AND COALESCE(s.must_enroll_totp,0)=0
+          ORDER BY CASE WHEN o.id=? THEN 0 ELSE 1 END,o.username LIMIT 200""",(DEMO_MODE,actor["operator_id"]))]
+
+
+@app.get("/api/soc/alerts/{alert_id}")
+def api_soc_detail(alert_id: int, before: Optional[int] = Query(None, ge=1),
+                   actor: Dict[str, Any] = Depends(require_role("analyst"))):
+    return case_detail(DB_PATH,alert_id,before)
+
+
+@app.post("/api/soc/alerts/{alert_id}/actions")
+def api_soc_action(alert_id: int, payload: CaseAction, request: Request,
+                   actor: Dict[str, Any] = Depends(require_role("analyst"))):
+    assignee = None
+    if payload.action == "assign" and payload.assignee_id is not None:
+        with closing(get_connection(auth_db_path(DB_PATH))) as conn:
+            row = conn.execute("""SELECT o.username FROM operators o LEFT JOIN operator_security s ON s.operator_id=o.id
+                WHERE o.id=? AND o.is_active=1 AND o.role IN ('analyst','admin') AND (o.totp_enabled=1 OR ?)
+                AND COALESCE(s.must_change_password,0)=0 AND COALESCE(s.must_enroll_totp,0)=0""",(payload.assignee_id,DEMO_MODE)).fetchone()
+        if not row:
+            raise HTTPException(400,"Assignment requires an eligible active analyst or administrator.")
+        assignee = row["username"]
+    # Recheck the session immediately before the telemetry transaction. The
+    # identity and telemetry files have separate transactions.
+    current = validate_session(request.state.session_token, db_path=DB_PATH)
+    if not current or not has_permission(current["role"],"analyst") or current["must_change_password"] or current["must_enroll_totp"]:
+        raise HTTPException(403,"Analyst access changed.")
+    return apply_action(DB_PATH,alert_id,payload,current,assignee)
+
+
+@app.get("/api/soc/policy")
+def api_soc_policy(actor: Dict[str, Any] = Depends(require_role("analyst"))):
+    with closing(get_connection(DB_PATH)) as conn:
+        return policy(conn)
+
+
+@app.get("/api/soc/policy/history")
+def api_soc_policy_history(before: Optional[int] = Query(None, ge=1),
+                           actor: Dict[str, Any] = Depends(require_role("admin"))):
+    with closing(get_connection(DB_PATH)) as conn:
+        rows = conn.execute("""SELECT * FROM detection_policy_history
+           WHERE (? IS NULL OR revision<?) ORDER BY revision DESC LIMIT 51""",(before,before)).fetchall()
+        return {"items":[dict(r) for r in rows[:50]],"next_before":rows[49]["revision"] if len(rows)>50 else None}
+
+
+@app.put("/api/soc/policy")
+def api_soc_change_policy(payload: PolicyChange, request: Request,
+                          actor: Dict[str, Any] = Depends(require_role("admin")),
+                          x_step_up: Optional[str] = Header(None)):
+    require_step_up(request,actor,x_step_up)
+    current = validate_session(request.state.session_token,db_path=DB_PATH)
+    if not current or current["role"]!="admin" or current["must_change_password"] or current["must_enroll_totp"]:
+        raise HTTPException(403,"Administrator access changed.")
+    return change_policy(DB_PATH,payload,current)
 
 
 @app.get("/api/ml-performance")

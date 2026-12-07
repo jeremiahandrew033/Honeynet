@@ -29,6 +29,7 @@ def prune_telemetry(db_path=None, *, days=30, batch=500, apply=False, now=None):
                               AND (julianday(e.created_at) IS NULL OR julianday(e.created_at)>=julianday(?)))
               AND NOT EXISTS (SELECT 1 FROM alerts a WHERE a.session_id=s.session_id
                               AND (julianday(a.created_at) IS NULL OR julianday(a.created_at)>=julianday(?)))
+              AND NOT EXISTS (SELECT 1 FROM alerts a JOIN alert_cases c ON c.alert_id=a.id WHERE a.session_id=s.session_id)
             ORDER BY s.created_at, s.session_id LIMIT ?
         """, (cutoff, cutoff, cutoff, batch))]
         marks = ",".join("?" for _ in ids)

@@ -143,6 +143,14 @@ finally:
                         page.get_by_role("button", name="Security Alerts", exact=True).click()
                         expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
                         expect(page.locator("[data-honeynet-render-probe]")).to_have_count(0)
+                        page.get_by_role("button", name="Investigate #1", exact=True).click()
+                        expect(page.get_by_role("heading", name="Investigation #1")).to_be_visible(timeout=30000)
+                        page.get_by_label("Investigation note or reason").fill("Synthetic browser verification")
+                        page.get_by_role("button", name="Update status", exact=True).click()
+                        expect(page.get_by_text("Synthetic browser verification", exact=True)).to_be_visible(timeout=30000)
+                        expect(page.get_by_text("ACKNOWLEDGED ·", exact=False)).to_be_visible()
+                        page.get_by_role("button", name="Detection policy", exact=True).click()
+                        expect(page.get_by_role("heading", name="Detection policy", exact=True)).to_be_visible(timeout=30000)
                     context.close()
                 # Verify the built bundle under the production policy, not dev HMR.
                 preview_command = ["npm.cmd" if os.name == "nt" else "npm", "run", "preview", "--", "--host", "127.0.0.1", "--port", "4173", "--strictPort"]

@@ -223,6 +223,8 @@ def get_attacker_summary(
 def get_alerts(
     limit: int = 100,
     db_path: Optional[Union[str, Path]] = None,
+    severity: Optional[str] = None,
+    alert_type: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Fetch security alerts with severity, rule type, and timestamp."""
     target_path = Path(db_path) if db_path is not None else DB_PATH
@@ -238,10 +240,12 @@ def get_alerts(
             SELECT id, alert_type, severity, session_id, source_ip,
                    fingerprint, details, timestamp, created_at
             FROM alerts
+            WHERE (? IS NULL OR ?='ALL' OR severity=?)
+              AND (? IS NULL OR ?='ALL' OR alert_type=?)
             ORDER BY timestamp DESC, id DESC
             LIMIT ?;
             """,
-            (limit,),
+            (severity,severity,severity,alert_type,alert_type,alert_type,limit),
         )
         return [dict(row) for row in cursor.fetchall()]
     finally:

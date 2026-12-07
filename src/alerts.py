@@ -29,6 +29,7 @@ from config import (
 )
 from database import get_connection, init_db
 from src.ml.classifier import load_model, predict_session
+from src.soc_operations import policy
 
 logger = logging.getLogger("honeynet.alerts")
 
@@ -199,8 +200,10 @@ def process_alerts_for_sessions(
         sessions_classified = 0
         alerts_created = 0
 
-        cursor.execute("BEGIN TRANSACTION;")
+        cursor.execute("BEGIN IMMEDIATE;")
         try:
+            active_policy = policy(conn)
+            effective_thresholds = {**active_policy['settings'], **(thresholds or {})}
             for s in sessions:
                 session_id = s["session_id"]
                 ml_result = None
@@ -221,9 +224,13 @@ def process_alerts_for_sessions(
                     )
                     sessions_classified += 1
 
-                candidate_alerts = evaluate_session_alerts(s, ml_result=ml_result, thresholds=thresholds)
+                candidate_alerts = evaluate_session_alerts(s, ml_result=ml_result, thresholds=effective_thresholds)
 
                 for alt in candidate_alerts:
+                    evidence = json.loads(alt['details'])
+                    evidence['policy_revision'] = active_policy['revision']
+                    evidence['explicit_threshold_override'] = bool(thresholds)
+                    alt['details'] = json.dumps(evidence)
                     cursor.execute(
                         """
                         INSERT INTO alerts (
