@@ -1,5 +1,6 @@
 """Account recovery integration tests with disposable SQLite state."""
 import secrets
+from contextlib import closing
 import tempfile
 from pathlib import Path
 from unittest import TestCase
@@ -77,12 +78,17 @@ class RecoveryTests(TestCase):
         with self.assertRaises(ValueError):
             create_session(self.user["id"],db_path=self.path,expected_epoch=data["auth_epoch"])
     def test_security_migration_backup(self):
-        conn=get_connection(self.path)
-        conn.execute("DROP TABLE operator_security")
-        conn.commit();conn.close()
+        with closing(get_connection(self.path)) as conn:
+            with conn:
+                conn.execute("DROP TABLE operator_security")
         init_db(self.path)
         snapshots=list((self.path.parent/"backups").glob("*.db"))
         self.assertEqual(len(snapshots),1)
-        with get_connection(snapshots[0]) as backup:
+        # sqlite3.Connection.__exit__ handles transactions, not file handles.
+        # Explicitly close the snapshot before TemporaryDirectory cleanup on Windows.
+        with closing(get_connection(snapshots[0])) as backup:
             self.assertEqual(backup.execute("PRAGMA integrity_check").fetchone()[0],"ok")
             self.assertEqual(backup.execute("SELECT COUNT(*) FROM operators").fetchone()[0],2)
+        # The disposable backup must be removable immediately, not only after GC.
+        snapshots[0].unlink()
+        self.assertFalse(snapshots[0].exists())
