@@ -37,6 +37,7 @@ htmlcov/
 *.pem
 *.key
 .hmac_key
+**/.secrets/
 
 # SQLite databases and transient journal files
 *.db

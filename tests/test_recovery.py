@@ -65,6 +65,10 @@ class RecoveryTests(TestCase):
         secret=begin.json()["secret"]
         self.assertEqual(self.client.post("/api/auth/totp/confirm",headers=limited,json={"code":pyotp.TOTP(secret).now()}).status_code,200)
         self.assertEqual(self.client.get("/api/auth/me",headers=limited).status_code,401)
+        with closing(get_connection(self.path)) as conn:
+            stored = conn.execute("SELECT totp_secret FROM operators WHERE id=?", (self.user["id"],)).fetchone()[0]
+            self.assertTrue(stored.startswith("enc:v1:"))
+            self.assertNotIn(secret, stored)
         self.assertEqual(self.login(self.user_password).status_code,401)
         self.assertEqual(self.client.get("/api/overview",headers=self.csrf_headers(self.login(self.user_password,pyotp.TOTP(secret).now()))).status_code,200)
         response=self.client.get("/api/admin/operators",headers=self.headers)

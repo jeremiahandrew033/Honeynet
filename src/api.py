@@ -59,6 +59,7 @@ from src.dashboard_data import (
 )
 from src.ml.classifier import get_model_metadata_path
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
+from src.totp_crypto import TotpStorageError, encrypt_for_operator
 from src.web_session import (
     COOKIE_NAME, COOKIE_TOKEN_PREFIX, SAFE_METHODS, check_browser_origin,
     csrf_token, require_csrf, set_session_cookie, clear_session_cookie,
@@ -526,7 +527,11 @@ def api_totp_confirm(payload: TotpConfirmRequest, request: Request, response: Re
         if row["totp_enabled"] or row["must_change_password"]:
             raise HTTPException(status_code=409, detail="Account security state changed.")
         oid = operator["operator_id"]
-        conn.execute("UPDATE operators SET totp_secret=?, totp_enabled=1, updated_at=datetime('now','utc') WHERE id=?", (record[2],oid))
+        try:
+            stored_secret = encrypt_for_operator(conn, operator["username"], record[2], DB_PATH)
+        except TotpStorageError:
+            raise HTTPException(status_code=503, detail="Authenticator storage unavailable. Contact your administrator.") from None
+        conn.execute("UPDATE operators SET totp_secret=?, totp_enabled=1, updated_at=datetime('now','utc') WHERE id=?", (stored_secret,oid))
         conn.execute("""INSERT INTO operator_security(operator_id,must_enroll_totp,auth_epoch) VALUES(?,0,1)
             ON CONFLICT(operator_id) DO UPDATE SET must_enroll_totp=0,auth_epoch=auth_epoch+1""", (oid,))
         conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (oid,))

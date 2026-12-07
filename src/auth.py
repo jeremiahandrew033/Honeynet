@@ -22,6 +22,7 @@ import pyotp
 
 from config import DB_PATH, DEMO_MODE, DEMO_USERNAMES
 from database import get_connection, init_db
+from src.totp_crypto import TotpStorageError, encrypt_for_operator, decrypt_for_operator
 
 logger = logging.getLogger("honeynet.auth")
 
@@ -119,13 +120,15 @@ def create_operator(
 
         pwd_hash = hash_password(password)
         totp_enabled = 1 if totp_secret else 0
+        cur.execute("BEGIN IMMEDIATE")
+        stored_secret = encrypt_for_operator(conn, username, totp_secret, db_path) if totp_secret else None
 
         cur.execute(
             """
             INSERT INTO operators (username, password_hash, role, totp_secret, totp_enabled)
             VALUES (?, ?, ?, ?, ?);
             """,
-            (username, pwd_hash, role, totp_secret, totp_enabled),
+            (username, pwd_hash, role, stored_secret, totp_enabled),
         )
         op_id = cur.lastrowid
         conn.commit()
@@ -219,7 +222,12 @@ def authenticate_operator(
                 return False, "Invalid credentials.", None
             if not totp_code:
                 return False, "TOTP 2FA code required for this account.", None
-            totp = pyotp.TOTP(op["totp_secret"])
+            try:
+                secret = decrypt_for_operator(op["username"], op["totp_secret"], db_path)
+            except TotpStorageError:
+                log_audit_event("LOGIN_FAILED_TOTP_STORAGE", username=username, ip_address=ip_address, db_path=db_path)
+                return False, "Invalid credentials.", None
+            totp = pyotp.TOTP(secret)
             if not totp.verify(totp_code.strip(), valid_window=1):
                 record_failure("LOGIN_FAILED_TOTP")
                 return False, "Invalid two-factor authentication code.", None
