@@ -64,7 +64,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
             encoding="utf-8",
         )
 
-        processed, inserted, final_offset = ingest_cowrie_logs(self.log_path, self.db_path)
+        processed, inserted, final_offset = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(processed, 2)
         self.assertEqual(inserted, 2)
         self.assertEqual(final_offset, self.log_path.stat().st_size)
@@ -93,7 +93,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
         event_1 = {"eventid": "cowrie.session.connect", "session": "s1", "timestamp": "2026-11-08T01:00:00Z"}
         self.log_path.write_text(json.dumps(event_1) + "\n", encoding="utf-8")
 
-        p1, ins1, off1 = ingest_cowrie_logs(self.log_path, self.db_path)
+        p1, ins1, off1 = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(p1, 1)
         self.assertEqual(ins1, 1)
 
@@ -106,7 +106,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
             conn.close()
 
         # Second pass with no new data should do nothing
-        p2, ins2, off2 = ingest_cowrie_logs(self.log_path, self.db_path)
+        p2, ins2, off2 = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(p2, 0)
         self.assertEqual(ins2, 0)
         self.assertEqual(off2, off1)
@@ -116,7 +116,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
         with open(self.log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(event_2) + "\n")
 
-        p3, ins3, off3 = ingest_cowrie_logs(self.log_path, self.db_path)
+        p3, ins3, off3 = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(p3, 1)
         self.assertEqual(ins3, 1)
         self.assertGreater(off3, off1)
@@ -136,7 +136,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
         self.log_path.write_text(json.dumps(event) + "\n", encoding="utf-8")
 
         # First ingestion
-        p1, ins1, off1 = ingest_cowrie_logs(self.log_path, self.db_path)
+        p1, ins1, off1 = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(ins1, 1)
 
         # Reset offset artificially to simulate replay
@@ -152,7 +152,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
             conn.close()
 
         # Re-run ingestion
-        p2, ins2, off2 = ingest_cowrie_logs(self.log_path, self.db_path)
+        p2, ins2, off2 = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(p2, 1)
         self.assertEqual(ins2, 0)  # Re-processed but duplicate ignored
 
@@ -175,7 +175,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
             complete_len = f.tell()
             f.write(incomplete_line.encode("utf-8"))
 
-        p1, ins1, off1 = ingest_cowrie_logs(self.log_path, self.db_path)
+        p1, ins1, off1 = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(p1, 1)
         self.assertEqual(ins1, 1)
         # Offset must only have advanced past the complete line
@@ -186,7 +186,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
         with open(self.log_path, "ab") as f:
             f.write(completed_suffix.encode("utf-8"))
 
-        p2, ins2, off2 = ingest_cowrie_logs(self.log_path, self.db_path)
+        p2, ins2, off2 = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(p2, 1)
         self.assertEqual(ins2, 1)
         self.assertEqual(off2, self.log_path.stat().st_size)
@@ -208,7 +208,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
 
         self.log_path.write_text(line_1 + line_2, encoding="utf-8")
 
-        p, ins, off = ingest_cowrie_logs(self.log_path, self.db_path)
+        p, ins, off = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(p, 1)  # Only 1 valid JSON record processed
         self.assertEqual(ins, 1)
         self.assertEqual(off, self.log_path.stat().st_size)
@@ -229,7 +229,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
         ev2 = {"eventid": "cowrie.login.failed", "session": "s-old", "timestamp": "2026-11-08T00:00:01Z"}
         self.log_path.write_text(json.dumps(ev1) + "\n" + json.dumps(ev2) + "\n", encoding="utf-8")
 
-        p1, ins1, off1 = ingest_cowrie_logs(self.log_path, self.db_path)
+        p1, ins1, off1 = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(p1, 2)
         self.assertEqual(ins1, 2)
 
@@ -240,7 +240,7 @@ class TestCowrieLogIngestion(unittest.TestCase):
         self.assertLess(new_size, off1)
 
         # Next pass should detect truncation, reset to 0, read new event
-        p2, ins2, off2 = ingest_cowrie_logs(self.log_path, self.db_path)
+        p2, ins2, off2 = ingest_cowrie_logs(self.log_path, self.db_path, self.hmac_key_path)
         self.assertEqual(p2, 1)
         self.assertEqual(ins2, 1)
         self.assertEqual(off2, new_size)
@@ -366,6 +366,48 @@ class TestCowrieLogIngestion(unittest.TestCase):
         self.assertEqual(redacted["level1"]["sublist"][0]["pin"], "[REDACTED]")
         self.assertEqual(redacted["level1"]["sublist"][1]["token"], "[REDACTED]")
         self.assertEqual(redacted["status"], "ok")
+
+
+    def test_nested_credentials_redacted_before_persistence(self) -> None:
+        """Verify mixed-case credential keys are scrubbed in stored telemetry."""
+        event = {
+            "eventid": "cowrie.login.failed",
+            "session": "nested-redaction",
+            "timestamp": "2026-11-08T12:30:00Z",
+            "metadata": {
+                " Password ": "dummy-password-value",
+                "attempts": [
+                    {"PIN": "dummy-pin-value", "username": "test-user"},
+                    {"Auth_Token": "dummy-token-value", "details": {"Secret": "dummy-secret-value"}},
+                ],
+                "status": "failed",
+            },
+        }
+        self.log_path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+        processed, inserted, offset = ingest_cowrie_logs(
+            self.log_path, self.db_path, self.hmac_key_path
+        )
+        self.assertEqual((processed, inserted), (1, 1))
+        self.assertEqual(offset, self.log_path.stat().st_size)
+
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute("SELECT raw_payload FROM raw_events").fetchone()
+            payload = row["raw_payload"]
+            metadata = json.loads(payload)["metadata"]
+            self.assertEqual(metadata, {
+                " Password ": "[REDACTED]",
+                "attempts": [
+                    {"PIN": "[REDACTED]", "username": "test-user"},
+                    {"Auth_Token": "[REDACTED]", "details": {"Secret": "[REDACTED]"}},
+                ],
+                "status": "failed",
+            })
+            for secret in ("dummy-password-value", "dummy-pin-value", "dummy-token-value", "dummy-secret-value"):
+                self.assertNotIn(secret, payload)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":
