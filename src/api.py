@@ -175,13 +175,23 @@ async def add_security_headers(request: Request, call_next):
         except ValueError:
             local = False
         if not local or request.headers.get("host", "") not in ("127.0.0.1:8003", "127.0.0.1:5175"):
-            return Response(status_code=403, content="Local demo access only.")
-    response = await call_next(request)
+            response = Response(status_code=403, content="Local demo access only.")
+        else:
+            response = await call_next(request)
+    else:
+        response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["X-XSS-Protection"] = "0"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), fullscreen=(self)"
+    # REST responses are data, not documents. Local Swagger/ReDoc pages have
+    # their own resource requirements; do not apply this API-only policy to them.
+    if request.url.path.startswith("/api/"):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; sandbox"
+        )
     return response
 
 

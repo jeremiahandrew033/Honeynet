@@ -129,8 +129,44 @@ finally:
                         expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
                         expect(page.locator("[data-honeynet-render-probe]")).to_have_count(0)
                     context.close()
+                # Verify the built bundle under the production policy, not dev HMR.
+                preview_command = ["npm.cmd" if os.name == "nt" else "npm", "run", "preview", "--", "--host", "127.0.0.1", "--port", "4173", "--strictPort"]
+                processes.append(subprocess.Popen(preview_command, cwd=ROOT/"frontend", env=env, shell=os.name=="nt"))
+                preview_url = "http://127.0.0.1:4173"
+                ready(preview_url+"/api/health", processes, False)
+                context = browser.new_context(viewport={"width":1366,"height":768}, reduced_motion="reduce")
+                page = context.new_page()
+                response = page.goto(preview_url)
+                assert response is not None
+                policy = response.headers.get("content-security-policy", "")
+                assert "script-src 'self';" in policy and "frame-ancestors 'none'" in policy
+                expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
+                # Insert an inert test script; the browser must refuse its execution.
+                page.evaluate("""() => {
+                    window.__honeynetCspProbe = false;
+                    window.__honeynetCspBlocked = false;
+                    document.addEventListener('securitypolicyviolation', e => {
+                        if (e.effectiveDirective === 'script-src-elem' && e.blockedURI === 'inline')
+                            window.__honeynetCspBlocked = true;
+                    });
+                    const probe = document.createElement('script');
+                    probe.textContent = 'window.__honeynetCspProbe = true;';
+                    document.head.appendChild(probe);
+                    probe.remove();
+                }""")
+                page.wait_for_function("window.__honeynetCspBlocked === true")
+                assert page.evaluate("window.__honeynetCspProbe") is False
+                page.get_by_label("Username",exact=True).fill("browser_test_admin")
+                page.get_by_label("Password",exact=True).fill(password)
+                page.get_by_role("button",name="Sign in",exact=True).click()
+                expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
+                page.get_by_role("button", name="Threat Monitoring", exact=True).click()
+                expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
+                page.get_by_role("button", name="Behavior Analytics", exact=True).click()
+                expect(page.get_by_role("heading", name="Attack Behavioral Analytics")).to_be_visible(timeout=30000)
+                context.close()
                 browser.close()
-            print("Browser smoke checks completed; inspect screenshot artifacts for visual acceptance.")
+            print("Browser smoke and production CSP checks completed; inspect screenshot artifacts for visual acceptance.")
         finally:
             for proc in reversed(processes):
                 if proc.poll() is None:
