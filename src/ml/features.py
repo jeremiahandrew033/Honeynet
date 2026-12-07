@@ -4,6 +4,7 @@ Guarantees identical feature ordering, types, and defaults across training and i
 """
 
 from typing import Any, Dict, List, Mapping, Sequence, Union
+from math import isfinite
 
 # Exact feature ordering specified by the honeypot system requirements
 FEATURE_NAMES: Sequence[str] = (
@@ -64,11 +65,11 @@ def extract_features(session: Union[Mapping[str, Any], Any]) -> List[float]:
                 try:
                     num_val = float(val)
                     # Protect against negative or NaN values
-                    if num_val != num_val or num_val < 0.0:
+                    if not isfinite(num_val) or num_val < 0.0:
                         vector.append(0.0)
                     else:
                         vector.append(num_val)
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     vector.append(0.0)
 
         elif name in BINARY_FEATURES:
@@ -78,7 +79,7 @@ def extract_features(session: Union[Mapping[str, Any], Any]) -> List[float]:
                 try:
                     int_val = int(val)
                     vector.append(1.0 if int_val > 0 else 0.0)
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     vector.append(0.0)
 
     return vector

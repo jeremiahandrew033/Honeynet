@@ -158,7 +158,7 @@ def get_sessions(
                    source_port, protocol, status, duration_sec, login_attempts,
                    login_successes, commands_count, downloads_count,
                    has_suspicious_tool, has_root_attempt, has_recon_command,
-                   predicted_label, ml_score, updated_at
+                   predicted_label, ml_score, ml_review_required, ml_review_reasons, updated_at
             FROM sessions
             WHERE 1=1
             """
@@ -271,7 +271,7 @@ def get_session_detail(
                    source_port, protocol, status, duration_sec, login_attempts,
                    login_successes, commands_count, downloads_count,
                    has_suspicious_tool, has_root_attempt, has_recon_command,
-                   predicted_label, ml_score, updated_at
+                   predicted_label, ml_score, ml_review_required, ml_review_reasons, updated_at
             FROM sessions
             WHERE session_id = ?;
             """,

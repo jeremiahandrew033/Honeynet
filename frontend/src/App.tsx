@@ -883,7 +883,7 @@ export function App() {
                             <td>{s.has_root_attempt ? 'TRUE' : 'FALSE'}</td>
                             <td>
                               <span className={`badge badge-${(s.predicted_label || 'benign').toLowerCase()}`}>
-                                {s.predicted_label || 'UNCLASSIFIED'}
+                                {s.predicted_label || 'UNCLASSIFIED'}{s.ml_review_required === 1 ? ' · REVIEW' : ''}
                               </span>
                             </td>
                             <td className="mono" style={{ fontWeight: 700 }}>
@@ -908,11 +908,12 @@ export function App() {
                     <div>
                       <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: 4 }}>CLASSIFICATION TELEMETRY</div>
                       <div>
-                        Predicted Label:{' '}
+                        Suggested label:{' '}
                         <span className={`badge badge-${(sessionDetail.session.predicted_label || 'benign').toLowerCase()}`}>
-                          {sessionDetail.session.predicted_label || 'UNCLASSIFIED'}
+                          {sessionDetail.session.predicted_label || 'UNCLASSIFIED'}{sessionDetail.session.ml_review_required === 1 ? ' · REVIEW REQUIRED' : ''}
                         </span>
                       </div>
+                      {sessionDetail.session.ml_review_required === 1 && <p style={{color:'#fbbf24'}}>Heuristic review flag: {sessionDetail.session.ml_review_reasons || 'Review evidence manually'}. Rule-based alerts remain independent.</p>}
                       <div style={{ marginTop: 4 }}>
                         Uncalibrated ML Score:{' '}
                         <strong className="mono" style={{ color: '#38bdf8' }}>
@@ -1202,7 +1203,7 @@ export function App() {
                       <span className="soc-panel-title">Synthetic Benchmark Classification Report</span>
                       <span className="soc-panel-meta">SIMULATED EVALUATION ONLY</span>
                     </div>
-                    {mlData.classification_report ? (
+                    {mlData.classification_report && Object.keys(mlData.classification_report).length > 0 ? (
                       <div className="soc-table-wrapper">
                         <table className="soc-table">
                           <thead>
@@ -1234,6 +1235,17 @@ export function App() {
                     ) : (
                       <div className="soc-empty">Report data not recorded</div>
                     )}
+                  </div>
+                  <div className="soc-panel" style={{padding:16}}>
+                    <h2>Independent synthetic scenario check</h2>
+                    <p className="soc-subtitle">Hand-authored scenario families, not independently verified real-world labels. Model scores are uncalibrated.</p>
+                    {mlData.scenario_benchmark ? <div className="soc-table-wrapper"><table className="soc-table"><thead><tr><th>Method</th><th>Macro F1</th><th>Balanced accuracy</th></tr></thead><tbody><tr><td>Random Forest</td><td>{mlData.scenario_benchmark.model.macro_f1.toFixed(3)}</td><td>{mlData.scenario_benchmark.model.balanced_accuracy.toFixed(3)}</td></tr><tr><td>Fixed rule baseline</td><td>{mlData.scenario_benchmark.rule_baseline.macro_f1.toFixed(3)}</td><td>{mlData.scenario_benchmark.rule_baseline.balanced_accuracy.toFixed(3)}</td></tr></tbody></table><p>{mlData.scenario_benchmark.review_required} of {mlData.scenario_benchmark.samples} synthetic examples require review. This small stress set is not an accuracy estimate.</p></div> : <p>Retrain a signed V2 model to generate the scenario report.</p>}
+                  </div>
+                  <div className="soc-panel" style={{padding:16}}>
+                    <h2>Feature distribution monitoring</h2>
+                    <p className="soc-subtitle">Recent closed sessions compared with signed synthetic training distributions. Shift is not proof of model accuracy loss or malicious activity.</p>
+                    {mlData.drift && <p>{mlData.drift.status.replaceAll('_',' ')} · {mlData.drift.samples} sessions</p>}
+                    {!!mlData.drift?.features.length && <div className="soc-table-wrapper"><table className="soc-table"><thead><tr><th>Feature</th><th>Total variation distance</th><th>Review</th></tr></thead><tbody>{mlData.drift.features.map(f=><tr key={f.feature}><td>{f.feature}</td><td>{f.distance.toFixed(3)}</td><td>{f.shift?'Shift observed':'Below threshold'}</td></tr>)}</tbody></table></div>}
                   </div>
                 </>
               ) : (

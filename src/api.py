@@ -59,6 +59,7 @@ from src.dashboard_data import (
 )
 from src.ml.classifier import get_model_metadata_path
 from src.ml.artifact_security import verified_model_bytes
+from src.ml.drift import monitor_distribution
 from src.soc_operations import CaseAction, PolicyChange, list_cases, case_detail, apply_action, policy, change_policy
 from contextlib import closing
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
@@ -773,6 +774,10 @@ def api_ml_performance(_user: Dict[str, Any] = Depends(require_role("analyst")))
     try:
         _, metadata = verified_model_bytes(MODEL_PATH)
         meta = json.loads(metadata)
+        try:
+            drift = monitor_distribution(DB_PATH, meta.get("training_reference"))
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            drift = {"status":"COMPARISON_UNAVAILABLE","samples":0,"features":[]}
         return {
             "available": True,
             "disclaimer": "SYNTHETIC BENCHMARK ONLY. Not real-world accuracy. Scores are uncalibrated decision values.",
@@ -781,6 +786,9 @@ def api_ml_performance(_user: Dict[str, Any] = Depends(require_role("analyst")))
             "classification_report": meta.get("classification_report", {}),
             "confusion_matrix": meta.get("confusion_matrix", []),
             "trained_at": meta.get("trained_at"),
+            "scenario_benchmark": meta.get("scenario_benchmark"),
+            "evaluation_version": meta.get("evaluation_version"),
+            "drift": drift,
         }
     except Exception:
         return {"available": False, "disclaimer": "SYNTHETIC BENCHMARK ONLY. Not real-world accuracy.",

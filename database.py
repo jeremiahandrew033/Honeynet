@@ -81,6 +81,8 @@ def migrate_sessions_table(conn: sqlite3.Connection) -> None:
         ("has_recon_command", "INTEGER DEFAULT 0"),
         ("predicted_label", "TEXT DEFAULT NULL"),
         ("ml_score", "REAL DEFAULT NULL"),
+        ("ml_review_required", "INTEGER DEFAULT NULL"),
+        ("ml_review_reasons", "TEXT DEFAULT NULL"),
     ]
 
     for col_name, col_def in columns_to_add:
@@ -183,6 +185,8 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
                 has_recon_command INTEGER DEFAULT 0,
                 predicted_label TEXT DEFAULT NULL,
                 ml_score REAL DEFAULT NULL,
+                ml_review_required INTEGER DEFAULT NULL,
+                ml_review_reasons TEXT DEFAULT NULL,
                 created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
             );
