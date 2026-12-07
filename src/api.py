@@ -16,6 +16,7 @@ import os
 from fastapi.responses import StreamingResponse
 from pathlib import Path
 import time
+from time import monotonic as rate_clock
 import secrets
 import sqlite3
 import pyotp
@@ -91,13 +92,40 @@ app.add_middleware(
 LOGIN_ATTEMPTS: Dict[str, List[float]] = defaultdict(list)
 LOGIN_RATE_LIMIT = 10  # Max 10 attempts per minute per IP
 LOGIN_RATE_WINDOW = 60.0  # 60 seconds
+LOGIN_PAIR_LIMIT = 5  # Attempts per source/account pair, not a global account ban.
+LOGIN_PAIR_ATTEMPTS: Dict[tuple, List[float]] = {}
 _LOGIN_RATE_LOCK = Lock()
+
+
+def check_account_source_rate_limit(request: Request, username: str) -> None:
+    """Bound attempts for known and unknown names equally, before password hashing.
+
+    Do not accept untrusted forwarding headers. For the supported local proxy,
+    the backend may see one shared source; the wait is bounded to one minute.
+    """
+    ip = request.client.host if request.client else "127.0.0.1"
+    key = (str(DB_PATH), ip, username.strip().casefold())
+    now = rate_clock()
+    with _LOGIN_RATE_LOCK:
+        if len(LOGIN_PAIR_ATTEMPTS) >= 4096 and key not in LOGIN_PAIR_ATTEMPTS:
+            for old_key in list(LOGIN_PAIR_ATTEMPTS):
+                if not any(now - t < LOGIN_RATE_WINDOW for t in LOGIN_PAIR_ATTEMPTS[old_key]):
+                    del LOGIN_PAIR_ATTEMPTS[old_key]
+            if len(LOGIN_PAIR_ATTEMPTS) >= 4096:
+                raise HTTPException(status_code=429, detail="Too many login attempts. Please wait before retrying.",
+                                    headers={"Retry-After": str(int(LOGIN_RATE_WINDOW))})
+        timestamps = [t for t in LOGIN_PAIR_ATTEMPTS.get(key, []) if now - t < LOGIN_RATE_WINDOW]
+        if len(timestamps) >= LOGIN_PAIR_LIMIT:
+            retry = max(1, int(LOGIN_RATE_WINDOW - (now - timestamps[0])) + 1)
+            raise HTTPException(status_code=429, detail="Too many login attempts. Please wait before retrying.",
+                                headers={"Retry-After": str(retry)})
+        LOGIN_PAIR_ATTEMPTS[key] = timestamps + [now]
 
 
 def check_login_rate_limit(request: Request) -> None:
     """Enforce IP-level rate limiting on operator login endpoint."""
     ip = request.client.host if request.client else "127.0.0.1"
-    now = time.monotonic()
+    now = rate_clock()
     with _LOGIN_RATE_LOCK:
         if len(LOGIN_ATTEMPTS) >= 1024 and ip not in LOGIN_ATTEMPTS:
             for key in list(LOGIN_ATTEMPTS):
@@ -107,7 +135,8 @@ def check_login_rate_limit(request: Request) -> None:
                 raise HTTPException(status_code=429, detail="Retry later.")
         timestamps = [t for t in LOGIN_ATTEMPTS[ip] if now - t < LOGIN_RATE_WINDOW]
         if len(timestamps) >= LOGIN_RATE_LIMIT:
-            raise HTTPException(status_code=429, detail="Too many login attempts. Please wait before retrying.")
+            retry = max(1, int(LOGIN_RATE_WINDOW - (now - timestamps[0])) + 1)
+            raise HTTPException(status_code=429, detail="Too many login attempts. Please wait before retrying.", headers={"Retry-After": str(retry)})
         timestamps.append(now)
         LOGIN_ATTEMPTS[ip] = timestamps
 
@@ -326,6 +355,7 @@ def api_login(
     """Issue an HttpOnly normal session or an isolated demo bearer token."""
     if not DEMO_MODE:
         check_browser_origin(request)
+    check_account_source_rate_limit(request, payload.username)
     ip = request.client.host if request.client else "127.0.0.1"
     ua = request.headers.get("user-agent")
 
@@ -744,7 +774,8 @@ def api_admin_stats(_admin: Dict[str, Any] = Depends(require_role("admin"))) -> 
         row = conn.execute("""SELECT COUNT(*) AS total,
             COALESCE(SUM(is_active = 1),0) AS active,
             COALESCE(SUM(is_active = 0),0) AS disabled,
-            COALESCE(SUM(is_active = 1 AND julianday(locked_until) > julianday('now')),0) AS locked,
+            0 AS locked,
+            COALESCE(SUM(is_active = 1 AND failed_login_attempts >= 5),0) AS repeated_failures,
             COALESCE(SUM(totp_enabled = 1),0) AS two_factor
             FROM operators""").fetchone()
         counts = dict(row)
@@ -765,7 +796,7 @@ def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admi
         cur.execute(
             """
             SELECT operators.id, username, role, totp_enabled, is_active, failed_login_attempts,
-                   locked_until, created_at, updated_at,
+                   NULL AS locked_until, created_at, updated_at,
                    COALESCE(sec.must_change_password,0) AS must_change_password,
                    COALESCE(sec.must_enroll_totp,0) AS must_enroll_totp
             FROM operators LEFT JOIN operator_security sec ON sec.operator_id=operators.id

@@ -3,7 +3,7 @@
 Security Guarantees:
 - Passwords hashed using Argon2id with OWASP-recommended parameters.
 - Session tokens are 256-bit cryptographically secure strings, stored as SHA-256 hashes.
-- Account lockout after 5 consecutive failed login attempts (15-minute freeze).
+- Failed attempts audited without attacker-triggered global account lockout.
 - Non-enumerating authentication error responses.
 - Implements 3 strictly enforced roles: admin, analyst, viewer.
 - Full immutable audit logging of authentication and authorization events.
@@ -40,8 +40,7 @@ ROLE_HIERARCHY = {
     "viewer": 1,
 }
 
-MAX_FAILED_ATTEMPTS = 5
-LOCKOUT_DURATION_MINUTES = 15
+FAILED_ATTEMPT_ALERT_THRESHOLD = 5
 SESSION_LIFETIME_HOURS = 12
 SESSION_IDLE_MINUTES = 30
 
@@ -150,14 +149,14 @@ def authenticate_operator(
     user_agent: Optional[str] = None,
     db_path: Optional[Union[str, Path]] = None,
 ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
-    """Authenticate operator credentials, verify TOTP if enabled, and enforce lockouts.
+    """Authenticate operator credentials, verify TOTP if enabled, and audit failures.
 
     Returns:
         (success: bool, error_message: Optional[str], operator_data: Optional[Dict])
     """
     if not DEMO_MODE and username.strip().casefold() in DEMO_USERNAMES:
         hash_password("dummy-password-for-timing")
-        return False, "Invalid credentials or account locked.", None
+        return False, "Invalid credentials.", None
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -176,13 +175,11 @@ def authenticate_operator(
         )
         row = cur.fetchone()
 
-        now_utc = datetime.now(timezone.utc)
-
         if not row:
             # Constant-time mitigation against user enumeration
             hash_password("dummy-password-for-timing")
             log_audit_event("LOGIN_FAILED_UNKNOWN_USER", username=username, ip_address=ip_address, user_agent=user_agent, db_path=db_path)
-            return False, "Invalid credentials or account locked.", None
+            return False, "Invalid credentials.", None
 
         op = dict(row)
 
@@ -191,52 +188,40 @@ def authenticate_operator(
             log_audit_event("LOGIN_FAILED_DEACTIVATED", username=username, ip_address=ip_address, db_path=db_path)
             return False, "Account has been deactivated by administrator.", None
 
-        # 2. Check account lockout status
-        if op["locked_until"]:
-            try:
-                locked_dt = datetime.fromisoformat(op["locked_until"].replace("Z", "+00:00"))
-                if now_utc < locked_dt:
-                    remaining_mins = int((locked_dt - now_utc).total_seconds() / 60) + 1
-                    log_audit_event("LOGIN_FAILED_LOCKED", username=username, ip_address=ip_address, details=f"Locked for {remaining_mins}m", db_path=db_path)
-                    return False, f"Account is temporarily locked. Try again in {remaining_mins} minutes.", None
-            except Exception:
-                pass
-
-        # 3. Verify password hash
-        if not verify_password(op["password_hash"], password):
-            failed = op["failed_login_attempts"] + 1
-            locked_until_str = None
-            if failed >= MAX_FAILED_ATTEMPTS:
-                lock_time = now_utc + timedelta(minutes=LOCKOUT_DURATION_MINUTES)
-                locked_until_str = lock_time.isoformat()
-                log_audit_event("ACCOUNT_LOCKED", username=username, ip_address=ip_address, details=f"Exceeded {MAX_FAILED_ATTEMPTS} attempts", db_path=db_path)
-
+        # Legacy locked_until values are diagnostic only. Remote failures must
+        # never disable the account for every source.
+        def record_failure(event_type: str) -> None:
+            # Atomic increment avoids lost counts under concurrent failed attempts.
             cur.execute(
-                """
-                UPDATE operators
-                SET failed_login_attempts = ?, locked_until = ?, updated_at = datetime('now', 'utc')
-                WHERE id = ?;
-                """,
-                (failed, locked_until_str, op["id"]),
+                """UPDATE operators SET failed_login_attempts =
+                    MIN(failed_login_attempts + 1, 2147483647), locked_until = NULL,
+                    updated_at = datetime('now', 'utc') WHERE id = ?""",
+                (op["id"],),
             )
+            failed = cur.execute(
+                "SELECT failed_login_attempts FROM operators WHERE id = ?", (op["id"],)
+            ).fetchone()[0]
             conn.commit()
-            log_audit_event("LOGIN_FAILED_CREDENTIALS", username=username, ip_address=ip_address, db_path=db_path)
-            return False, "Invalid credentials or account locked.", None
+            log_audit_event(event_type, username=username, ip_address=ip_address,
+                            user_agent=user_agent, db_path=db_path)
+            if failed == FAILED_ATTEMPT_ALERT_THRESHOLD:
+                log_audit_event("ACCOUNT_REPEATED_FAILURES", username=username,
+                                ip_address=ip_address, details="Repeated failed authentication; account remains enabled.",
+                                db_path=db_path)
+
+        if not verify_password(op["password_hash"], password):
+            record_failure("LOGIN_FAILED_CREDENTIALS")
+            return False, "Invalid credentials.", None
 
         # 4. Verify TOTP if enabled
         if op["totp_enabled"]:
             if not op["totp_secret"]:
-                return False, "Invalid credentials or account locked.", None
+                return False, "Invalid credentials.", None
             if not totp_code:
                 return False, "TOTP 2FA code required for this account.", None
             totp = pyotp.TOTP(op["totp_secret"])
             if not totp.verify(totp_code.strip(), valid_window=1):
-                # Count failed second-factor attempts in the same account lockout budget.
-                failed = op["failed_login_attempts"] + 1
-                locked = (now_utc + timedelta(minutes=LOCKOUT_DURATION_MINUTES)).isoformat() if failed >= MAX_FAILED_ATTEMPTS else None
-                cur.execute("UPDATE operators SET failed_login_attempts=?, locked_until=?, updated_at=datetime('now','utc') WHERE id=?", (failed,locked,op["id"]))
-                conn.commit()
-                log_audit_event("LOGIN_FAILED_TOTP", username=username, ip_address=ip_address, db_path=db_path)
+                record_failure("LOGIN_FAILED_TOTP")
                 return False, "Invalid two-factor authentication code.", None
 
         # 5. Success - Reset failed login attempts and clear locks

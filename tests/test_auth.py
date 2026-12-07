@@ -68,22 +68,27 @@ class TestAuthenticationAndRBAC(unittest.TestCase):
         self.assertEqual(session_info["username"], "analyst_user")
         self.assertEqual(session_info["role"], "analyst")
 
-    def test_invalid_credentials_and_account_lockout(self) -> None:
-        """Verify 5 failed login attempts trigger an account lockout."""
-        # 4 consecutive invalid attempts
-        for _ in range(4):
+    def test_invalid_credentials_do_not_globally_lock_account(self) -> None:
+        """Five wrong passwords are audited, not a global account freeze."""
+        for _ in range(5):
             success, err, _ = authenticate_operator("analyst_user", "WrongPassword", db_path=self.db_path)
             self.assertFalse(success)
             self.assertIn("Invalid credentials", err)
-
-        # 5th failed attempt triggers lockout
-        success, err, _ = authenticate_operator("analyst_user", "WrongPassword", db_path=self.db_path)
-        self.assertFalse(success)
-
-        # Subsequent attempt (even with correct password) fails due to active lock
-        success_locked, err_locked, _ = authenticate_operator("analyst_user", "AnalystP@ss123!", db_path=self.db_path)
-        self.assertFalse(success_locked)
-        self.assertIn("locked", err_locked.lower())
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute("SELECT failed_login_attempts, locked_until FROM operators WHERE id=?",
+                               (self.analyst["id"],)).fetchone()
+            self.assertEqual(row["failed_login_attempts"], 5)
+            self.assertIsNone(row["locked_until"])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM auth_audit_log WHERE event_type='ACCOUNT_REPEATED_FAILURES'").fetchone()[0], 1)
+            # Upgrade from the old schema must not leave a legacy hard lock active.
+            conn.execute("UPDATE operators SET locked_until=? WHERE id=?",
+                         ((datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(), self.analyst["id"]))
+            conn.commit()
+        finally:
+            conn.close()
+        success, _, _ = authenticate_operator("analyst_user", "AnalystP@ss123!", db_path=self.db_path)
+        self.assertTrue(success)
 
     def test_session_token_revocation(self) -> None:
         """Verify session token is invalidated upon logout."""

@@ -59,8 +59,8 @@ def cmd_list_operators(args: argparse.Namespace) -> None:
         print("\n--- Registered SOC Operators ---")
         for r in rows:
             status = "ACTIVE" if r["is_active"] else "DISABLED"
-            if r["locked_until"]:
-                status = f"LOCKED until {r['locked_until']}"
+            if r["is_active"] and r["failed_login_attempts"] >= 5:
+                status = "ACTIVE (repeated authentication failures)"
             print(f"ID {r['id']} | User: {r['username']} | Role: {r['role'].upper()} | 2FA: {bool(r['totp_enabled'])} | Status: {status}")
         print()
     finally:
