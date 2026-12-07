@@ -39,6 +39,26 @@ def main():
         password = secrets.token_urlsafe(24)
         seed_env = dict(env, HONEYNET_BROWSER_TEST_PASSWORD=password)
         subprocess.run([sys.executable, "-c", "import os; from src.auth import create_operator; create_operator('browser_test_admin', os.environ['HONEYNET_BROWSER_TEST_PASSWORD'], role='admin')"], env=seed_env, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+        # Harmless markup marker: should appear as literal text, never as a DOM element.
+        marker = '<img data-honeynet-render-probe="literal" src="invalid">'
+        seed_script = """
+from database import get_connection
+import os
+conn = get_connection()
+try:
+    conn.execute(
+        "INSERT INTO raw_events(event_id,session_id,timestamp,event_type,source_ip,source_port,sensor,raw_payload) VALUES (?,?,?,?,?,?,?,?)",
+        ("browser-render-probe", "render-session", "2026-11-08T12:00:00Z", "cowrie.session.connect", "192.0.2.1", 2222, os.environ["HONEYNET_RENDER_PROBE"], "{}"),
+    )
+    conn.execute(
+        "INSERT INTO alerts(alert_type,severity,session_id,source_ip,fingerprint,details,timestamp) VALUES (?,?,?,?,?,?,?)",
+        ("render_probe", "WARNING", "render-session", "192.0.2.1", "browser-render-probe", os.environ["HONEYNET_RENDER_PROBE"], "2026-11-08T12:00:00Z"),
+    )
+    conn.commit()
+finally:
+    conn.close()
+"""
+        subprocess.run([sys.executable, "-c", seed_script], env=dict(env, HONEYNET_RENDER_PROBE=marker), cwd=ROOT, check=True)
         processes = []
         try:
             processes.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "src.api:app", "--host", "127.0.0.1", "--port", "8001"], cwd=ROOT, env=env))
@@ -101,6 +121,13 @@ def main():
                     expect(page.get_by_role("button",name="Enable 2FA",exact=True)).to_be_visible()
                     page.get_by_role("button",name="Back to dashboard",exact=True).click()
                     expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible()
+                    if width == 1920:
+                        page.get_by_role("button", name="Threat Monitoring", exact=True).click()
+                        expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
+                        expect(page.locator("[data-honeynet-render-probe]")).to_have_count(0)
+                        page.get_by_role("button", name="Security Alerts", exact=True).click()
+                        expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
+                        expect(page.locator("[data-honeynet-render-probe]")).to_have_count(0)
                     context.close()
                 browser.close()
             print("Browser smoke checks completed; inspect screenshot artifacts for visual acceptance.")
