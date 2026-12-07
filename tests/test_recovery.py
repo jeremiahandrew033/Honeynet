@@ -24,12 +24,13 @@ class RecoveryTests(TestCase):
         LOGIN_ATTEMPTS.clear()
         self.admin_password=secrets.token_urlsafe(24)
         self.user_password=secrets.token_urlsafe(24)
-        self.admin=create_operator("recovery_admin",self.admin_password,role="admin",db_path=self.path)
+        self.admin_secret=pyotp.random_base32()
+        self.admin=create_operator("recovery_admin",self.admin_password,role="admin",totp_secret=self.admin_secret,db_path=self.path)
         self.user=create_operator("recovery_viewer",self.user_password,role="viewer",db_path=self.path)
         self.headers={"Authorization":"Bearer "+create_session(self.admin["id"],db_path=self.path)}
         self.client=TestClient(app)
     def proof(self):
-        r=self.client.post("/api/admin/reauth",headers=self.headers,json={"password":self.admin_password})
+        r=self.client.post("/api/admin/reauth",headers=self.headers,json={"password":self.admin_password,"totp_code":pyotp.TOTP(self.admin_secret).now()})
         self.assertEqual(r.status_code,200)
         return {**self.headers,"X-Step-Up":r.json()["proof"]}
     def login(self,password,code=None):
@@ -70,7 +71,10 @@ class RecoveryTests(TestCase):
             self.assertTrue(stored.startswith("enc:v1:"))
             self.assertNotIn(secret, stored)
         self.assertEqual(self.login(self.user_password).status_code,401)
-        self.assertEqual(self.client.get("/api/overview",headers=self.csrf_headers(self.login(self.user_password,pyotp.TOTP(secret).now()))).status_code,200)
+        # Enrollment consumes its code; sign-in requires the next time step.
+        import time
+        with patch("src.mfa.time", return_value=time.time()+30):
+            self.assertEqual(self.client.get("/api/overview",headers=self.csrf_headers(self.login(self.user_password,pyotp.TOTP(secret).at(time.time()+30)))).status_code,200)
         response=self.client.get("/api/admin/operators",headers=self.headers)
         self.assertNotIn("totp_secret",response.text)
         self.assertNotIn(secret,response.text)

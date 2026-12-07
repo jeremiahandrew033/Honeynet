@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import secrets
+import pyotp
 import subprocess
 import sys
 import tempfile
@@ -37,8 +38,13 @@ def main():
                    HONEYPOT_MODEL_PATH=str(Path(runtime)/"model.joblib"), COWRIE_LOG_PATH=str(Path(runtime)/"log.json"))
         # Random, disposable credentials for the normal test database.
         password = secrets.token_urlsafe(24)
-        seed_env = dict(env, HONEYNET_BROWSER_TEST_PASSWORD=password)
-        subprocess.run([sys.executable, "-c", "import os; from src.auth import create_operator; create_operator('browser_test_admin', os.environ['HONEYNET_BROWSER_TEST_PASSWORD'], role='admin')"], env=seed_env, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+        # Each viewport uses its own enrolled account so a reused TOTP code cannot
+        # turn a smoke test into an artificial replay failure.
+        browser_secrets = {name: pyotp.random_base32() for name in ("1920", "1366", "390", "preview")}
+        for name, factor in browser_secrets.items():
+            seed_env = dict(env, HONEYNET_BROWSER_TEST_PASSWORD=password,
+                            HONEYNET_BROWSER_TEST_USER="browser_admin_"+name, HONEYNET_BROWSER_TEST_TOTP=factor)
+            subprocess.run([sys.executable, "-c", "import os; from src.auth import create_operator; create_operator(os.environ['HONEYNET_BROWSER_TEST_USER'], os.environ['HONEYNET_BROWSER_TEST_PASSWORD'], role='admin', totp_secret=os.environ['HONEYNET_BROWSER_TEST_TOTP'])"], env=seed_env, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
         # Harmless markup marker: should appear as literal text, never as a DOM element.
         marker = '<img data-honeynet-render-probe="literal" src="invalid">'
         seed_script = """
@@ -111,8 +117,10 @@ finally:
                         # The application has distinct accessible sign-out controls per layout.
                         page.get_by_role("button",name="Sign out",exact=False).first.click()
                         expect(page.get_by_role("heading",name="Welcome back")).to_be_visible(timeout=30000)
-                    page.get_by_label("Username",exact=True).fill("browser_test_admin")
+                    page.get_by_label("Username",exact=True).fill("browser_admin_"+str(width))
                     page.get_by_label("Password",exact=True).fill(password)
+                    page.get_by_role("button",name="Sign in",exact=True).click()
+                    page.get_by_label("Authenticator code",exact=True).fill(pyotp.TOTP(browser_secrets[str(width)]).now())
                     page.get_by_role("button",name="Sign in",exact=True).click()
                     expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
                     expect(page.get_by_text("DEMO MODE",exact=False)).to_have_count(0)
@@ -125,7 +133,7 @@ finally:
                     expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
                     page.get_by_role("button",name="Account security",exact=True).click()
                     expect(page.get_by_role("heading",name="Account security",exact=True)).to_be_visible()
-                    expect(page.get_by_role("button",name="Enable 2FA",exact=True)).to_be_visible()
+                    expect(page.get_by_role("button",name="Regenerate recovery codes",exact=True)).to_be_visible()
                     page.get_by_role("button",name="Back to dashboard",exact=True).click()
                     expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible()
                     if width == 1920:
@@ -163,8 +171,10 @@ finally:
                 }""")
                 page.wait_for_function("window.__honeynetCspBlocked === true")
                 assert page.evaluate("window.__honeynetCspProbe") is False
-                page.get_by_label("Username",exact=True).fill("browser_test_admin")
+                page.get_by_label("Username",exact=True).fill("browser_admin_"+"preview")
                 page.get_by_label("Password",exact=True).fill(password)
+                page.get_by_role("button",name="Sign in",exact=True).click()
+                page.get_by_label("Authenticator code",exact=True).fill(pyotp.TOTP(browser_secrets["preview"]).now())
                 page.get_by_role("button",name="Sign in",exact=True).click()
                 expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
                 page.get_by_role("button", name="Threat Monitoring", exact=True).click()

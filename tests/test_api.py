@@ -1,6 +1,7 @@
 """Tests for FastAPI Read-Only Backend and Security Constraints."""
 
 import unittest
+import pyotp
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -27,9 +28,11 @@ class TestFastAPIBackend(unittest.TestCase):
         cls.tokens = {}
         cls.passwords = {}
         cls.ids = {}
+        cls.secrets = {}
         for role in ("viewer", "analyst", "admin"):
             cls.passwords[role] = token_urlsafe(24)
-            op = create_operator("api_test_" + role, cls.passwords[role], role=role, db_path=cls.db_path)
+            cls.secrets[role] = pyotp.random_base32() if role != "viewer" else None
+            op = create_operator("api_test_" + role, cls.passwords[role], role=role, totp_secret=cls.secrets[role], db_path=cls.db_path)
             cls.ids[role] = op["id"]
             cls.tokens[role] = create_session(op["id"], db_path=cls.db_path)
         cls.token = cls.tokens["analyst"]
@@ -65,6 +68,7 @@ class TestFastAPIBackend(unittest.TestCase):
             ("POST", "/api/auth/password/change", {"password": "example-only", "new_password": token_urlsafe(24)}),
             ("POST", "/api/auth/totp/begin", {"password": "example-only"}),
             ("POST", "/api/auth/totp/confirm", {"code": "123456"}),
+            ("POST", "/api/auth/recovery-codes/regenerate", {"password": "example-only", "totp_code": "123456"}),
             ("GET", "/api/overview", None),
             ("GET", "/api/timeline", None),
             ("GET", "/api/events", None),
@@ -108,7 +112,7 @@ class TestFastAPIBackend(unittest.TestCase):
         headers = {"Authorization": f"Bearer {self.tokens['admin']}"}
         path = f"/api/admin/operators/{self.ids['admin']}"
         self.assertEqual(self.client.patch(path, headers=headers, json={"role": "viewer"}).status_code, 403)
-        proof = self.client.post("/api/admin/reauth", headers=headers, json={"password": self.passwords["admin"]})
+        proof = self.client.post("/api/admin/reauth", headers=headers, json={"password": self.passwords["admin"], "totp_code": pyotp.TOTP(self.secrets["admin"]).now()})
         self.assertEqual(proof.status_code, 200)
         fresh = {**headers, "X-Step-Up": proof.json()["proof"]}
         self.assertEqual(self.client.patch(path, headers=fresh, json={"role": "viewer"}).status_code, 409)

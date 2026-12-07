@@ -6,6 +6,7 @@ import sys
 from typing import Optional
 
 from src.auth import create_operator, hash_password
+from src.mfa import clear_factor_state
 from config import DEMO_MODE, DEMO_USERNAMES
 from database import get_connection, init_db
 
@@ -89,6 +90,7 @@ def cmd_recover_admin(args: argparse.Namespace) -> None:
         conn.execute("""INSERT INTO operator_security(operator_id,must_change_password,auth_epoch) VALUES(?,1,1)
             ON CONFLICT(operator_id) DO UPDATE SET must_change_password=1,auth_epoch=auth_epoch+1""",(oid,))
         if args.reset_totp:
+            clear_factor_state(conn, oid)
             conn.execute("UPDATE operators SET totp_secret=NULL,totp_enabled=0 WHERE id=?",(oid,))
             conn.execute("UPDATE operator_security SET must_enroll_totp=1 WHERE operator_id=?",(oid,))
         conn.execute("DELETE FROM operator_sessions WHERE operator_id=?",(oid,))

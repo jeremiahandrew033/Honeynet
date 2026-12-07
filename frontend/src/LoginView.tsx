@@ -68,12 +68,13 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
   const [totpCode, setTotpCode] = useState('');
   const [visible, setVisible] = useState(false);
   const [requiresTotp, setRequiresTotp] = useState(false);
+  const [useRecovery, setUseRecovery] = useState(false);
   const [loading, setLoading] = useState(false);
   const [useDemo, setUseDemo] = useState(false);
   const [registering, setRegistering] = useState(false);
   const [registrationNotice, setRegistrationNotice] = useState('');
   const [error, setError] = useState('');
-  const clearChallenge = () => { setRequiresTotp(false); setTotpCode(''); setError(''); };
+  const clearChallenge = () => { setRequiresTotp(false); setUseRecovery(false); setTotpCode(''); setError(''); };
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (loading) return;
@@ -83,9 +84,9 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
       onSuccess(result.operator);
     } catch (err) {
       const message = err instanceof Error ? err.message : '';
-      if (message.includes('TOTP 2FA code required')) { setRequiresTotp(true); setError('Enter your authenticator code.'); }
+      if (message.includes('TOTP 2FA code required')) { setRequiresTotp(true); setError('Enter a fresh authenticator code, or use a saved recovery code.'); }
       else if (message.includes('Too many login attempts')) setError('Too many attempts. Please try again later.');
-      else if (message === 'Invalid username or password.') setError('Invalid username, password or authenticator code.');
+      else if (message === 'Invalid username or password.') setError('Invalid credentials or code. If you just used an authenticator code, wait for a new one.');
       else setError('Unable to sign in. Check your connection and try again.');
     } finally { setLoading(false); }
   };
@@ -118,7 +119,12 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
               <input id="login-username" autoComplete="username" required maxLength={64} placeholder="Enter your username" value={username} disabled={loading} onChange={e => { setUsername(e.target.value); clearChallenge(); }} />
               <label htmlFor="login-password">Password</label>
               <div className="login-v2-password"><input id="login-password" autoComplete="current-password" type={visible ? 'text' : 'password'} required placeholder="Enter your password" value={password} disabled={loading} onChange={e => { setPassword(e.target.value); clearChallenge(); }} /><button type="button" disabled={loading} aria-label={visible ? 'Hide password' : 'Show password'} aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}</button></div>
-              {requiresTotp && <><label htmlFor="login-totp">Authenticator code</label><input id="login-totp" required autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={totpCode} disabled={loading} onChange={e => setTotpCode(e.target.value.replace(/\D/g, ''))} /></>}
+              {requiresTotp && <>
+                <label htmlFor="login-totp">{useRecovery ? 'Recovery code' : 'Authenticator code'}</label>
+                <input id="login-totp" required autoComplete={useRecovery ? 'off' : 'one-time-code'} inputMode={useRecovery ? 'text' : 'numeric'} pattern={useRecovery ? '[0-9a-fA-F]{32}' : '[0-9]{6}'} maxLength={useRecovery ? 32 : 6} value={totpCode} disabled={loading} onChange={e => setTotpCode(useRecovery ? e.target.value.replace(/[^0-9a-fA-F]/g, '') : e.target.value.replace(/\D/g, ''))} />
+                <div className="login-register-switch"><button type="button" disabled={loading} onClick={() => { setUseRecovery(!useRecovery); setTotpCode(''); setError(''); }}>{useRecovery ? 'Use authenticator instead' : 'Use a recovery code'}</button></div>
+                {useRecovery && <p>Recovery requires your password, revokes existing sessions and requires a new authenticator. All old recovery codes become invalid.</p>}
+              </>}
               {demoAccounts.length > 0 && <label className="login-demo-choice"><input type="checkbox" checked={useDemo} disabled={loading} onChange={e=>{setUseDemo(e.target.checked);clearChallenge();}} /> Sign in to demo environment</label>}
               <button type="submit" className="login-v2-submit" disabled={loading}>{loading ? <><Loader2 size={16} className="spin" /> Signing in...</> : <>Sign in <ArrowRight size={16} /></>}</button>
             </form>

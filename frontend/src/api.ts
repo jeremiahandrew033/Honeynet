@@ -227,3 +227,7 @@ export async function beginTotp(password: string) {
 export async function confirmTotp(code: string) {
   return (await request(`${API_BASE}/auth/totp/confirm`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})})).json();
 }
+
+export async function regenerateRecoveryCodes(password: string, totp_code: string): Promise<{ recovery_codes: string[] }> {
+  return (await request(`${API_BASE}/auth/recovery-codes/regenerate`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,totp_code})})).json();
+}

@@ -88,5 +88,5 @@ class TestTotpCrypto(unittest.TestCase):
         self.assertEqual(self.stored(), first)
 
     def test_demo_ignores_operational_key_override(self):
-        with patch("src.totp_crypto.DEMO_MODE", True), patch("src.totp_crypto.DEMO_ROOT", self.db.parent), patch.dict(os.environ, {"HONEYNET_TOTP_KEY_PATH": str(self.db.parent / "operational.key")}):
-            self.assertEqual(key_path(self.db), self.db.parent / ".secrets" / "auth.db.totp.key")
+        with patch("src.totp_crypto.DEMO_MODE", True), patch("src.totp_crypto.DEMO_ROOT", self.db.parent.resolve()), patch.dict(os.environ, {"HONEYNET_TOTP_KEY_PATH": str(self.db.parent / "operational.key")}):
+            self.assertEqual(key_path(self.db), self.db.parent.resolve() / ".secrets" / "auth.db.totp.key")

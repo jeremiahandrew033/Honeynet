@@ -65,3 +65,8 @@
 .login-v2-card .login-demo-choice input { width:16px; height:16px; margin:0; accent-color:#00d9ff; }
 
 .security-workspace { height:100dvh; overflow-y:auto; display:flex; flex-direction:column; align-items:center; gap:16px; padding:24px; }.security-workspace>.demo-mode-banner{width:100%;}.security-card{width:min(100%,540px);margin:auto;padding:24px;}.security-key{overflow-wrap:anywhere;color:#67e8f9;letter-spacing:.06em;user-select:all;}.security-card p{color:#b4ceda;line-height:1.55;}
+
+/* Recovery codes are transient, selectable text, never persisted in browser storage. */
+.security-recovery-grid { display: grid; grid-template-columns: 1fr; gap: 8px; margin: 18px 0; }
+.security-recovery-grid code { display: block; border: 1px solid #315563; border-radius: 6px; padding: 10px; color: #a5f3fc; background: #10212c; overflow-wrap: anywhere; user-select: text; }
+.security-recovery-saved { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0; }

@@ -18,11 +18,11 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
-import pyotp
 
 from config import DB_PATH, DEMO_MODE, DEMO_USERNAMES
 from database import get_connection, init_db
 from src.totp_crypto import TotpStorageError, encrypt_for_operator, decrypt_for_operator
+from src.mfa import matching_totp_step, consume_totp_step, recovery_digest, clear_factor_state
 
 logger = logging.getLogger("honeynet.auth")
 
@@ -144,6 +144,11 @@ def create_operator(
         conn.close()
 
 
+def enrollment_required(role, totp_enabled, required=False):
+    """Normal privileged accounts require a verified factor; demo roles remain isolated."""
+    return bool(required or (not DEMO_MODE and role in ('admin', 'analyst') and not totp_enabled))
+
+
 def authenticate_operator(
     username: str,
     password: str,
@@ -151,6 +156,7 @@ def authenticate_operator(
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
     db_path: Optional[Union[str, Path]] = None,
+    allow_recovery: bool = False,
 ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
     """Authenticate operator credentials, verify TOTP if enabled, and audit failures.
 
@@ -216,21 +222,62 @@ def authenticate_operator(
             record_failure("LOGIN_FAILED_CREDENTIALS")
             return False, "Invalid credentials.", None
 
-        # 4. Verify TOTP if enabled
+        # Verify the factor outside the write lock; consume the counter/code
+        # only after rechecking account state inside a serialized transaction.
+        step = None
+        recovery = None
         if op["totp_enabled"]:
-            if not op["totp_secret"]:
-                return False, "Invalid credentials.", None
             if not totp_code:
                 return False, "TOTP 2FA code required for this account.", None
-            try:
-                secret = decrypt_for_operator(op["username"], op["totp_secret"], db_path)
-            except TotpStorageError:
-                log_audit_event("LOGIN_FAILED_TOTP_STORAGE", username=username, ip_address=ip_address, db_path=db_path)
-                return False, "Invalid credentials.", None
-            totp = pyotp.TOTP(secret)
-            if not totp.verify(totp_code.strip(), valid_window=1):
-                record_failure("LOGIN_FAILED_TOTP")
+            candidate = totp_code.strip()
+            recovery = recovery_digest(candidate) if allow_recovery else None
+            if recovery is None:
+                try:
+                    secret = decrypt_for_operator(op["username"], op["totp_secret"], db_path)
+                except TotpStorageError:
+                    log_audit_event("LOGIN_FAILED_TOTP_STORAGE", username=username, ip_address=ip_address, db_path=db_path)
+                    return False, "Invalid credentials.", None
+                step = matching_totp_step(secret, candidate)
+                if step is None:
+                    record_failure("LOGIN_FAILED_TOTP")
+                    return False, "Invalid two-factor authentication code.", None
+        elif totp_code:
+            # A used recovery code must not authenticate again as a factor.
+            record_failure("LOGIN_FAILED_UNEXPECTED_FACTOR")
+            return False, "Invalid two-factor authentication code.", None
+
+        cur.execute("BEGIN IMMEDIATE")
+        current = cur.execute("""SELECT o.password_hash,o.totp_secret,o.totp_enabled,o.is_active,o.role,
+            COALESCE(sec.auth_epoch,0) AS auth_epoch FROM operators o
+            LEFT JOIN operator_security sec ON sec.operator_id=o.id WHERE o.id=?""", (op["id"],)).fetchone()
+        if not current or not current["is_active"] or any(
+            current[k] != op[k] for k in ("password_hash", "totp_secret", "totp_enabled", "role", "auth_epoch")
+        ):
+            conn.rollback()
+            return False, "Invalid credentials.", None
+
+        if recovery is not None:
+            consumed = cur.execute("DELETE FROM operator_recovery_codes WHERE operator_id=? AND code_hash=?",
+                                   (op["id"], recovery)).rowcount
+            if consumed != 1:
+                record_failure("LOGIN_FAILED_RECOVERY_CODE")
                 return False, "Invalid two-factor authentication code.", None
+            # Recovery is not a permanent second-factor bypass. Reset the factor,
+            # invalidate all remaining codes and sessions, and require enrollment.
+            clear_factor_state(conn, op["id"])
+            cur.execute("UPDATE operators SET totp_secret=NULL,totp_enabled=0 WHERE id=?", (op["id"],))
+            cur.execute("""INSERT INTO operator_security(operator_id,must_enroll_totp,auth_epoch)
+                VALUES(?,1,1) ON CONFLICT(operator_id) DO UPDATE SET
+                must_enroll_totp=1,auth_epoch=auth_epoch+1""", (op["id"],))
+            cur.execute("DELETE FROM operator_sessions WHERE operator_id=?", (op["id"],))
+            cur.execute("INSERT INTO auth_audit_log(event_type,username) VALUES(?,?)",
+                        ("RECOVERY_CODE_USED", op["username"]))
+            op["totp_enabled"] = 0
+            op["must_enroll_totp"] = 1
+            op["auth_epoch"] += 1
+        elif step is not None and not consume_totp_step(conn, op["id"], step):
+            record_failure("LOGIN_FAILED_TOTP_REPLAY")
+            return False, "Invalid two-factor authentication code.", None
 
         # 5. Success - Reset failed login attempts and clear locks
         cur.execute(
@@ -250,7 +297,7 @@ def authenticate_operator(
             "role": op["role"],
             "totp_enabled": bool(op["totp_enabled"]),
             "must_change_password": bool(op["must_change_password"]),
-            "must_enroll_totp": bool(op["must_enroll_totp"]),
+            "must_enroll_totp": enrollment_required(op["role"], op["totp_enabled"], op["must_enroll_totp"]),
             "auth_epoch": op["auth_epoch"],
         }
     finally:
@@ -369,7 +416,7 @@ def validate_session(
             "role": data["role"],
             "totp_enabled": bool(data["totp_enabled"]),
             "must_change_password": bool(data["must_change_password"]),
-            "must_enroll_totp": bool(data["must_enroll_totp"]),
+            "must_enroll_totp": enrollment_required(data["role"], data["totp_enabled"], data["must_enroll_totp"]),
             "auth_epoch": data["auth_epoch"],
         }
     finally:

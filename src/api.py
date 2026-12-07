@@ -60,6 +60,7 @@ from src.dashboard_data import (
 from src.ml.classifier import get_model_metadata_path
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
 from src.totp_crypto import TotpStorageError, encrypt_for_operator
+from src.mfa import matching_totp_step, consume_totp_step, replace_recovery_codes, clear_factor_state
 from src.web_session import (
     COOKIE_NAME, COOKIE_TOKEN_PREFIX, SAFE_METHODS, check_browser_origin,
     csrf_token, require_csrf, set_session_cookie, clear_session_cookie,
@@ -259,7 +260,7 @@ async def add_security_headers(request: Request, call_next):
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
     password: str = Field(..., min_length=1, max_length=1024)
-    totp_code: Optional[str] = None
+    totp_code: Optional[str] = Field(None, max_length=64)
 
 
 class RegisterRequest(BaseModel):
@@ -277,7 +278,7 @@ class CreateOperatorRequest(BaseModel):
 
 class StepUpRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=1024)
-    totp_code: Optional[str] = None
+    totp_code: Optional[str] = Field(None, max_length=64)
 
 
 class UpdateOperatorRequest(BaseModel):
@@ -305,6 +306,8 @@ async def redact_registration_validation_errors(request: Request, exc: RequestVa
             status_code=422,
             content={"detail": "Use a 3–64 character username and a 12–128 character password."},
         )
+    if request.url.path.startswith(("/api/auth/", "/api/admin/")):
+        return JSONResponse(status_code=422, content={"detail": "Invalid account security request."})
     return await request_validation_exception_handler(request, exc)
 
 
@@ -367,6 +370,7 @@ def api_login(
         ip_address=ip,
         user_agent=ua,
         db_path=DB_PATH,
+        allow_recovery=True,
     )
 
     if not success or not op_data:
@@ -516,8 +520,9 @@ def api_totp_confirm(payload: TotpConfirmRequest, request: Request, response: Re
     key = (str(DB_PATH), hash_token(request.state.session_token))
     with _TOTP_LOCK:
         record = _TOTP_PENDING.pop(key, None)
+    step = matching_totp_step(record[2], payload.code) if record else None
     if (not record or record[:2] != (operator["operator_id"], operator["auth_epoch"])
-            or record[3] <= time.monotonic() or not pyotp.TOTP(record[2]).verify(payload.code, valid_window=1)):
+            or record[3] <= time.monotonic() or step is None):
         log_audit_event("TOTP_ENROLLMENT_DENIED", username=operator["username"], db_path=DB_PATH)
         raise HTTPException(status_code=403, detail="Enrollment expired or code invalid. Start again.")
     conn = get_connection(DB_PATH)
@@ -531,6 +536,9 @@ def api_totp_confirm(payload: TotpConfirmRequest, request: Request, response: Re
             stored_secret = encrypt_for_operator(conn, operator["username"], record[2], DB_PATH)
         except TotpStorageError:
             raise HTTPException(status_code=503, detail="Authenticator storage unavailable. Contact your administrator.") from None
+        clear_factor_state(conn, oid)
+        consume_totp_step(conn, oid, step)
+        codes = replace_recovery_codes(conn, oid)
         conn.execute("UPDATE operators SET totp_secret=?, totp_enabled=1, updated_at=datetime('now','utc') WHERE id=?", (stored_secret,oid))
         conn.execute("""INSERT INTO operator_security(operator_id,must_enroll_totp,auth_epoch) VALUES(?,0,1)
             ON CONFLICT(operator_id) DO UPDATE SET must_enroll_totp=0,auth_epoch=auth_epoch+1""", (oid,))
@@ -539,7 +547,28 @@ def api_totp_confirm(payload: TotpConfirmRequest, request: Request, response: Re
         conn.commit()
         if getattr(request.state, "cookie_auth", False):
             clear_session_cookie(response)
-        return {"status":"enabled", "sign_in_required":True}
+        return {"status":"enabled", "sign_in_required":True, "recovery_codes": codes}
+    finally:
+        conn.close()
+
+
+@app.post("/api/auth/recovery-codes/regenerate")
+def api_regenerate_recovery_codes(payload: StepUpRequest, request: Request,
+                                  operator: Dict[str,Any] = Depends(get_current_operator),
+                                  _rate: None = Depends(check_login_rate_limit)):
+    """Replace recovery codes after fresh password and unused TOTP verification."""
+    if not operator["totp_enabled"]:
+        raise HTTPException(status_code=409, detail="Enroll an authenticator first.")
+    verify_owner(payload, operator)
+    conn = get_connection(DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        security_session(conn, request, operator)
+        codes = replace_recovery_codes(conn, operator["operator_id"])
+        conn.execute("INSERT INTO auth_audit_log(event_type,username) VALUES(?,?)",
+                     ("RECOVERY_CODES_REGENERATED", operator["username"]))
+        conn.commit()
+        return {"recovery_codes": codes}
     finally:
         conn.close()
 
@@ -808,7 +837,12 @@ def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admi
             ORDER BY operators.id ASC;
             """
         )
-        return [dict(row) for row in cur.fetchall()]
+        rows = [dict(row) for row in cur.fetchall()]
+        for row in rows:
+            row["must_enroll_totp"] = bool(row["must_enroll_totp"] or (
+                not DEMO_MODE and row["role"] in ("admin", "analyst") and not row["totp_enabled"]
+            ))
+        return rows
     finally:
         conn.close()
 
@@ -893,6 +927,7 @@ def api_admin_update_operator(
             conn.execute("""INSERT INTO operator_security(operator_id,must_change_password) VALUES(?,1)
                 ON CONFLICT(operator_id) DO UPDATE SET must_change_password=1""",(operator_id,))
         if payload.reset_totp:
+            clear_factor_state(conn, operator_id)
             conn.execute("UPDATE operators SET totp_secret=NULL,totp_enabled=0 WHERE id=?", (operator_id,))
             conn.execute("""INSERT INTO operator_security(operator_id,must_enroll_totp) VALUES(?,1)
                 ON CONFLICT(operator_id) DO UPDATE SET must_enroll_totp=1""",(operator_id,))

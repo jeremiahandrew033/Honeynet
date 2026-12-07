@@ -229,8 +229,11 @@ class TestAuthenticationAndRBAC(unittest.TestCase):
             self.assertEqual(res_viewer.status_code, 403)
             self.assertIn("Requires 'admin' privilege", res_viewer.json()["detail"])
 
-            # 2. Login as admin -> 200
-            admin_token = create_session(self.admin["id"], db_path=self.db_path)
+            # 2. An enrolled admin can access the IAM API.
+            import pyotp
+            enrolled = create_operator("enrolled_admin", "test-password-only", role="admin",
+                                       totp_secret=pyotp.random_base32(), db_path=self.db_path)
+            admin_token = create_session(enrolled["id"], db_path=self.db_path)
             res_admin = self.client.get(
                 "/api/admin/operators",
                 headers={"Authorization": f"Bearer {admin_token}"},

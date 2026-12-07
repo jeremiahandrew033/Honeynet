@@ -227,6 +227,16 @@ def init_db(db_path: Optional[Union[str, Path]] = None) -> None:
             )
         """)
 
+        cursor.execute("""CREATE TABLE IF NOT EXISTS operator_totp_usage (
+            operator_id INTEGER PRIMARY KEY REFERENCES operators(id) ON DELETE CASCADE,
+            last_step INTEGER NOT NULL
+        )""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS operator_recovery_codes (
+            operator_id INTEGER NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+            code_hash TEXT NOT NULL,
+            PRIMARY KEY(operator_id, code_hash)
+        )""")
+
         # 6. operator_sessions table (SHA-256 session token hashes, sliding expiry)
         cursor.execute(
             """

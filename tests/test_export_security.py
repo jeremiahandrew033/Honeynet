@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import unittest
+import pyotp
 from pathlib import Path
 from unittest.mock import patch
 
@@ -73,7 +74,7 @@ class TestExportAPI(unittest.TestCase):
         init_db(cls.db_path)
         cls.tokens = {}
         for role in ("viewer", "analyst"):
-            op = create_operator("export_" + role, "sample-only-long-password", role=role, db_path=cls.db_path)
+            op = create_operator("export_" + role, "sample-only-long-password", role=role, totp_secret=pyotp.random_base32() if role == "analyst" else None, db_path=cls.db_path)
             cls.tokens[role] = create_session(op["id"], db_path=cls.db_path)
 
     def setUp(self):
