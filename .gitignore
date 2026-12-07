@@ -79,3 +79,6 @@ docs/screenshots/
 
 models/
 model-trust-public/
+
+frontend/dist-public/
+frontend/.env*.local

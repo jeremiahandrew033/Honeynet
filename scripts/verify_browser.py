@@ -78,7 +78,7 @@ finally:
                 for width,height in [(1920,1080),(1366,768),(390,844)]:
                     context = browser.new_context(viewport={"width":width,"height":height}, reduced_motion="reduce")
                     page = context.new_page()
-                    page.goto(URL)
+                    page.goto(URL+'/workspace.html')
                     expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
                     expect(page.get_by_role("button",name="Fill Viewer credentials")).to_be_visible()
                     page.get_by_label('Username',exact=True).focus()
@@ -159,7 +159,7 @@ finally:
                 ready(preview_url+"/api/health", processes, False)
                 context = browser.new_context(viewport={"width":1366,"height":768}, reduced_motion="reduce")
                 page = context.new_page()
-                response = page.goto(preview_url)
+                response = page.goto(preview_url+'/workspace.html')
                 assert response is not None
                 policy = response.headers.get("content-security-policy", "")
                 assert "script-src 'self';" in policy and "frame-ancestors 'none'" in policy

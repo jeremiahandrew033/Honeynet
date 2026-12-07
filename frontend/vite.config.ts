@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { resolve } from 'node:path'
 
 const demo = process.env.HONEYNET_DEMO === '1'
 const combined = !demo && process.env.HONEYNET_COMBINED === '1'
@@ -18,8 +19,12 @@ const securityHeaders = {
   'X-XSS-Protection': '0',
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
+  build: {
+    outDir: mode === 'public-site' ? 'dist-public' : 'dist',
+    rollupOptions: { input: mode === 'public-site' ? { public: resolve(process.cwd(), 'index.html') } : { public: resolve(process.cwd(), 'index.html'), workspace: resolve(process.cwd(), 'workspace.html') } },
+  },
   preview: {
     host: '127.0.0.1',
     port: 4173,
@@ -31,7 +36,7 @@ export default defineConfig({
     port: demo ? 5175 : 5173,
     strictPort: true,
     headers: { ...securityHeaders, 'Content-Security-Policy': developmentCsp },
-    proxy: {
+    proxy: mode === 'public-site' ? {} : {
       '/api': {
         target: demo ? 'http://127.0.0.1:8003' : 'http://127.0.0.1:8001',
         changeOrigin: true,
@@ -47,4 +52,4 @@ export default defineConfig({
       } : {}),
     },
   },
-})
+}))

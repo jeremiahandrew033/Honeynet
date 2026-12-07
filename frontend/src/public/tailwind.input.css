@@ -1,0 +1,2 @@
+@theme { --spacing: 0.25rem; --breakpoint-sm: 40rem; --breakpoint-lg: 64rem; }
+@tailwind utilities;

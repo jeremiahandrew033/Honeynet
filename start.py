@@ -92,7 +92,7 @@ def main():
         print("Press Ctrl+C to stop both services. Cowrie collection is managed separately.")
         if args.check:
             return 0
-        webbrowser.open(ui_url)
+        webbrowser.open(ui_url + ('/workspace.html' if demo else '/'))
         while all(proc.poll() is None for proc in children):
             time.sleep(0.5)
         raise RuntimeError("One service stopped unexpectedly.")

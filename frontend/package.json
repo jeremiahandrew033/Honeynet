@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:public": "tsc -b && vite build --mode public-site",
+    "preview:public": "vite preview --mode public-site",
     "lint": "oxlint",
     "preview": "vite preview"
   },

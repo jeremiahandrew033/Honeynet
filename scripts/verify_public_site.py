@@ -1,0 +1,99 @@
+"""Public-only browser checks. No operational API, database or credentials."""
+from pathlib import Path
+import subprocess
+import time
+from urllib.request import urlopen
+
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "docs" / "screenshots"
+URL = "http://127.0.0.1:4173"
+HEADING = "Observe the threat. Understand the attack."
+
+
+def main():
+    # Use a plain static server: no Vite API proxy and no operational service.
+    import sys
+    dist = ROOT / "frontend" / "dist-public"
+    assert (dist / "index.html").is_file(), "Run npm --prefix frontend run build:public first"
+    assert not (dist / "workspace.html").exists(), "Public output includes operational entry point"
+    javascript_bytes = sum(path.stat().st_size for path in dist.rglob("*.js"))
+    assert 0 < javascript_bytes < 1_500_000, f"Public JS budget exceeded: {javascript_bytes}"
+    print(f"Public JavaScript total (uncompressed): {javascript_bytes} bytes")
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    with subprocess.Popen([sys.executable, "-m", "http.server", "4173", "--bind", "127.0.0.1", "--directory", str(dist)],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+        try:
+            deadline = time.monotonic() + 20
+            while True:
+                try:
+                    with urlopen(URL, timeout=1):
+                        break
+                except OSError:
+                    if time.monotonic() >= deadline or process.poll() is not None:
+                        raise
+                    time.sleep(.25)
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                for width,height in [(1440,900),(768,1024),(390,844),(320,720)]:
+                    context = browser.new_context(viewport={"width":width,"height":height},reduced_motion="reduce")
+                    page = context.new_page()
+                    requests = []
+                    errors = []
+                    page.on("request",lambda request: requests.append(request.url))
+                    page.on("pageerror",lambda error: errors.append(str(error)))
+                    page.goto(URL,wait_until="networkidle")
+                    expect(page.get_by_role("heading",level=1)).to_contain_text("Observe the threat.")
+                    expect(page.get_by_role("heading",level=1)).to_contain_text("Understand the attack.")
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    assert page.evaluate("""() => {
+                        const lum = color => { const rgb=color.match(/[0-9.]+/g).slice(0,3).map(x=>+x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4); return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]; };
+                        const button=getComputedStyle(document.querySelector(".hero .primary"));
+                        const a=lum(button.color),b=lum(button.backgroundColor);
+                        const root=getComputedStyle(document.documentElement);
+                        const c=lum(root.color),d=lum(root.backgroundColor);
+                        return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5 && (Math.max(c,d)+.05)/(Math.min(c,d)+.05)>=4.5;
+                    }"""), "Primary button or base text contrast below 4.5:1"
+                    assert page.evaluate("getComputedStyle(document.querySelector('.signal-path')).animationName") == "none"
+                    assert page.locator("video").count() == 0
+                    if width <= 640:
+                        toggle = page.get_by_role("button",name="Open menu")
+                        toggle.focus()
+                        page.keyboard.press("Enter")
+                        expect(page.get_by_role("navigation",name="Mobile navigation")).to_be_visible()
+                        page.keyboard.press("Escape")
+                        expect(toggle).to_be_focused()
+                        expect(page.get_by_role("navigation",name="Mobile navigation")).to_have_count(0)
+                    page.get_by_role("link",name="Discover platform",exact=True).click()
+                    assert page.url.endswith("#platform")
+                    page.get_by_role("link",name="Explore live demo",exact=True).click()
+                    expect(page.get_by_text("SYNTHETIC DEMONSTRATION",exact=True)).to_be_visible()
+                    page.get_by_label("Filter example events").select_option("Reconnaissance")
+                    expect(page.get_by_role("heading",name="Reconnaissance",exact=True).last).to_be_visible()
+                    page.get_by_role("button",name="Mark reviewed").click()
+                    expect(page.get_by_role("status")).to_have_text("1 of 3 examples reviewed")
+                    page.get_by_role("button",name="Reset demo").click()
+                    expect(page.get_by_role("status")).to_have_text("0 of 3 examples reviewed")
+                    assert not any("/api/" in url or "/demo-api/" in url for url in requests), requests
+                    assert all(url.startswith(URL) for url in requests), requests
+                    assert not errors, errors
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    page.goto(URL)
+                    page.screenshot(path=str(OUTPUT / f"public-{width}x{height}.png"),full_page=True)
+                    context.close()
+                # Standard-motion path must also render without video present.
+                page=browser.new_page(viewport={"width":1440,"height":900},reduced_motion="no-preference")
+                page.goto(URL,wait_until="networkidle")
+                expect(page.get_by_role("heading",level=1)).to_be_visible()
+                if not (dist / "videos" / "honeynet-hero.mp4").exists():
+                    expect(page.locator("video")).to_have_count(0)
+                browser.close()
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+    print("Public-only responsive, keyboard, synthetic demo and reduced-motion checks passed.")
+
+
+if __name__ == "__main__":
+    main()
