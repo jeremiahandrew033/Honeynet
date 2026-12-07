@@ -39,6 +39,23 @@ jobs:
         env:
           COWRIE_IMAGE: cowrie/cowrie@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
+  compose-runtime:
+    name: Fresh Docker API and monitor smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start isolated CI runtime
+        run: docker compose -p honeynet-ci-runtime up -d --build api frontend
+      - name: Verify running containers
+        run: python scripts/verify_container.py
+      - name: Container diagnostics
+        if: failure()
+        run: docker compose -p honeynet-ci-runtime logs --tail=80 api frontend
+      - name: Remove disposable CI containers and volumes
+        if: always()
+        run: docker compose -p honeynet-ci-runtime down --volumes --remove-orphans
+
   frontend-build:
     name: Frontend Lint & Production Build
     runs-on: ubuntu-latest
@@ -106,6 +123,6 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: pip install -r requirements.txt
       - name: Verify cookie sessions, recovery and registration on Windows
-        run: python -m unittest tests.test_web_session tests.test_recovery tests.test_registration tests.test_login_throttle tests.test_totp_crypto tests.test_mfa tests.test_infrastructure -v
+        run: python -m unittest tests.test_web_session tests.test_recovery tests.test_registration tests.test_login_throttle tests.test_totp_crypto tests.test_mfa tests.test_infrastructure tests.test_infrastructure_check -v
       - run: npm --prefix frontend ci
       - run: python scripts/verify_launcher.py
