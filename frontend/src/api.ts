@@ -1,15 +1,32 @@
 const API_BASE = '/api';
-
-export function getAuthToken(): string | null {
-  return localStorage.getItem('soc_token');
+type Environment = 'normal' | 'demo';
+export function getEnvironment(): Environment {
+  return sessionStorage.getItem('honeynet_environment') === 'demo' ? 'demo' : 'normal';
 }
-
+export function getAuthToken(): string | null {
+  return sessionStorage.getItem('honeynet_token');
+}
 export function setAuthToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem('soc_token', token);
-  } else {
-    localStorage.removeItem('soc_token');
-  }
+  localStorage.removeItem('soc_token');
+  if (token) sessionStorage.setItem('honeynet_token', token);
+  else { sessionStorage.removeItem('honeynet_token'); sessionStorage.removeItem('honeynet_environment'); }
+}
+function route(url: string, environment: Environment = getEnvironment()) {
+  return environment === 'demo' && !standaloneDemo ? url.replace(/^\/api(?=\/|$)/, '/demo-api') : url;
+}
+let standaloneDemo = false;
+export async function discoverDemo() {
+  const normal = await fetchHealth();
+  standaloneDemo = normal.demo_mode === true;
+  if (standaloneDemo) return normal;
+  try {
+    const response = await fetch('/demo-api/health', { credentials: 'omit', cache: 'no-store' });
+    if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
+      const data = await response.json();
+      if (data.demo_mode === true) return { ...data, registration_enabled: normal.registration_enabled === true };
+    }
+  } catch { /* Normal-only deployment. */ }
+  return { demo_mode: false, demo_accounts: [], registration_enabled: normal.registration_enabled === true };
 }
 
 async function request(url: string, options: RequestInit = {}) {
@@ -18,17 +35,22 @@ async function request(url: string, options: RequestInit = {}) {
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(route(url), { ...options, headers, credentials: 'omit' });
   if (res.status === 401) {
     // Session expired or invalid
-    setAuthToken(null);
+    if (getAuthToken() === token) {
+      setAuthToken(null);
+      window.dispatchEvent(new Event("honeynet-session-ended"));
+    }
   }
   if (!res.ok) throw new Error(`Request failed (HTTP ${res.status}).`);
   return res;
 }
 
-export async function login(payload: { username: string; password: string; totp_code?: string }) {
-  const res = await fetch(`${API_BASE}/auth/login`, {
+export async function login(payload: { username: string; password: string; totp_code?: string }, useDemo = false) {
+  const environment: Environment = standaloneDemo || useDemo || ['demo_viewer', 'demo_analyst', 'demo_admin'].includes(payload.username.trim().toLowerCase()) ? 'demo' : 'normal';
+  const res = await fetch(route(`${API_BASE}/auth/login`, environment), {
+    credentials: 'omit',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -37,7 +59,24 @@ export async function login(payload: { username: string; password: string; totp_
     const err = await res.json().catch(() => ({ detail: 'Authentication failed.' }));
     throw new Error(err.detail || 'Login failed.');
   }
-  return res.json();
+  const data = await res.json();
+  sessionStorage.setItem('honeynet_environment', environment);
+  return data;
+}
+
+export async function registerViewer(payload: { username: string; password: string }) {
+  // Registration must always go to the normal API, never to the demo environment.
+  const res = await fetch(`${API_BASE}/auth/register`, {
+    credentials: 'omit',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.status === 403) throw new Error('Account registration is disabled.');
+  if (res.status === 429) throw new Error('Too many attempts. Please try again later.');
+  if (res.status === 409 || res.status === 400) throw new Error('Unable to create an account with those details. Choose another username.');
+  if (res.status === 422) throw new Error('Check the username and password requirements.');
+  if (!res.ok) throw new Error('Unable to create your account. Please try again.');
 }
 
 export async function logout() {
@@ -56,7 +95,8 @@ export async function fetchCurrentUser() {
 }
 
 export async function fetchHealth() {
-  const res = await fetch(`${API_BASE}/health`);
+  const res = await fetch(`${API_BASE}/health`, { credentials: 'omit', cache: 'no-store' });
+  if (!res.ok) throw new Error("Health check failed.");
   return res.json();
 }
 
@@ -137,14 +177,43 @@ export async function fetchAdminAuditLogs() {
   return res.json();
 }
 
-export function getExportUrl(entity: string, format: 'csv' | 'json' = 'csv'): string {
-  const token = getAuthToken();
-  return `${API_BASE}/export/${entity}?format=${format}${token ? `&auth=${token}` : ''}`;
+export async function downloadExport(entity: string, format: 'csv' | 'json' = 'csv') {
+  const res = await request(`${API_BASE}/export/${encodeURIComponent(entity)}?format=${format}`);
+  const url = URL.createObjectURL(await res.blob());
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `honeynet_${entity}.${format}`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function createAdminOperator(payload: { username: string; password: string; role: 'viewer' | 'analyst' | 'admin' }) {
+export async function createAdminOperator(payload: { username: string; password: string; role: 'viewer' | 'analyst' | 'admin' }, proof: string) {
   const res = await request(`${API_BASE}/admin/operators`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Step-Up': proof }, body: JSON.stringify(payload),
   });
   return res.json();
+}
+
+export async function fetchAdminStats() {
+  return (await request(`${API_BASE}/admin/stats`)).json();
+}
+export async function adminReauth(password: string, totp_code?: string) {
+  return (await request(`${API_BASE}/admin/reauth`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, totp_code }) })).json();
+}
+export async function updateAdminOperator(id: number, changes: { role?: 'viewer' | 'analyst' | 'admin'; is_active?: boolean; unlock?: boolean; revoke_sessions?: boolean; temporary_password?: string; reset_totp?: boolean }, proof: string) {
+  return (await request(`${API_BASE}/admin/operators/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Step-Up': proof }, body: JSON.stringify(changes) })).json();
+}
+
+export type OperatorIdentity = { username: string; role: string; totp_enabled?: boolean; must_change_password?: boolean; must_enroll_totp?: boolean };
+export function accountRestricted(operator: OperatorIdentity) { return !!(operator.must_change_password || operator.must_enroll_totp); }
+export async function changePassword(password: string, new_password: string, totp_code?: string) {
+  return (await request(`${API_BASE}/auth/password/change`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,new_password,totp_code})})).json();
+}
+export async function beginTotp(password: string) {
+  return (await request(`${API_BASE}/auth/totp/begin`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})})).json();
+}
+export async function confirmTotp(code: string) {
+  return (await request(`${API_BASE}/auth/totp/confirm`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})})).json();
 }

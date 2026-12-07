@@ -15,3 +15,55 @@
 @keyframes startup-sweep { from { transform: translateX(-100%); } to { transform: translateX(350%); } }
 @media(max-width: 800px) { .login-experience { flex-direction: column; } .login-experience .login-left-panel { flex: none !important; padding: 24px !important; gap: 28px; } .login-experience .login-right-panel { flex: none !important; padding: 24px !important; } .login-orbital { display: none; } }
 @media(prefers-reduced-motion: reduce) { .login-ring, .startup-track span, .login-experience .spin { animation: none !important; } }
+
+.login-v2 { display: flex; flex-direction: column; width: 100%; color: #e6f4fa; }
+.demo-mode-banner { flex: 0 0 auto; padding: 8px 12px; background: #32280f; color: #ffdfa3; border-bottom: 1px solid #a27735; text-align: center; font-size: 12px; font-weight: 600; }
+.login-v2-grid { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
+.login-v2-brand { position: relative; display: flex; min-height: 520px; overflow: hidden; background: #050e17; border-right: 1px solid #244552; }
+.login-v2-brand-content { position: relative; z-index: 1; display: flex; flex: 1; flex-direction: column; justify-content: space-between; padding: clamp(28px, 5vw, 72px); gap: 30px; }
+.login-v2-logo { display: flex; align-items: center; gap: 14px; }
+.login-v2-logo div { display: grid; gap: 4px; }
+.login-v2-logo strong { font-size: 20px; letter-spacing: .08em; }
+.login-v2-logo span, .login-v2-brand-content small { color: #a3bfcd; font-size: 12px; }
+.login-v2-hero { z-index: 2; max-width: 460px; }
+.login-v2-hero span { font-size: clamp(26px, 3vw, 44px); font-weight: 700; line-height: 1.2; }
+.login-v2-hero p { color: #b4ceda; line-height: 1.65; margin-top: 18px; font-size: 15px; }
+.login-v2-orbit { opacity: .25; top: 28%; }
+.login-v2-main { display: grid; align-items: center; justify-items: center; padding: clamp(16px, 4vw, 48px); }
+.login-v2-card { width: min(100%, 460px); padding: clamp(16px, 3vw, 32px); background: #08151e; border: 1px solid #315563; border-radius: 14px; box-shadow: 0 20px 70px #0005; }
+.login-v2-card h1 { font-size: 28px; font-weight: 700; margin: 0 0 6px; }
+.login-v2-card > p { color: #b4ceda; font-size: 14px; margin-bottom: 24px; }
+.login-v2-card form { display: grid; gap: 8px; }
+.login-v2-card label { color: #d4e7ee; font-size: 13px; font-weight: 600; }
+.login-v2-card input { width: 100%; min-width: 0; border: 1px solid #365967; border-radius: 7px; padding: 12px; background: #0a202b; color: #e6f4fa; font: inherit; font-size: 14px; margin-bottom: 8px; }
+.login-v2-card input::placeholder { color: #8ca6b8; }
+.login-v2-password { position: relative; }
+.login-v2-password input { padding-right: 46px; }
+.login-v2-password button { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; padding: 7px; background: transparent; color: #b4ceda; border: 0; cursor: pointer; }
+.login-v2-submit { display: flex; justify-content: center; align-items: center; gap: 8px; border: 0; border-radius: 7px; padding: 12px; background: #00d9ff; color: #04202b; font-weight: 700; font-size: 14px; cursor: pointer; }
+.login-v2-submit:disabled, .login-demo-access button:disabled { opacity: .65; cursor: not-allowed; }
+.login-v2-error { padding: 10px; color: #ffb3c1; background: #32151e; border-radius: 6px; margin-bottom: 16px; font-size: 13px; }
+.login-demo-access { border-top: 1px solid #294754; margin-top: 20px; padding-top: 12px; }
+.login-demo-heading { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; color: #e6f4fa; margin-bottom: 6px; }
+.login-demo-heading span { font-size: 11px; color: #a3bfcd; font-weight: 400; }
+.login-demo-access table { width: 100%; border-collapse: collapse; font-size: clamp(9px, 1vw, 11px); }
+.login-demo-access th { text-align: left; color: #a3bfcd; font-weight: 500; }
+.login-demo-access td, .login-demo-access th { padding: 5px 3px; border-bottom: 1px solid #203c48; overflow-wrap: anywhere; }
+.login-demo-access td:first-child { color: #67e8f9; font-weight: 600; }
+.login-demo-access button { display: grid; place-items: center; color: #00d9ff; background: transparent; border: 1px solid #315563; border-radius: 4px; cursor: pointer; padding: 4px; }
+.login-v2-footer { display: flex; align-items: center; gap: 7px; margin-top: 18px; font-size: 12px; color: #a3bfcd; }
+.login-v2-footer svg { color: #00ff9c; flex-shrink: 0; }
+.login-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media(max-width: 800px) { .login-v2-grid { grid-template-columns: 1fr; } .login-v2-brand { min-height: auto; border-right: 0; border-bottom: 1px solid #244552; } .login-v2-brand-content { padding: 20px; } .login-v2-hero, .login-v2-brand-content > small, .login-v2-orbit { display: none; } .login-v2-main { align-items: start; padding: 16px; } .login-demo-access table { font-size: 10px; } }
+
+/* Registration uses the existing BLACKGRID identity and responsive auth layout. */
+.login-register-switch { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; color: #b4ceda; font-size: 13px; margin-top: 18px; }
+.login-register-switch button { border: 0; background: transparent; color: #67e8f9; font: inherit; font-weight: 700; padding: 4px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.login-register-switch button:disabled { opacity: .6; cursor: not-allowed; }
+.login-register-role { display: flex; align-items: flex-start; gap: 10px; padding: 12px; margin-bottom: 18px; color: #67e8f9; background: #0a202b; border: 1px solid #315563; border-radius: 7px; }
+.login-register-role svg { flex-shrink: 0; }
+.login-register-role div { display: grid; gap: 4px; }
+.login-register-role strong { font-size: 13px; }
+.login-register-role span, .login-register-hint { color: #b4ceda; font-size: 12px; line-height: 1.5; }
+.login-register-hint { margin: -5px 0 8px; }
+.login-register-notice { background: #103024; color: #a7f3d0; border: 1px solid #285a44; border-radius: 6px; padding: 10px; margin-bottom: 14px; font-size: 13px; }

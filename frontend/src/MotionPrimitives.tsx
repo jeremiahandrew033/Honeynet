@@ -335,16 +335,12 @@ export const SpotlightCard: React.FC<{
   spotlightColor = 'rgba(0, 217, 255, 0.10)',
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
-  const [coords, setCoords] = useState<{ x: number; y: number }>({ x: -1000, y: -1000 });
-  const [isHovered, setIsHovered] = useState(false);
+  const glowRef = useRef<HTMLDivElement>(null);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!cardRef.current) return;
     const rect = cardRef.current.getBoundingClientRect();
-    setCoords({
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top,
-    });
+    if (glowRef.current) glowRef.current.style.background = `radial-gradient(360px circle at ${e.clientX - rect.left}px ${e.clientY - rect.top}px, ${spotlightColor}, transparent 75%)`;
   };
 
   return (
@@ -352,11 +348,8 @@ export const SpotlightCard: React.FC<{
       ref={cardRef}
       variants={itemFadeUp}
       onMouseMove={handleMouseMove}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => {
-        setIsHovered(false);
-        setCoords({ x: -1000, y: -1000 });
-      }}
+      onMouseEnter={() => { if (glowRef.current) glowRef.current.style.opacity = '1'; }}
+      onMouseLeave={() => { if (glowRef.current) glowRef.current.style.opacity = '0'; }}
       onClick={onClick}
       className={className}
       style={{
@@ -366,14 +359,14 @@ export const SpotlightCard: React.FC<{
         ...style,
       }}
     >
-      <div
+      <div ref={glowRef}
         style={{
           position: 'absolute',
           inset: 0,
           pointerEvents: 'none',
-          opacity: isHovered ? 1 : 0,
+          opacity: 0,
           transition: 'opacity 0.2s ease',
-          background: `radial-gradient(360px circle at ${coords.x}px ${coords.y}px, ${spotlightColor}, transparent 75%)`,
+          background: 'transparent',
           zIndex: 1,
         }}
       />
