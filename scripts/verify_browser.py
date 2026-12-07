@@ -139,6 +139,21 @@ finally:
                     page.get_by_role("button",name="Back to dashboard",exact=True).click()
                     expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible()
                     if width == 1920:
+                        page.keyboard.press("Control+k")
+                        palette=page.get_by_role("dialog",name="Workspace commands")
+                        expect(palette).to_be_visible()
+                        field=palette.get_by_label("Search workspace commands")
+                        expect(field).to_be_focused()
+                        field.fill("Behavior Analytics")
+                        page.keyboard.press("Tab")
+                        expect(palette.get_by_role("button",name="Behavior Analytics",exact=True)).to_be_focused()
+                        page.keyboard.press("Enter")
+                        expect(page.get_by_role("heading",name="Attack Behavioral Analytics")).to_be_visible()
+                        expect(palette).to_have_count(0)
+                        page.keyboard.press("Control+k")
+                        expect(palette).to_be_visible()
+                        page.keyboard.press("Escape")
+                        expect(palette).to_have_count(0)
                         page.get_by_role("button", name="Threat Monitoring", exact=True).click()
                         expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
                         expect(page.locator("[data-honeynet-render-probe]")).to_have_count(0)
@@ -183,6 +198,13 @@ finally:
                 page.get_by_role("button",name="Continue to sign in").click()
                 expect(page.get_by_role("heading",name="Welcome back")).to_be_visible(timeout=30000)
                 context.close()
+                # Start a fresh API process for the production-preview stage. The
+                # earlier disposable enrollment consumed the real per-IP budget.
+                # Do not weaken or mock production throttling.
+                processes[0].terminate()
+                processes[0].wait(timeout=15)
+                processes.append(subprocess.Popen([sys.executable, '-m', 'uvicorn', 'src.api:app', '--host', '127.0.0.1', '--port', '8001'], cwd=ROOT, env=env))
+                processes = [p for p in processes if p.poll() is None]
                 # Verify the built bundle under the production policy, not dev HMR.
                 preview_command = ["npm.cmd" if os.name == "nt" else "npm", "run", "preview", "--", "--host", "127.0.0.1", "--port", "4173", "--strictPort"]
                 processes.append(subprocess.Popen(preview_command, cwd=ROOT/"frontend", env=env, shell=os.name=="nt"))

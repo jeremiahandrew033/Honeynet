@@ -15,7 +15,6 @@ import {
   Search,
   PanelLeftClose,
   PanelLeft,
-  ChevronRight,
   Maximize2,
   Minimize2,
 } from 'lucide-react';
@@ -47,6 +46,7 @@ import { BlackgridWorkspace } from './BlackgridWorkspace';
 import { ViewerExperience } from './ViewerExperience';
 import { AdminWorkspace } from './AdminWorkspace';
 import { AlertWorkspace } from './AlertWorkspace';
+import { CommandPalette } from './CommandPalette';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { motionTokens, pageVariants } from './motion';
 import type {
@@ -75,6 +75,8 @@ export function App() {
   const [operator, setOperator] = useState<OperatorIdentity | null>(null);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [startupError, setStartupError] = useState(false);
+  const [startupAttempt, setStartupAttempt] = useState(0);
   const [sessionMessage, setSessionMessage] = useState('');
   const [demoMode, setDemoMode] = useState(false);
   const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
@@ -85,10 +87,11 @@ export function App() {
   const [syncError, setSyncError] = useState(false);
   const syncGeneration = useRef(0);
   const syncing = useRef(false);
+  const sessionRequest = useRef(0);
+  const [sessionNotice,setSessionNotice] = useState('');
   const roleRef = useRef('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => window.innerWidth < 1000);
   const [cmdOpen, setCmdOpen] = useState<boolean>(false);
-  const [cmdSearch, setCmdSearch] = useState<string>('');
   const [commandCenterMode, setCommandCenterMode] = useState<boolean>(false);
   const [isLivePaused, setIsLivePaused] = useState<boolean>(false);
 
@@ -161,24 +164,30 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     discoverDemo()
       .then(health => {
+        if (!active) return null;
         setDemoMode(getEnvironment() === 'demo');
         setRegistrationEnabled(health.registration_enabled === true);
         setDemoAccounts(health.demo_mode === true && Array.isArray(health.demo_accounts) ? health.demo_accounts : []);
         return fetchCurrentUser();
       })
       .then((res) => {
+        if (!active || !res) return;
         roleRef.current = accountRestricted(res.operator) ? '' : res.operator.role;
         setOperator(res.operator);
         setActiveTab(res.operator.role === 'admin' ? 'admin' : res.operator.role === 'analyst' ? 'overview' : 'viewer');
         loadAllData();
       })
-      .catch(() => {
+      .catch((err:unknown) => {
+        if (!active) return;
         setOperator(null);
+        // An unauthenticated response is expected; transport failures are not.
+        setStartupError(!(err instanceof Error && err.message.includes('HTTP 401')));
       })
       .finally(() => {
-        setCheckingAuth(false);
+        if (active) setCheckingAuth(false);
       });
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -193,8 +202,8 @@ export function App() {
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [loadAllData]);
+    return () => { active = false; window.removeEventListener('keydown', handleKeyDown); };
+  }, [loadAllData,startupAttempt]);
 
   // Real telemetry polling when live stream is active
   useEffect(() => {
@@ -210,6 +219,9 @@ export function App() {
   const clearSession = useCallback(() => {
       roleRef.current = '';
       syncGeneration.current += 1;
+      sessionRequest.current += 1;
+      setSessionNotice('');
+      setEventFilterType('ALL');setEventSearchIp('');setSessionLabelFilter('ALL');setIsLivePaused(false);
       syncing.current = false;
       setLoading(false); setOperator(null); setDemoMode(false); setSecurityOpen(false);
       setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
@@ -236,13 +248,16 @@ export function App() {
     }
   };
 
+  const closeSessionDetail = () => { sessionRequest.current++;setSessionDetail(null);setSessionNotice(''); };
   const handleSelectSession = async (sessId: string) => {
     const generation = syncGeneration.current;
+    const requestId = ++sessionRequest.current;
+    setSessionDetail(null);setSessionNotice('Loading recorded session…');
     try {
       const detail = await fetchSessionDetail(sessId);
-      if (generation === syncGeneration.current) setSessionDetail(detail);
-    } catch (err) {
-      console.error('Failed to load session detail', err);
+      if (generation === syncGeneration.current && requestId === sessionRequest.current) {setSessionDetail(detail);setSessionNotice('');}
+    } catch {
+      if (generation === syncGeneration.current && requestId === sessionRequest.current) setSessionNotice('Session could not be loaded. It may no longer be available. Select a session to retry.');
     }
   };
 
@@ -253,6 +268,7 @@ export function App() {
   if (checkingAuth) {
     return <StartupScreen />;
   }
+  if (startupError) return <StartupScreen unavailable onRetry={()=>{setStartupError(false);setCheckingAuth(true);setStartupAttempt(v=>v+1);}}/>;
 
   if (!operator) {
     return (
@@ -328,11 +344,6 @@ export function App() {
     items: [{ id: 'admin', label: 'Administration', icon: Users, badge: undefined }],
   });
   const allNavItems = navCategories.flatMap((c) => c.items);
-  const filteredCmdItems = allNavItems.filter(
-    (item) =>
-      item.label.toLowerCase().includes(cmdSearch.toLowerCase()) ||
-      item.id.toLowerCase().includes(cmdSearch.toLowerCase())
-  );
 
   return (
     <div className="app-container blackgrid-bg">
@@ -363,6 +374,7 @@ export function App() {
             onClick={() => setSidebarCollapsed((p) => !p)}
             title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!sidebarCollapsed}
           >
             {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
           </button>
@@ -466,6 +478,7 @@ export function App() {
               cursor: 'pointer',
             }}
             title="Sign Out"
+            aria-label="Sign out"
           >
             <LogOut size={12} />
             {!sidebarCollapsed && <span>SIGN OUT</span>}
@@ -525,87 +538,13 @@ export function App() {
           </div>
         </header>
 
-        {/* Global Command Palette Modal (Ctrl+K) */}
-        <AnimatePresence>
-          {cmdOpen && (
-            <motion.div
-              className="cmd-modal-backdrop"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setCmdOpen(false)}
-            >
-              <motion.div
-                className="cmd-modal"
-                initial={{ scale: 0.97, opacity: 0, y: -8 }}
-                animate={{ scale: 1, opacity: 1, y: 0 }}
-                exit={{ scale: 0.97, opacity: 0, y: -8 }}
-                transition={{ duration: 0.16 }}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <span className="hud-corner-bracket hud-top-left" />
-                <span className="hud-corner-bracket hud-top-right" />
-                <span className="hud-corner-bracket hud-bottom-left" />
-                <span className="hud-corner-bracket hud-bottom-right" />
-                <input
-                  type="text"
-                  className="cmd-search-input"
-                  placeholder="Jump to module or execute workspace action..."
-                  autoFocus
-                  value={cmdSearch}
-                  onChange={(e) => setCmdSearch(e.target.value)}
-                />
-                <div className="cmd-list">
-                  {filteredCmdItems.map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <div
-                        key={item.id}
-                        className={`cmd-item ${activeTab === item.id ? 'selected' : ''}`}
-                        onClick={() => {
-                          setActiveTab(item.id);
-                          setCmdOpen(false);
-                          setCmdSearch('');
-                        }}
-                      >
-                        <Icon size={14} style={{ color: '#00D9FF' }} />
-                        <span style={{ flex: 1 }}>{item.label}</span>
-                        <ChevronRight size={13} style={{ color: '#526B7D' }} />
-                      </div>
-                    );
-                  })}
-                  <div
-                    className="cmd-item"
-                    onClick={() => {
-                      setCmdOpen(false);
-                      setCommandCenterMode((p) => !p);
-                    }}
-                  >
-                    <Maximize2 size={14} style={{ color: '#00FF9C' }} />
-                    <span style={{ flex: 1 }}>Toggle Fullscreen Command Center</span>
-                    <span className="soc-kbd">FUI</span>
-                  </div>
-                  <div
-                    className="cmd-item"
-                    onClick={() => {
-                      setCmdOpen(false);
-                      loadAllData();
-                    }}
-                  >
-                    <RefreshCw size={14} style={{ color: '#00D9FF' }} />
-                    <span style={{ flex: 1 }}>Force Telemetry Resync</span>
-                    <span className="soc-kbd">API</span>
-                  </div>
-                  {filteredCmdItems.length === 0 && (
-                    <div className="mono" style={{ padding: '20px', textAlign: 'center', color: '#526B7D', fontSize: '11px' }}>
-                      NO MATCHING COMMANDS
-                    </div>
-                  )}
-                </div>
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {cmdOpen && <CommandPalette items={allNavItems} activeTab={activeTab}
+          onClose={()=>setCmdOpen(false)} onNavigate={id=>setActiveTab(id)}
+          onFullscreen={()=>setCommandCenterMode(p=>!p)} onSync={()=>void loadAllData()}/>}
+        {(syncError || sessionNotice || (!lastSync && loading)) && <div className="workspace-notices">
+          {syncError ? <div className="workspace-notice" role="status"><span>{lastSync?'Connection interrupted. Showing the last successful snapshot ('+lastSync+').':'Telemetry is unavailable. No snapshot has been loaded.'}</span><button type="button" className="viewer-button" disabled={loading} onClick={()=>void loadAllData()}>Retry connection</button></div> : !lastSync&&loading ? <div className="workspace-notice" role="status">Loading telemetry…</div>:null}
+          {sessionNotice&&<div className="workspace-notice" role="status">{sessionNotice}<button className="viewer-button" type="button" onClick={closeSessionDetail}>Dismiss</button></div>}
+        </div>}
 
         {/* Fullscreen Command Center Mode */}
         <AnimatePresence>
@@ -679,7 +618,7 @@ export function App() {
                   healthData={healthData}
                   sessionDetail={sessionDetail}
                   onSelectSession={handleSelectSession}
-                  onCloseSessionDetail={() => setSessionDetail(null)}
+                  onCloseSessionDetail={closeSessionDetail}
                   isLivePaused={isLivePaused}
                   onToggleLivePause={() => setIsLivePaused((p) => !p)}
                 />
@@ -729,7 +668,7 @@ export function App() {
                   healthData={healthData}
                   sessionDetail={sessionDetail}
                   onSelectSession={handleSelectSession}
-                  onCloseSessionDetail={() => setSessionDetail(null)}
+                  onCloseSessionDetail={closeSessionDetail}
                   onNavigateTab={setActiveTab}
                   isLivePaused={isLivePaused}
                   onToggleLivePause={() => setIsLivePaused((p) => !p)}
@@ -748,6 +687,7 @@ export function App() {
               <div className="soc-filter-bar">
                 <select
                   className="soc-select"
+                  aria-label="Filter event type"
                   value={eventFilterType}
                   onChange={(e) => setEventFilterType(e.target.value)}
                 >
@@ -760,6 +700,7 @@ export function App() {
                 <input
                   type="text"
                   className="soc-input"
+                  aria-label="Filter source IP"
                   placeholder="Filter by Source IP..."
                   value={eventSearchIp}
                   onChange={(e) => setEventSearchIp(e.target.value)}
@@ -785,9 +726,10 @@ export function App() {
                       </tr>
                     </thead>
                     <tbody>
+                      {lastSync&&!events.some(e=>(eventFilterType==='ALL'||e.event_type===eventFilterType)&&(!eventSearchIp||(e.source_ip||'').includes(eventSearchIp)))&&<tr><td colSpan={7}>No recorded events match these filters in the fetched snapshot.</td></tr>}
                       {events
                         .filter((e) => eventFilterType === 'ALL' || e.event_type === eventFilterType)
-                        .filter((e) => !eventSearchIp || e.source_ip.includes(eventSearchIp))
+                        .filter((e) => !eventSearchIp || (e.source_ip || '').includes(eventSearchIp))
                         .map((ev) => (
                           <tr key={ev.id}>
                             <td className="mono">{ev.id}</td>
@@ -833,6 +775,7 @@ export function App() {
               <div className="soc-filter-bar">
                 <select
                   className="soc-select"
+                  aria-label="Filter suggested session label"
                   value={sessionLabelFilter}
                   onChange={(e) => setSessionLabelFilter(e.target.value)}
                 >
@@ -845,7 +788,7 @@ export function App() {
 
               <div className="soc-panel">
                 <div className="soc-panel-header">
-                  <span className="soc-panel-title">Session Records (Click to Inspect)</span>
+                  <span className="soc-panel-title">Session Records (Select a session to inspect)</span>
                   <span className="soc-panel-meta">8 BEHAVIORAL FEATURES</span>
                 </div>
                 <div className="soc-table-wrapper">
@@ -865,15 +808,14 @@ export function App() {
                       </tr>
                     </thead>
                     <tbody>
+                      {lastSync&&!sessions.some(s=>sessionLabelFilter==='ALL'||s.predicted_label===sessionLabelFilter)&&<tr><td colSpan={10}>No recorded sessions match this filter in the fetched snapshot.</td></tr>}
                       {sessions
                         .filter((s) => sessionLabelFilter === 'ALL' || s.predicted_label === sessionLabelFilter)
                         .map((s) => (
                           <tr
                             key={s.session_id}
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => handleSelectSession(s.session_id)}
                           >
-                            <td className="mono" style={{ color: '#38bdf8' }}>{s.session_id}</td>
+                            <td className="mono"><button type="button" className="session-link" onClick={()=>void handleSelectSession(s.session_id)} aria-label={'Inspect session '+s.session_id}>{s.session_id}</button></td>
                             <td className="mono">{s.source_ip}</td>
                             <td><span className="badge">{s.status}</span></td>
                             <td className="mono">{s.duration_sec.toFixed(1)}s</td>
@@ -901,7 +843,7 @@ export function App() {
                 <div className="soc-panel" style={{ border: '1px solid rgba(14, 165, 233, 0.4)' }}>
                   <div className="soc-panel-header">
                     <span className="soc-panel-title">Deep Session Inspector: {sessionDetail.session.session_id}</span>
-                    <span className="soc-panel-meta">SESSION DRILL-DOWN</span>
+                    <button type="button" className="viewer-button" onClick={closeSessionDetail}>Close inspector</button>
                   </div>
 
                   <div className="soc-grid-equal" style={{ marginBottom: 12 }}>
@@ -917,7 +859,7 @@ export function App() {
                       <div style={{ marginTop: 4 }}>
                         Uncalibrated ML Score:{' '}
                         <strong className="mono" style={{ color: '#38bdf8' }}>
-                          {sessionDetail.session.ml_score?.toFixed(4) ?? '0.0000'}
+                          {sessionDetail.session.ml_score?.toFixed(4) ?? 'Not classified'}
                         </strong>
                       </div>
                     </div>
@@ -1251,7 +1193,7 @@ export function App() {
               ) : (
                 <div className="soc-empty">
                   <div className="soc-empty-title">Model Metadata Unavailable</div>
-                  <div className="soc-empty-sub">Model metadata json not found.</div>
+                  <div className="soc-empty-sub">No verified model report is available. Check System Health or train a signed model.</div>
                 </div>
               )}
             </div>

@@ -23,7 +23,7 @@ export async function discoverDemo() {
   standaloneDemo = normal.demo_mode === true;
   if (standaloneDemo) return normal;
   try {
-    const response = await fetch('/demo-api/health', { credentials: 'omit', cache: 'no-store' });
+    const response = await fetch('/demo-api/health', { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(5000) });
     if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
       const data = await response.json();
       if (data.demo_mode === true) return { ...data, registration_enabled: normal.registration_enabled === true };
@@ -43,7 +43,7 @@ async function request(url: string, options: RequestInit = {}, notifyOnUnauthori
     headers.set('X-CSRF-Token', csrfToken);
   }
   const res = await fetch(route(url, environment), {
-    ...options, headers, credentials: environment === 'demo' ? 'omit' : 'same-origin',
+    ...options, signal: options.signal ?? (!options.method || options.method==='GET' ? AbortSignal.timeout(15000) : undefined), headers, credentials: environment === 'demo' ? 'omit' : 'same-origin',
   });
   if (res.status === 401 && generation === authGeneration) {
     clearAuthState();
@@ -104,7 +104,7 @@ export async function fetchCurrentUser() {
 }
 
 export async function fetchHealth() {
-  const res = await fetch(`${API_BASE}/health`, { credentials: 'omit', cache: 'no-store' });
+  const res = await fetch(`${API_BASE}/health`, { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error("Health check failed.");
   return res.json();
 }

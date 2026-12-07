@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Eye, EyeOff, ArrowRight, ArrowUpRight, Loader2, ShieldCheck } from 'lucide-react';
 import { motion, MotionConfig, useReducedMotion } from 'motion/react';
@@ -74,6 +74,8 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
   const [registering, setRegistering] = useState(false);
   const [registrationNotice, setRegistrationNotice] = useState('');
   const [error, setError] = useState('');
+  const factorInput = useRef<HTMLInputElement>(null);
+  useEffect(()=>{if(requiresTotp&&!loading)factorInput.current?.focus();},[requiresTotp,useRecovery,loading]);
   const clearChallenge = () => { setRequiresTotp(false); setUseRecovery(false); setTotpCode(''); setError(''); };
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -86,7 +88,7 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
       const message = err instanceof Error ? err.message : '';
       if (message.includes('TOTP 2FA code required')) { setRequiresTotp(true); setError('Enter a fresh authenticator code, or use a saved recovery code.'); }
       else if (message.includes('Too many login attempts')) setError('Too many attempts. Please try again later.');
-      else if (message === 'Invalid username or password.') setError('Invalid credentials or code. If you just used an authenticator code, wait for a new one.');
+      else if (message === 'Invalid username or password.' || message === 'Invalid credentials.') setError('Invalid credentials or code. If you just used an authenticator code, wait for a new one.');
       else setError('Unable to sign in. Check your connection and try again.');
     } finally { setLoading(false); }
   };
@@ -109,8 +111,10 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
               onCancel={() => setRegistering(false)}
               onCreated={name => { setUsername(name); setPassword(''); setUseDemo(false); clearChallenge(); setRegistering(false); setRegistrationNotice('Account created. Sign in with your new username and password.'); }}
             /> : <>
+            {!demoMode&&<a href="/" className="login-home-link">← Product website</a>}
             <h1>Welcome back</h1>
             <p>Sign in to your Honeynet account.</p>
+            <div className="login-environment" role="status">{useDemo||demoMode?'DEMO · Synthetic environment':'OPERATIONAL · Protected workspace'}</div>
             {sessionMessage && <p role="status">{sessionMessage}</p>}
             {registrationNotice && <div className="login-register-notice" role="status">{registrationNotice}</div>}
             {error && <div className="login-v2-error" role="alert">{error}</div>}
@@ -121,7 +125,7 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
               <div className="login-v2-password"><input id="login-password" autoComplete="current-password" type={visible ? 'text' : 'password'} required placeholder="Enter your password" value={password} disabled={loading} onChange={e => { setPassword(e.target.value); clearChallenge(); }} /><button type="button" disabled={loading} aria-label={visible ? 'Hide password' : 'Show password'} aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}</button></div>
               {requiresTotp && <>
                 <label htmlFor="login-totp">{useRecovery ? 'Recovery code' : 'Authenticator code'}</label>
-                <input id="login-totp" required autoComplete={useRecovery ? 'off' : 'one-time-code'} inputMode={useRecovery ? 'text' : 'numeric'} pattern={useRecovery ? '[0-9a-fA-F]{32}' : '[0-9]{6}'} maxLength={useRecovery ? 32 : 6} value={totpCode} disabled={loading} onChange={e => setTotpCode(useRecovery ? e.target.value.replace(/[^0-9a-fA-F]/g, '') : e.target.value.replace(/\D/g, ''))} />
+                <input ref={factorInput} id="login-totp" required autoComplete={useRecovery ? 'off' : 'one-time-code'} inputMode={useRecovery ? 'text' : 'numeric'} pattern={useRecovery ? '[0-9a-fA-F]{32}' : '[0-9]{6}'} maxLength={useRecovery ? 32 : 6} value={totpCode} disabled={loading} onChange={e => setTotpCode(useRecovery ? e.target.value.replace(/[^0-9a-fA-F]/g, '') : e.target.value.replace(/\D/g, ''))} />
                 <div className="login-register-switch"><button type="button" disabled={loading} onClick={() => { setUseRecovery(!useRecovery); setTotpCode(''); setError(''); }}>{useRecovery ? 'Use authenticator instead' : 'Use a recovery code'}</button></div>
                 {useRecovery && <p>Recovery requires your password, revokes existing sessions and requires a new authenticator. All old recovery codes become invalid.</p>}
               </>}
@@ -143,15 +147,14 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
   </MotionConfig>;
 }
 
-export function StartupScreen() {
+export function StartupScreen({unavailable=false,onRetry}:{unavailable?:boolean;onRetry?:()=>void}={}) {
   const reduced = useReducedMotion();
   return (
     <div className="blackgrid-bg honeynet-startup">
       <div className="startup-core" aria-hidden="true"><HoneynetLogo size={94} animated={!reduced} /></div>
       <h1>HONEYNET</h1>
       <p>Cyber intelligence system</p>
-      <div className="startup-track" aria-hidden="true"><span /></div>
-      <p role="status">Checking your sign-in session…</p>
+      {unavailable?<><p role="alert">Unable to reach the workspace. Check that Honeynet is running.</p><button className="viewer-button" type="button" onClick={onRetry}>Retry connection</button><a className="login-home-link" href="/">Product website</a></>:<><div className="startup-track" aria-hidden="true"><span /></div><p role="status">Checking your sign-in session…</p></>}
     </div>
   );
 }
