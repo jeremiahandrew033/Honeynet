@@ -14,6 +14,7 @@ import csv
 import io
 import json
 import asyncio
+import os
 from fastapi.responses import StreamingResponse
 from pathlib import Path
 import time
@@ -25,13 +26,17 @@ from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from config import DB_PATH, MODEL_PATH, DEMO_MODE, DEMO_USERNAMES
 from src.demo_data import demo_accounts
 from database import get_connection, init_db
 from src.auth import (
     authenticate_operator,
+    create_operator,
     hash_password,
     create_session,
     has_permission,
@@ -190,6 +195,12 @@ class LoginRequest(BaseModel):
     totp_code: Optional[str] = None
 
 
+class RegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(..., min_length=3, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
+    password: str = Field(..., min_length=12, max_length=128)
+
+
 class CreateOperatorRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
     password: str = Field(..., min_length=12, max_length=1024)
@@ -214,6 +225,22 @@ class UpdateOperatorRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Public Endpoints
 # ---------------------------------------------------------------------------
+def registration_enabled() -> bool:
+    """Self-registration is an explicit local-development opt-in, never a demo feature."""
+    return not DEMO_MODE and os.getenv("HONEYNET_ALLOW_REGISTRATION") == "1"
+
+
+@app.exception_handler(RequestValidationError)
+async def redact_registration_validation_errors(request: Request, exc: RequestValidationError):
+    # FastAPI's default validation errors may echo submitted field values.
+    if request.url.path == "/api/auth/register":
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Use a 3–64 character username and a 12–128 character password."},
+        )
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.get("/api/health")
 def api_health() -> Dict[str, Any]:
     """Unauthenticated health status endpoint."""
@@ -224,8 +251,31 @@ def api_health() -> Dict[str, Any]:
         "database_status": "Database online" if online else "Database unavailable",
         "read_only": True,
         "demo_mode": DEMO_MODE,
+        "registration_enabled": registration_enabled(),
         "demo_accounts": demo_accounts() if DEMO_MODE else [],
     }
+
+
+@app.post("/api/auth/register", status_code=201)
+def api_register(payload: RegisterRequest, request: Request) -> Dict[str, str]:
+    """Create a restricted viewer account; sign-in remains a separate operation."""
+    if not registration_enabled():
+        raise HTTPException(status_code=403, detail="Account registration is disabled.")
+    # Share the existing IP-based authentication budget to limit password hashing.
+    check_login_rate_limit(request)
+    if payload.username.casefold().startswith("demo_"):
+        raise HTTPException(status_code=400, detail="Choose a different username.")
+    try:
+        create_operator(
+            username=payload.username,
+            password=payload.password,
+            role="viewer",
+            db_path=DB_PATH,
+        )
+    except (ValueError, sqlite3.IntegrityError):
+        # Do not return database errors or account details.
+        raise HTTPException(status_code=409, detail="Unable to create account with those details.") from None
+    return {"status": "registered"}
 
 
 @app.post("/api/auth/login")

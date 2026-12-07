@@ -23,10 +23,10 @@ export async function discoverDemo() {
     const response = await fetch('/demo-api/health', { credentials: 'omit', cache: 'no-store' });
     if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
       const data = await response.json();
-      if (data.demo_mode === true) return data;
+      if (data.demo_mode === true) return { ...data, registration_enabled: normal.registration_enabled === true };
     }
   } catch { /* Normal-only deployment. */ }
-  return { demo_mode: false, demo_accounts: [] };
+  return { demo_mode: false, demo_accounts: [], registration_enabled: normal.registration_enabled === true };
 }
 
 async function request(url: string, options: RequestInit = {}) {
@@ -62,6 +62,21 @@ export async function login(payload: { username: string; password: string; totp_
   const data = await res.json();
   sessionStorage.setItem('honeynet_environment', environment);
   return data;
+}
+
+export async function registerViewer(payload: { username: string; password: string }) {
+  // Registration must always go to the normal API, never to the demo environment.
+  const res = await fetch(`${API_BASE}/auth/register`, {
+    credentials: 'omit',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.status === 403) throw new Error('Account registration is disabled.');
+  if (res.status === 429) throw new Error('Too many attempts. Please try again later.');
+  if (res.status === 409 || res.status === 400) throw new Error('Unable to create an account with those details. Choose another username.');
+  if (res.status === 422) throw new Error('Check the username and password requirements.');
+  if (!res.ok) throw new Error('Unable to create your account. Please try again.');
 }
 
 export async function logout() {

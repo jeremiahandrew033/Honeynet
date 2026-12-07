@@ -78,6 +78,7 @@ export function App() {
   const [sessionMessage, setSessionMessage] = useState('');
   const [demoMode, setDemoMode] = useState(false);
   const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+  const [registrationEnabled, setRegistrationEnabled] = useState(false);
   const [activeTab, setActiveTab] = useState<string>('viewer');
   const [lastSync, setLastSync] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
@@ -164,6 +165,7 @@ export function App() {
     discoverDemo()
       .then(health => {
         setDemoMode(getEnvironment() === 'demo');
+        setRegistrationEnabled(health.registration_enabled === true);
         setDemoAccounts(health.demo_mode === true && Array.isArray(health.demo_accounts) ? health.demo_accounts : []);
         if (!getAuthToken()) throw new Error('No active session');
         return fetchCurrentUser();
@@ -275,7 +277,7 @@ export function App() {
 
   if (!operator) {
     return (
-      <LoginView demoMode={false} demoAccounts={demoAccounts} sessionMessage={sessionMessage}
+      <LoginView demoMode={false} demoAccounts={demoAccounts} sessionMessage={sessionMessage} registrationEnabled={registrationEnabled}
         onSuccess={(user) => {
           setSessionMessage('');
           setDemoMode(getEnvironment() === 'demo');

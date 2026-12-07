@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { Eye, EyeOff, ArrowRight, ArrowUpRight, Loader2, ShieldCheck } from 'lucide-react';
 import { motion, MotionConfig, useReducedMotion } from 'motion/react';
 import './LoginExperience.css';
-import { login, setAuthToken } from './api';
+import { login, registerViewer, setAuthToken } from './api';
 import type { OperatorIdentity } from './api';
 import { HoneynetLogo, HoneycombCanvas } from './MotionPrimitives';
 
@@ -13,13 +13,55 @@ type LoginProps = {
   demoMode: boolean;
   demoAccounts: DemoAccount[];
   sessionMessage?: string;
+  registrationEnabled: boolean;
 };
 
 export function DemoBanner() {
   return <div className="demo-mode-banner" role="status">DEMO MODE · Synthetic data only · No operational access</div>;
 }
 
-export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage }: LoginProps) {
+function RegistrationForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: (username: string) => void }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (loading) return;
+    setError('');
+    if (password !== confirm) { setError('Passwords do not match.'); return; }
+    setLoading(true);
+    try {
+      const name = username.trim();
+      await registerViewer({ username: name, password });
+      setPassword(''); setConfirm('');
+      onCreated(name);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create your account.');
+    } finally { setLoading(false); }
+  };
+  return <>
+    <h1>Create your account</h1>
+    <p>Explore Honeynet with a restricted Viewer account.</p>
+    <div className="login-register-role"><ShieldCheck size={18} /><div><strong>Viewer access</strong><span>Project overview and aggregate statistics. Analyst and administrator access require approval.</span></div></div>
+    {error && <div className="login-v2-error" role="alert">{error}</div>}
+    <form onSubmit={submit}>
+      <label htmlFor="register-username">Username</label>
+      <input id="register-username" autoComplete="username" required minLength={3} maxLength={64} pattern="[A-Za-z0-9][A-Za-z0-9_.\\-]{2,63}" placeholder="Choose a username" value={username} disabled={loading} onChange={e => setUsername(e.target.value)} aria-describedby="register-username-hint" />
+      <small id="register-username-hint" className="login-register-hint">3–64 characters; letters, numbers, dots, underscores and hyphens. Start with a letter or number.</small>
+      <label htmlFor="register-password">Password</label>
+      <div className="login-v2-password"><input id="register-password" autoComplete="new-password" required minLength={12} maxLength={128} type={visible ? 'text' : 'password'} placeholder="At least 12 characters" value={password} disabled={loading} onChange={e => setPassword(e.target.value)} /><button type="button" disabled={loading} aria-label={visible ? 'Hide passwords' : 'Show passwords'} aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}</button></div>
+      <label htmlFor="register-confirm">Confirm password</label>
+      <input id="register-confirm" autoComplete="new-password" required minLength={12} maxLength={128} type={visible ? 'text' : 'password'} placeholder="Repeat your password" value={confirm} disabled={loading} onChange={e => setConfirm(e.target.value)} />
+      <button type="submit" className="login-v2-submit" disabled={loading}>{loading ? <><Loader2 size={16} className="spin" /> Creating account...</> : <>Create account <ArrowRight size={16} /></>}</button>
+    </form>
+    <div className="login-register-switch">Already have an account? <button type="button" disabled={loading} onClick={onCancel}>Sign in</button></div>
+  </>;
+}
+
+export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, registrationEnabled }: LoginProps) {
   const reduced = useReducedMotion();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -28,6 +70,8 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage }:
   const [requiresTotp, setRequiresTotp] = useState(false);
   const [loading, setLoading] = useState(false);
   const [useDemo, setUseDemo] = useState(false);
+  const [registering, setRegistering] = useState(false);
+  const [registrationNotice, setRegistrationNotice] = useState('');
   const [error, setError] = useState('');
   const clearChallenge = () => { setRequiresTotp(false); setTotpCode(''); setError(''); };
   const submit = async (e: FormEvent<HTMLFormElement>) => {
@@ -60,10 +104,15 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage }:
           </div>
         </section>
         <main className="login-v2-main">
-          <motion.section className="login-v2-card" aria-label="Sign in" initial={reduced ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .3 }}>
+          <motion.section className="login-v2-card" aria-label={registering && registrationEnabled ? "Create account" : "Sign in"} initial={reduced ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .3 }}>
+            {registering && registrationEnabled ? <RegistrationForm
+              onCancel={() => setRegistering(false)}
+              onCreated={name => { setUsername(name); setPassword(''); setUseDemo(false); clearChallenge(); setRegistering(false); setRegistrationNotice('Account created. Sign in with your new username and password.'); }}
+            /> : <>
             <h1>Welcome back</h1>
             <p>Sign in to your Honeynet account.</p>
             {sessionMessage && <p role="status">{sessionMessage}</p>}
+            {registrationNotice && <div className="login-register-notice" role="status">{registrationNotice}</div>}
             {error && <div className="login-v2-error" role="alert">{error}</div>}
             <form onSubmit={submit}>
               <label htmlFor="login-username">Username</label>
@@ -74,12 +123,14 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage }:
               {demoAccounts.length > 0 && <label className="login-demo-choice"><input type="checkbox" checked={useDemo} disabled={loading} onChange={e=>{setUseDemo(e.target.checked);clearChallenge();}} /> Sign in to demo environment</label>}
               <button type="submit" className="login-v2-submit" disabled={loading}>{loading ? <><Loader2 size={16} className="spin" /> Signing in...</> : <>Sign in <ArrowRight size={16} /></>}</button>
             </form>
+            {registrationEnabled && <div className="login-register-switch">New to Honeynet? <button type="button" disabled={loading} onClick={() => { setPassword(''); setVisible(false); setUseDemo(false); clearChallenge(); setRegistrationNotice(''); setRegistering(true); }}>Create an account</button></div>}
             {demoAccounts.length > 0 && <section className="login-demo-access" aria-label="Demo access"><div className="login-demo-heading">Demo access <span>Synthetic only · Click to autofill</span></div>
               <table><thead><tr><th>Role</th><th>Username</th><th>Password</th><th><span className="login-sr-only">Autofill</span></th></tr></thead><tbody>
                 {demoAccounts.map(account => <tr key={account.username}><td>{account.label}</td><td>{account.username}</td><td>{account.password}</td><td><button type="button" disabled={loading} aria-label={'Fill ' + account.label + ' credentials'} onClick={() => { setUsername(account.username); setPassword(account.password); setUseDemo(true); setVisible(false); clearChallenge(); }}><ArrowUpRight size={14} /></button></td></tr>)}
               </tbody></table>
             </section>}
-            <div className="login-v2-footer"><ShieldCheck size={15} /><span>{demoMode ? 'Public demonstration accounts only.' : 'Contact your administrator for access.'}</span></div>
+            <div className="login-v2-footer"><ShieldCheck size={15} /><span>{demoMode ? 'Public demonstration accounts only.' : registrationEnabled ? 'Contact your administrator for elevated access.' : 'Contact your administrator for access.'}</span></div>
+            </>}
           </motion.section>
         </main>
       </div>
