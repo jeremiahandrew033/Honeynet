@@ -35,7 +35,7 @@ export default defineConfig({
       '/api': {
         target: demo ? 'http://127.0.0.1:8003' : 'http://127.0.0.1:8001',
         changeOrigin: true,
-        configure: (proxy) => proxy.on('proxyReq', (req) => req.removeHeader('cookie')),
+        configure: (proxy) => proxy.on('proxyReq', (req) => { if (demo) req.removeHeader('cookie'); }),
       },
       ...(combined ? {
         '/demo-api': {

@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { Eye, EyeOff, ArrowRight, ArrowUpRight, Loader2, ShieldCheck } from 'lucide-react';
 import { motion, MotionConfig, useReducedMotion } from 'motion/react';
 import './LoginExperience.css';
-import { login, registerViewer, setAuthToken } from './api';
+import { login, registerViewer } from './api';
 import type { OperatorIdentity } from './api';
 import { HoneynetLogo, HoneycombCanvas } from './MotionPrimitives';
 
@@ -80,7 +80,6 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
     setLoading(true); setError('');
     try {
       const result = await login({ username: username.trim(), password, totp_code: totpCode.trim() || undefined }, useDemo);
-      setAuthToken(result.token);
       onSuccess(result.operator);
     } catch (err) {
       const message = err instanceof Error ? err.message : '';

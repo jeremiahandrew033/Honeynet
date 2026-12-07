@@ -35,8 +35,7 @@ import {
   downloadExport,
   discoverDemo,
   getEnvironment,
-  getAuthToken,
-  setAuthToken,
+  clearAuthState,
   accountRestricted,
 } from './api';
 import { LoginView, StartupScreen, DemoBanner } from './LoginView';
@@ -167,7 +166,6 @@ export function App() {
         setDemoMode(getEnvironment() === 'demo');
         setRegistrationEnabled(health.registration_enabled === true);
         setDemoAccounts(health.demo_mode === true && Array.isArray(health.demo_accounts) ? health.demo_accounts : []);
-        if (!getAuthToken()) throw new Error('No active session');
         return fetchCurrentUser();
       })
       .then((res) => {
@@ -226,34 +224,15 @@ export function App() {
 
   const handleLogout = async () => {
     setSessionMessage('');
-    setSecurityOpen(false);
-    roleRef.current = '';
-    syncGeneration.current += 1;
-    syncing.current = false;
-    setLoading(false);
-    try { await logout(); } catch (error) {
+    try {
+      await logout();
+      clearSession();
+    } catch (error) {
       console.error('Server sign-out failed:', error);
-    } finally {
-      syncGeneration.current += 1;
-      syncing.current = false;
-      setLoading(false);
-      setOperator(null);
-      setDemoMode(false);
-      setOverview(null);
-      setTimeline([]);
-      setEvents([]);
-      setSessions([]);
-      setSessionDetail(null);
-      setAttackers([]);
-      setDistribution([]);
-      setAlerts([]);
-      setMlData(null);
-      setHealthData(null);
-      setSyncError(false);
-      setLastSync('');
-      setActiveTab('viewer');
-      setCmdOpen(false);
-      setCommandCenterMode(false);
+      // A 401 already clears the UI through honeynet-session-ended.
+      if (!(error instanceof Error && error.message.includes('HTTP 401'))) {
+        window.alert('Sign-out could not be confirmed. Retry when the server is reachable.');
+      }
     }
   };
 
@@ -292,7 +271,7 @@ export function App() {
 
   if (securityOpen || accountRestricted(operator)) {
     return <AccountSecurity operator={operator} demoMode={demoMode} onBack={() => setSecurityOpen(false)}
-      onSignOut={() => void handleLogout()} onComplete={() => { setAuthToken(null); clearSession(); setSessionMessage('Account security updated. Sign in again.'); }} />;
+      onSignOut={() => void handleLogout()} onComplete={() => { clearAuthState(); clearSession(); setSessionMessage('Account security updated. Sign in again.'); }} />;
   }
 
   if (operator.role !== 'analyst' && operator.role !== 'admin') {

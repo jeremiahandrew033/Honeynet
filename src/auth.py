@@ -270,9 +270,10 @@ def create_session(
     user_agent: Optional[str] = None,
     db_path: Optional[Union[str, Path]] = None,
     expected_epoch: Optional[int] = None,
+    cookie_session: bool = False,
 ) -> str:
     """Generate 256-bit cryptographically secure session token and store its SHA-256 hash."""
-    raw_token = secrets.token_urlsafe(32)
+    raw_token = ("web." if cookie_session else "") + secrets.token_urlsafe(32)
     token_h = hash_token(raw_token)
     expires_dt = datetime.now(timezone.utc) + timedelta(hours=SESSION_LIFETIME_HOURS)
 

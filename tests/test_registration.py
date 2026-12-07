@@ -59,7 +59,8 @@ class TestViewerRegistration(unittest.TestCase):
         login = self.client.post("/api/auth/login", json=self.payload)
         self.assertEqual(login.status_code, 200)
         self.assertEqual(login.json()["operator"]["role"], "viewer")
-        headers = {"Authorization": "Bearer " + login.json()["token"]}
+        self.assertNotIn("token", login.json())
+        headers = {"X-CSRF-Token": login.json()["csrf_token"]}
         self.assertEqual(self.client.get("/api/overview", headers=headers).status_code, 200)
         for path in ("/api/events", "/api/admin/operators"):
             self.assertEqual(self.client.get(path, headers=headers).status_code, 403)

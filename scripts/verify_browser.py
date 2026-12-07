@@ -116,6 +116,13 @@ finally:
                     page.get_by_role("button",name="Sign in",exact=True).click()
                     expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
                     expect(page.get_by_text("DEMO MODE",exact=False)).to_have_count(0)
+                    assert page.evaluate("sessionStorage.getItem('honeynet_token')") is None
+                    assert page.evaluate("sessionStorage.getItem('honeynet_demo_token')") is None
+                    cookie = next(c for c in context.cookies(URL + "/api") if c["name"] == "honeynet_session")
+                    assert cookie["httpOnly"] and cookie["sameSite"] == "Strict"
+                    assert "honeynet_session=" not in page.evaluate("document.cookie")
+                    page.reload()
+                    expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
                     page.get_by_role("button",name="Account security",exact=True).click()
                     expect(page.get_by_role("heading",name="Account security",exact=True)).to_be_visible()
                     expect(page.get_by_role("button",name="Enable 2FA",exact=True)).to_be_visible()
@@ -164,6 +171,11 @@ finally:
                 expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
                 page.get_by_role("button", name="Behavior Analytics", exact=True).click()
                 expect(page.get_by_role("heading", name="Attack Behavioral Analytics")).to_be_visible(timeout=30000)
+                page.get_by_role("button", name="Sign out", exact=False).first.click()
+                expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
+                assert not any(c["name"] == "honeynet_session" for c in context.cookies())
+                page.reload()
+                expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
                 context.close()
                 browser.close()
             print("Browser smoke and production CSP checks completed; inspect screenshot artifacts for visual acceptance.")

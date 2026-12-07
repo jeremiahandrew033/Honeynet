@@ -58,6 +58,10 @@ from src.dashboard_data import (
 )
 from src.ml.classifier import get_model_metadata_path
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
+from src.web_session import (
+    COOKIE_NAME, COOKIE_TOKEN_PREFIX, SAFE_METHODS, check_browser_origin,
+    csrf_token, require_csrf, set_session_cookie, clear_session_cookie,
+)
 
 app = FastAPI(
     title="Intelligent Honeypot SOC API",
@@ -115,10 +119,20 @@ def get_current_operator(
     request: Request,
     authorization: Optional[str] = Header(None),
 ) -> Dict[str, Any]:
-    """Resolve active operator exclusively from an explicit Bearer header."""
+    """Resolve cookie sessions for the browser; retain legacy explicit bearer clients."""
     token: Optional[str] = None
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization[7:].strip()
+    cookie_auth = False
+    if authorization:
+        if authorization.startswith("Bearer "):
+            candidate = authorization[7:].strip()
+            # A web session is never accepted as a bearer credential.
+            if not candidate.startswith(COOKIE_TOKEN_PREFIX):
+                token = candidate
+    elif not DEMO_MODE:
+        candidate = request.cookies.get(COOKIE_NAME, "")
+        if candidate.startswith(COOKIE_TOKEN_PREFIX):
+            token = candidate
+            cookie_auth = True
 
     if not token:
         raise HTTPException(
@@ -126,6 +140,19 @@ def get_current_operator(
             detail="Authentication required. Please log in.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    if cookie_auth:
+        # Validate the browser request before updating the session's activity.
+        if request.method not in SAFE_METHODS:
+            require_csrf(request, token)
+        else:
+            check_browser_origin(request)
+            if request.headers.get("x-csrf-token") is not None:
+                # A different login in another tab must not silently switch identities.
+                try:
+                    require_csrf(request, token)
+                except HTTPException:
+                    raise HTTPException(status_code=401, detail="Browser session changed. Sign in again.") from None
 
     operator_data = validate_session(token, db_path=DB_PATH)
     if not operator_data:
@@ -135,8 +162,9 @@ def get_current_operator(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Attach token to request state for revocation on logout
+    # Attach token to request state for revocation and session-bound proofs.
     request.state.session_token = token
+    request.state.cookie_auth = cookie_auth
     if (operator_data["must_change_password"] or operator_data["must_enroll_totp"]) and request.url.path not in {
         "/api/auth/me", "/api/auth/logout", "/api/auth/password/change", "/api/auth/totp/begin", "/api/auth/totp/confirm"
     }:
@@ -270,6 +298,7 @@ def api_register(payload: RegisterRequest, request: Request) -> Dict[str, str]:
     """Create a restricted viewer account; sign-in remains a separate operation."""
     if not registration_enabled():
         raise HTTPException(status_code=403, detail="Account registration is disabled.")
+    check_browser_origin(request)
     # Share the existing IP-based authentication budget to limit password hashing.
     check_login_rate_limit(request)
     if payload.username.casefold().startswith("demo_"):
@@ -294,7 +323,9 @@ def api_login(
     response: Response,
     _rate_limit: None = Depends(check_login_rate_limit),
 ) -> Dict[str, Any]:
-    """Authenticate operator credentials and issue a session token."""
+    """Issue an HttpOnly normal session or an isolated demo bearer token."""
+    if not DEMO_MODE:
+        check_browser_origin(request)
     ip = request.client.host if request.client else "127.0.0.1"
     ua = request.headers.get("user-agent")
 
@@ -320,16 +351,23 @@ def api_login(
             user_agent=ua,
             db_path=DB_PATH,
             expected_epoch=op_data["auth_epoch"],
+            cookie_session=not DEMO_MODE,
         )
     except ValueError:
         raise HTTPException(status_code=401, detail="Sign in again.")
 
-    # Explicit bearer tokens prevent ambient cookie authentication across environments.
-    if not DEMO_MODE:
+    if DEMO_MODE:
+        transport = {"token": token}
+    else:
+        previous = request.cookies.get(COOKIE_NAME, "")
+        if previous.startswith(COOKIE_TOKEN_PREFIX):
+            revoke_session(previous, db_path=DB_PATH)
+        set_session_cookie(response, token)
         response.delete_cookie("soc_session")
+        transport = {"csrf_token": csrf_token(token)}
 
     return {
-        "token": token,
+        **transport,
         "operator": {
             "id": op_data["id"],
             "username": op_data["username"],
@@ -351,16 +389,19 @@ def api_logout(
     token = getattr(request.state, "session_token", None)
     if token:
         revoke_session(token, db_path=DB_PATH)
-    if not DEMO_MODE:
-        response.delete_cookie("soc_session")
+    if getattr(request.state, "cookie_auth", False):
+        clear_session_cookie(response)
     log_audit_event("LOGOUT", username=operator.get("username"), db_path=DB_PATH)
     return {"status": "logged_out"}
 
 
 @app.get("/api/auth/me")
-def api_auth_me(operator: Dict[str, Any] = Depends(get_current_operator)) -> Dict[str, Any]:
-    """Retrieve profile of authenticated operator."""
-    return {"operator": {key: value for key, value in operator.items() if key != "auth_epoch"}}
+def api_auth_me(request: Request, operator: Dict[str, Any] = Depends(get_current_operator)) -> Dict[str, Any]:
+    """Restore the browser profile and its CSRF proof without exposing the cookie."""
+    result = {"operator": {key: value for key, value in operator.items() if key != "auth_epoch"}}
+    if getattr(request.state, "cookie_auth", False):
+        result["csrf_token"] = csrf_token(request.state.session_token)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -393,7 +434,7 @@ def verify_owner(payload, operator):
         raise HTTPException(status_code=403, detail="Reauthentication failed.")
 
 @app.post("/api/auth/password/change")
-def api_change_password(payload: PasswordChangeRequest, request: Request,
+def api_change_password(payload: PasswordChangeRequest, request: Request, response: Response,
                         operator: Dict[str,Any] = Depends(get_current_operator),
                         _rate: None = Depends(check_login_rate_limit)):
     verify_owner(payload, operator)
@@ -411,6 +452,8 @@ def api_change_password(payload: PasswordChangeRequest, request: Request,
         conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (oid,))
         conn.execute("INSERT INTO auth_audit_log(event_type,username) VALUES(?,?)", ("PASSWORD_CHANGED", operator["username"]))
         conn.commit()
+        if getattr(request.state, "cookie_auth", False):
+            clear_session_cookie(response)
         return {"status":"changed", "sign_in_required":True}
     finally:
         conn.close()
@@ -436,7 +479,7 @@ def api_totp_begin(payload: StepUpRequest, request: Request,
     return {"secret":secret, "expires_in":_TOTP_TTL}
 
 @app.post("/api/auth/totp/confirm")
-def api_totp_confirm(payload: TotpConfirmRequest, request: Request,
+def api_totp_confirm(payload: TotpConfirmRequest, request: Request, response: Response,
                      operator: Dict[str,Any] = Depends(get_current_operator),
                      _rate: None = Depends(check_login_rate_limit)):
     key = (str(DB_PATH), hash_token(request.state.session_token))
@@ -459,6 +502,8 @@ def api_totp_confirm(payload: TotpConfirmRequest, request: Request,
         conn.execute("DELETE FROM operator_sessions WHERE operator_id=?", (oid,))
         conn.execute("INSERT INTO auth_audit_log(event_type,username) VALUES(?,?)", ("TOTP_ENROLLED", operator["username"]))
         conn.commit()
+        if getattr(request.state, "cookie_auth", False):
+            clear_session_cookie(response)
         return {"status":"enabled", "sign_in_required":True}
     finally:
         conn.close()

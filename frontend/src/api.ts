@@ -1,15 +1,18 @@
 const API_BASE = '/api';
 type Environment = 'normal' | 'demo';
+let csrfToken: string | null = null;
+let authGeneration = 0;
+// Remove legacy browser-readable operational credentials on upgrade.
+sessionStorage.removeItem('honeynet_token');
+localStorage.removeItem('soc_token');
 export function getEnvironment(): Environment {
-  return sessionStorage.getItem('honeynet_environment') === 'demo' ? 'demo' : 'normal';
+  return standaloneDemo || sessionStorage.getItem('honeynet_environment') === 'demo' ? 'demo' : 'normal';
 }
-export function getAuthToken(): string | null {
-  return sessionStorage.getItem('honeynet_token');
-}
-export function setAuthToken(token: string | null): void {
-  localStorage.removeItem('soc_token');
-  if (token) sessionStorage.setItem('honeynet_token', token);
-  else { sessionStorage.removeItem('honeynet_token'); sessionStorage.removeItem('honeynet_environment'); }
+export function clearAuthState(): void {
+  authGeneration += 1;
+  csrfToken = null;
+  sessionStorage.removeItem('honeynet_demo_token');
+  sessionStorage.removeItem('honeynet_environment');
 }
 function route(url: string, environment: Environment = getEnvironment()) {
   return environment === 'demo' && !standaloneDemo ? url.replace(/^\/api(?=\/|$)/, '/demo-api') : url;
@@ -29,28 +32,32 @@ export async function discoverDemo() {
   return { demo_mode: false, demo_accounts: [], registration_enabled: normal.registration_enabled === true };
 }
 
-async function request(url: string, options: RequestInit = {}) {
-  const token = getAuthToken();
+async function request(url: string, options: RequestInit = {}, notifyOnUnauthorized = true) {
+  const environment = getEnvironment();
+  const generation = authGeneration;
   const headers = new Headers(options.headers || {});
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+  if (environment === 'demo') {
+    const token = sessionStorage.getItem('honeynet_demo_token');
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+  } else if (csrfToken) {
+    headers.set('X-CSRF-Token', csrfToken);
   }
-  const res = await fetch(route(url), { ...options, headers, credentials: 'omit' });
-  if (res.status === 401) {
-    // Session expired or invalid
-    if (getAuthToken() === token) {
-      setAuthToken(null);
-      window.dispatchEvent(new Event("honeynet-session-ended"));
-    }
+  const res = await fetch(route(url, environment), {
+    ...options, headers, credentials: environment === 'demo' ? 'omit' : 'same-origin',
+  });
+  if (res.status === 401 && generation === authGeneration) {
+    clearAuthState();
+    if (notifyOnUnauthorized) window.dispatchEvent(new Event('honeynet-session-ended'));
   }
   if (!res.ok) throw new Error(`Request failed (HTTP ${res.status}).`);
+  if (generation !== authGeneration) throw new Error('Session changed.');
   return res;
 }
 
 export async function login(payload: { username: string; password: string; totp_code?: string }, useDemo = false) {
   const environment: Environment = standaloneDemo || useDemo || ['demo_viewer', 'demo_analyst', 'demo_admin'].includes(payload.username.trim().toLowerCase()) ? 'demo' : 'normal';
   const res = await fetch(route(`${API_BASE}/auth/login`, environment), {
-    credentials: 'omit',
+    credentials: environment === 'demo' ? 'omit' : 'same-origin',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -60,7 +67,10 @@ export async function login(payload: { username: string; password: string; totp_
     throw new Error(err.detail || 'Login failed.');
   }
   const data = await res.json();
+  clearAuthState();
   sessionStorage.setItem('honeynet_environment', environment);
+  if (environment === 'demo') sessionStorage.setItem('honeynet_demo_token', data.token);
+  else csrfToken = data.csrf_token;
   return data;
 }
 
@@ -80,18 +90,17 @@ export async function registerViewer(payload: { username: string; password: stri
 }
 
 export async function logout() {
-  try {
-    const res = await request(`${API_BASE}/auth/logout`, { method: 'POST' });
-    return await res.json().catch(() => ({}));
-  } finally {
-    setAuthToken(null);
-  }
+  const res = await request(`${API_BASE}/auth/logout`, { method: 'POST' });
+  const result = await res.json().catch(() => ({}));
+  clearAuthState();
+  return result;
 }
 
 export async function fetchCurrentUser() {
-  const res = await request(`${API_BASE}/auth/me`);
-  if (!res.ok) throw new Error('Unauthenticated');
-  return res.json();
+  const res = await request(`${API_BASE}/auth/me`, {}, false);
+  const data = await res.json();
+  if (getEnvironment() === 'normal') csrfToken = data.csrf_token ?? null;
+  return data;
 }
 
 export async function fetchHealth() {

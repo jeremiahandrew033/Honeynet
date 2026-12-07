@@ -33,11 +33,11 @@ class RecoveryTests(TestCase):
         return {**self.headers,"X-Step-Up":r.json()["proof"]}
     def login(self,password,code=None):
         return self.client.post("/api/auth/login",json={"username":"recovery_viewer","password":password,"totp_code":code})
-    def bearer(self,response):
+    def csrf_headers(self,response):
         self.assertEqual(response.status_code,200)
-        return {"Authorization":"Bearer "+response.json()["token"]}
+        return {"X-CSRF-Token": response.json()["csrf_token"]}
     def test_password_reset_restricts_session_and_requires_new_password(self):
-        old=self.bearer(self.login(self.user_password))
+        old=self.csrf_headers(self.login(self.user_password))
         temporary=secrets.token_urlsafe(24)
         target=f"/api/admin/operators/{self.user['id']}"
         self.assertEqual(self.client.patch(target,headers=self.headers,json={"temporary_password":temporary}).status_code,403)
@@ -45,19 +45,19 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.client.get("/api/auth/me",headers=old).status_code,401)
         self.assertEqual(self.login(self.user_password).status_code,401)
         response=self.login(temporary)
-        limited=self.bearer(response)
+        limited=self.csrf_headers(response)
         self.assertTrue(response.json()["operator"]["must_change_password"])
         self.assertEqual(self.client.get("/api/overview",headers=limited).status_code,403)
         self.assertEqual(self.client.post("/api/auth/totp/begin",headers=limited,json={"password":temporary}).status_code,409)
         new=secrets.token_urlsafe(24)
         self.assertEqual(self.client.post("/api/auth/password/change",headers=limited,json={"password":temporary,"new_password":new}).status_code,200)
         self.assertEqual(self.client.get("/api/auth/me",headers=limited).status_code,401)
-        self.assertEqual(self.client.get("/api/overview",headers=self.bearer(self.login(new))).status_code,200)
+        self.assertEqual(self.client.get("/api/overview",headers=self.csrf_headers(self.login(new))).status_code,200)
     def test_totp_recovery_requires_verified_enrollment(self):
-        old=self.bearer(self.login(self.user_password))
+        old=self.csrf_headers(self.login(self.user_password))
         self.assertEqual(self.client.patch(f"/api/admin/operators/{self.user['id']}",headers=self.proof(),json={"reset_totp":True}).status_code,200)
         self.assertEqual(self.client.get("/api/auth/me",headers=old).status_code,401)
-        limited=self.bearer(self.login(self.user_password))
+        limited=self.csrf_headers(self.login(self.user_password))
         self.assertEqual(self.client.get("/api/overview",headers=limited).status_code,403)
         begin=self.client.post("/api/auth/totp/begin",headers=limited,json={"password":self.user_password})
         self.assertEqual(begin.status_code,200)
@@ -65,7 +65,7 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.client.post("/api/auth/totp/confirm",headers=limited,json={"code":pyotp.TOTP(secret).now()}).status_code,200)
         self.assertEqual(self.client.get("/api/auth/me",headers=limited).status_code,401)
         self.assertEqual(self.login(self.user_password).status_code,401)
-        self.assertEqual(self.client.get("/api/overview",headers=self.bearer(self.login(self.user_password,pyotp.TOTP(secret).now()))).status_code,200)
+        self.assertEqual(self.client.get("/api/overview",headers=self.csrf_headers(self.login(self.user_password,pyotp.TOTP(secret).now()))).status_code,200)
         response=self.client.get("/api/admin/operators",headers=self.headers)
         self.assertNotIn("totp_secret",response.text)
         self.assertNotIn(secret,response.text)
