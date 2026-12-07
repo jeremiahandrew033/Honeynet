@@ -45,6 +45,8 @@ def main():
             seed_env = dict(env, HONEYNET_BROWSER_TEST_PASSWORD=password,
                             HONEYNET_BROWSER_TEST_USER="browser_admin_"+name, HONEYNET_BROWSER_TEST_TOTP=factor)
             subprocess.run([sys.executable, "-c", "import os; from src.auth import create_operator; create_operator(os.environ['HONEYNET_BROWSER_TEST_USER'], os.environ['HONEYNET_BROWSER_TEST_PASSWORD'], role='admin', totp_secret=os.environ['HONEYNET_BROWSER_TEST_TOTP'])"], env=seed_env, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+        # Dedicated disposable account for mandatory enrollment UI verification.
+        subprocess.run([sys.executable, "-c", "import os; from src.auth import create_operator; create_operator('browser_enroll', os.environ['HONEYNET_BROWSER_TEST_PASSWORD'], role='admin')"], env=dict(env,HONEYNET_BROWSER_TEST_PASSWORD=password), cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
         # Harmless markup marker: should appear as literal text, never as a DOM element.
         marker = '<img data-honeynet-render-probe="literal" src="invalid">'
         seed_script = """
@@ -152,6 +154,35 @@ finally:
                         page.get_by_role("button", name="Detection policy", exact=True).click()
                         expect(page.get_by_role("heading", name="Detection policy", exact=True)).to_be_visible(timeout=30000)
                     context.close()
+                # No enrollment screenshot: QR images and recovery codes are private.
+                context = browser.new_context(viewport={"width":390,"height":844}, reduced_motion="reduce")
+                page = context.new_page()
+                page.goto(URL+"/workspace.html")
+                page.get_by_label("Username",exact=True).fill("browser_enroll")
+                page.get_by_label("Password",exact=True).fill(password)
+                page.get_by_role("button",name="Sign in",exact=True).click()
+                expect(page.get_by_role("heading",name="Set up authenticator")).to_be_visible(timeout=30000)
+                page.get_by_label("Confirm your password",exact=True).fill(password)
+                page.get_by_role("button",name="Generate setup key",exact=True).click()
+                qr = page.get_by_role("img",name="Private Honeynet authenticator setup QR code. Manual setup is available below.")
+                expect(qr).to_be_visible(timeout=30000)
+                page.wait_for_function("Array.from(document.images).some(i=>i.alt.startsWith('Private Honeynet') && i.complete && i.naturalWidth>0)")
+                expect(page.get_by_role("timer")).to_be_visible()
+                expect(page.get_by_label("Authenticator code",exact=True)).to_be_focused()
+                expect(page.locator(".security-key")).to_have_count(0)
+                page.get_by_role("button",name="Show setup key").click()
+                key = page.locator(".security-key").inner_text()
+                page.get_by_role("button",name="Hide setup key").click()
+                expect(page.locator(".security-key")).to_have_count(0)
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.get_by_label("Authenticator code",exact=True).fill(pyotp.TOTP(key).now())
+                page.get_by_role("button",name="Verify and enable 2FA").click()
+                expect(page.get_by_role("heading",name="Save your recovery codes")).to_be_visible(timeout=30000)
+                expect(page.locator(".security-recovery-grid code")).to_have_count(8)
+                page.get_by_label("I have stored my recovery codes safely.").check()
+                page.get_by_role("button",name="Continue to sign in").click()
+                expect(page.get_by_role("heading",name="Welcome back")).to_be_visible(timeout=30000)
+                context.close()
                 # Verify the built bundle under the production policy, not dev HMR.
                 preview_command = ["npm.cmd" if os.name == "nt" else "npm", "run", "preview", "--", "--host", "127.0.0.1", "--port", "4173", "--strictPort"]
                 processes.append(subprocess.Popen(preview_command, cwd=ROOT/"frontend", env=env, shell=os.name=="nt"))

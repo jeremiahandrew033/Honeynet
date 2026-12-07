@@ -64,6 +64,7 @@ from src.soc_operations import CaseAction, PolicyChange, list_cases, case_detail
 from contextlib import closing
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
 from src.totp_crypto import TotpStorageError, encrypt_for_operator
+from src.totp_setup import provisioning_qr
 from src.mfa import matching_totp_step, consume_totp_step, replace_recovery_codes, clear_factor_state
 from src.web_session import (
     COOKIE_NAME, COOKIE_TOKEN_PREFIX, SAFE_METHODS, check_browser_origin,
@@ -511,6 +512,7 @@ def api_totp_begin(payload: StepUpRequest, request: Request,
     verify_owner(payload, operator)
     key = (str(auth_db_path(DB_PATH)), hash_token(request.state.session_token))
     secret = pyotp.random_base32()
+    qr_image = provisioning_qr(secret, operator["username"])
     now = time.monotonic()
     with _TOTP_LOCK:
         for k in list(_TOTP_PENDING):
@@ -520,7 +522,7 @@ def api_totp_begin(payload: StepUpRequest, request: Request,
             raise HTTPException(status_code=429, detail="Retry later.")
         _TOTP_PENDING[key] = (operator["operator_id"], operator["auth_epoch"], secret, now + _TOTP_TTL)
     log_audit_event("TOTP_ENROLLMENT_STARTED", username=operator["username"], db_path=DB_PATH)
-    return {"secret":secret, "expires_in":_TOTP_TTL}
+    return {"secret":secret, "qr_image":qr_image, "expires_in":_TOTP_TTL}
 
 @app.post("/api/auth/totp/confirm")
 def api_totp_confirm(payload: TotpConfirmRequest, request: Request, response: Response,

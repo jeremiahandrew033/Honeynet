@@ -1,5 +1,6 @@
 """Account recovery integration tests with disposable SQLite state."""
 import secrets
+from base64 import b64decode
 from contextlib import closing
 import tempfile
 from pathlib import Path
@@ -63,6 +64,10 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.client.get("/api/overview",headers=limited).status_code,403)
         begin=self.client.post("/api/auth/totp/begin",headers=limited,json={"password":self.user_password})
         self.assertEqual(begin.status_code,200)
+        self.assertEqual(begin.headers["Cache-Control"],"no-store")
+        self.assertTrue(begin.json()["qr_image"].startswith("data:image/png;base64,"))
+        self.assertTrue(b64decode(begin.json()["qr_image"].split(",",1)[1],validate=True).startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertGreater(begin.json()["expires_in"],0)
         secret=begin.json()["secret"]
         self.assertEqual(self.client.post("/api/auth/totp/confirm",headers=limited,json={"code":pyotp.TOTP(secret).now()}).status_code,200)
         self.assertEqual(self.client.get("/api/auth/me",headers=limited).status_code,401)

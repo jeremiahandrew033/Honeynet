@@ -221,10 +221,10 @@ export function accountRestricted(operator: OperatorIdentity) { return !!(operat
 export async function changePassword(password: string, new_password: string, totp_code?: string) {
   return (await request(`${API_BASE}/auth/password/change`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,new_password,totp_code})})).json();
 }
-export async function beginTotp(password: string) {
+export async function beginTotp(password: string): Promise<{secret:string;qr_image:string;expires_in:number}> {
   return (await request(`${API_BASE}/auth/totp/begin`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})})).json();
 }
-export async function confirmTotp(code: string) {
+export async function confirmTotp(code: string): Promise<{status:string;sign_in_required:boolean;recovery_codes:string[]}> {
   return (await request(`${API_BASE}/auth/totp/confirm`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})})).json();
 }
 

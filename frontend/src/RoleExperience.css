@@ -70,3 +70,25 @@
 .security-recovery-grid { display: grid; grid-template-columns: 1fr; gap: 8px; margin: 18px 0; }
 .security-recovery-grid code { display: block; border: 1px solid #315563; border-radius: 6px; padding: 10px; color: #a5f3fc; background: #10212c; overflow-wrap: anywhere; user-select: text; }
 .security-recovery-saved { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0; }
+
+/* Private MFA setup — responsive, single-input OTP, no external QR requests. */
+.security-card{width:min(100%,600px)}
+.security-kicker{display:flex;align-items:center;gap:8px;color:#81e8d9;font-size:10px;letter-spacing:.13em;font-weight:700}
+.security-steps{list-style:none;display:flex;flex-wrap:wrap;gap:8px;margin:4px 0;padding:0}
+.security-steps li{flex:1 1 110px;display:flex;align-items:center;gap:6px;font-size:11px;color:#adc2ce;border-bottom:2px solid #345460;padding:8px 0}
+.security-steps li[aria-current="step"]{border-color:#81e8d9;color:#eafaff}
+.security-steps li>span{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;border:1px solid #456574;color:#81e8d9;flex-shrink:0}
+.security-enrollment{padding:16px}
+.security-enrollment-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
+.security-enrollment-head h3{display:flex;align-items:center;gap:8px;font-size:15px}
+.security-expiry{color:#81e8d9;font:600 14px ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.security-qr-frame{justify-self:center;display:grid;place-items:center;background:white;padding:8px;border-radius:10px;max-width:100%}
+.security-qr-frame img{display:block;width:min(228px,100%);height:auto;aspect-ratio:1;image-rendering:pixelated}
+.security-card .security-private,.security-card .security-code-hint{font-size:12px;color:#b8d0d8}
+.security-manual-actions{display:flex;flex-wrap:wrap;gap:8px}
+.security-manual-actions .viewer-button{flex:1 1 135px;display:flex;align-items:center;justify-content:center;gap:8px}
+.security-manual{display:grid;gap:8px;min-width:0}
+.security-card .security-otp{font-family:ui-monospace,monospace;font-size:22px;text-align:center;letter-spacing:.35em;min-height:52px}
+.security-card .security-error{color:#ffbdbe}
+.security-card :focus-visible{outline:2px solid #81e8d9;outline-offset:3px}
+@media(max-width:480px){.security-workspace{padding:12px}.security-card{padding:16px}.security-enrollment{padding:12px}.security-steps li{font-size:10px;flex-basis:80px}.security-qr-frame img{width:min(200px,100%)}}
