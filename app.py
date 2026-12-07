@@ -56,6 +56,7 @@ from src.dashboard_data import (
     get_system_health,
 )
 from src.ml.classifier import get_model_metadata_path
+from src.ml.artifact_security import verified_model_bytes
 from src.render_security import html_text, chart_text
 
 # ---------------------------------------------------------------------------
@@ -1204,11 +1205,10 @@ def render_ml_performance() -> None:
         return
 
     try:
-        with open(meta_path, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-    except Exception as exc:
-        st.error("Unable to load model metadata.")
-        st.text(str(exc))
+        _, metadata = verified_model_bytes(MODEL_PATH)
+        meta = json.loads(metadata)
+    except Exception:
+        st.error("Model or metadata is unverified. Retrain in a trusted environment.")
         return
 
     c1, c2 = st.columns(2)

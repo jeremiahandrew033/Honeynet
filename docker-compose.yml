@@ -7,24 +7,35 @@ services:
     volumes:
       - honeypot_data:/app/data
       - ./logs:/app/logs:ro
+      - ./models:/app/models:ro
+      - ./model-trust-public:/app/model-trust:ro
     environment:
       HONEYPOT_DATA_DIR: /app/data
       HONEYPOT_DB_PATH: /app/data/honeypot.db
       COWRIE_LOG_PATH: /app/logs/cowrie.json
       HONEYPOT_HMAC_KEY_PATH: /app/data/.hmac_key
-      HONEYPOT_MODEL_PATH: /app/data/model.joblib
+      HONEYPOT_MODEL_PATH: /app/models/model.joblib
+      HONEYNET_MODEL_VERIFY_KEY_PATH: /app/model-trust/model.joblib.pub
 
-  # 2. Read-Only FastAPI Service
+  # 2. FastAPI Service (separate identity volume; no signing key)
   api:
     build: .
     restart: unless-stopped
-    command: ["python", "-m", "uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["sh", "-c", "python -c 'from database import init_runtime; init_runtime()' && exec python -m uvicorn src.api:app --host 0.0.0.0 --port 8000"]
     volumes:
-      - honeypot_data:/app/data:ro
+      - honeypot_data:/app/data
+      - honeypot_auth:/app/auth
+      - ./logs:/app/logs:ro
+      - ./models:/app/models:ro
+      - ./model-trust-public:/app/model-trust:ro
     environment:
       HONEYPOT_DATA_DIR: /app/data
       HONEYPOT_DB_PATH: /app/data/honeypot.db
-      HONEYPOT_MODEL_PATH: /app/data/model.joblib
+      HONEYNET_AUTH_DB_PATH: /app/auth/auth.db
+      HONEYNET_WEB_ORIGIN: http://127.0.0.1:5173
+      COWRIE_LOG_PATH: /app/logs/cowrie.json
+      HONEYPOT_MODEL_PATH: /app/models/model.joblib
+      HONEYNET_MODEL_VERIFY_KEY_PATH: /app/model-trust/model.joblib.pub
     ports:
       - "127.0.0.1:8000:8000"
 
@@ -41,6 +52,7 @@ services:
 
   # 4. Streamlit SOC Console (Fallback / Secondary Interface)
   dashboard:
+    profiles: ["legacy-local"]
     build: .
     restart: unless-stopped
     command:
@@ -53,10 +65,15 @@ services:
       - --browser.gatherUsageStats=false
     volumes:
       - honeypot_data:/app/data:ro
+      - ./logs:/app/logs:ro
+      - ./models:/app/models:ro
+      - ./model-trust-public:/app/model-trust:ro
     environment:
       HONEYPOT_DATA_DIR: /app/data
       HONEYPOT_DB_PATH: /app/data/honeypot.db
-      HONEYPOT_MODEL_PATH: /app/data/model.joblib
+      COWRIE_LOG_PATH: /app/logs/cowrie.json
+      HONEYPOT_MODEL_PATH: /app/models/model.joblib
+      HONEYNET_MODEL_VERIFY_KEY_PATH: /app/model-trust/model.joblib.pub
     ports:
       - "127.0.0.1:8501:8501"
 
@@ -80,3 +97,4 @@ services:
 
 volumes:
   honeypot_data:
+  honeypot_auth:

@@ -72,3 +72,10 @@ coverage/
 # Generated browser verification screenshots and local backup folders
 docs/screenshots/
 **/backups/
+
+**/.model-trust/
+*.joblib.sig
+*.joblib.manifest.json
+
+models/
+model-trust-public/

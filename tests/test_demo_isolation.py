@@ -53,13 +53,13 @@ assert client.get('/api/health', headers={'Host':'public.example'}).status_code 
             normal = Path(directory) / "normal.db"
             self.run_script("""
 from config import DB_PATH, DEMO_MODE
-from database import init_db, get_connection
+from database import init_runtime, get_connection, auth_db_path
 from src.auth import create_operator, create_session, hash_password, validate_session
 from src.demo_data import seed_demo, demo_accounts
 from src.api import app
 from fastapi.testclient import TestClient
 assert not DEMO_MODE and demo_accounts() == []
-init_db(DB_PATH)
+init_runtime()
 try:
     seed_demo()
 except RuntimeError:
@@ -77,7 +77,7 @@ client = TestClient(app)
 assert client.get('/api/health').json()['demo_accounts'] == []
 for username in ('demo_viewer', 'demo_analyst', 'demo_admin'):
     assert client.post('/api/auth/login', json={'username': username, 'password':'public-example-only'}).status_code == 401
-with get_connection(DB_PATH) as conn:
+with get_connection(auth_db_path(DB_PATH)) as conn:
     assert conn.execute('SELECT COUNT(*) FROM operators').fetchone()[0] == 0
     op = conn.execute("INSERT INTO operators(username,password_hash,role) VALUES(?,?,?)", ('demo_admin', hash_password('public-example-only'), 'admin')).lastrowid
     conn.commit()

@@ -8,7 +8,7 @@ from typing import Optional
 from src.auth import create_operator, hash_password
 from src.mfa import clear_factor_state
 from config import DEMO_MODE, DEMO_USERNAMES
-from database import get_connection, init_db
+from database import get_connection, init_auth_db
 
 
 def cmd_create_operator(args: argparse.Namespace) -> None:
@@ -40,8 +40,8 @@ def cmd_create_operator(args: argparse.Namespace) -> None:
 
 def cmd_list_operators(args: argparse.Namespace) -> None:
     """List existing operator accounts and roles."""
-    init_db(args.db_path)
-    conn = get_connection(args.db_path)
+    target = init_auth_db(args.db_path)
+    conn = get_connection(target)
     try:
         cur = conn.cursor()
         cur.execute(
@@ -78,8 +78,8 @@ def cmd_recover_admin(args: argparse.Namespace) -> None:
     temporary = getpass.getpass("Temporary password (min 12 characters): ")
     if len(temporary) < 12 or temporary != getpass.getpass("Confirm temporary password: "):
         sys.exit("Password too short or confirmation mismatch.")
-    init_db(args.db_path)
-    conn = get_connection(args.db_path)
+    target = init_auth_db(args.db_path)
+    conn = get_connection(target)
     try:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT id,role,is_active FROM operators WHERE username=?", (username,)).fetchone()

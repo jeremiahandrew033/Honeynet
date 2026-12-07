@@ -12,6 +12,7 @@ NOT calibrated real-world probabilities of maliciousness.
 """
 
 import json
+import io
 import logging
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ from sklearn.model_selection import train_test_split
 from config import MODEL_PATH
 from src.ml.features import FEATURE_NAMES, extract_features
 from src.ml.synthetic_data import VALID_LABELS, generate_synthetic_sessions
+from src.ml.artifact_security import publish_model, verified_model_bytes
 
 logger = logging.getLogger("honeynet.ml")
 
@@ -57,9 +59,8 @@ def train_model(
     if save_path is not None:
         target_path = Path(save_path)
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        joblib.dump(clf, str(target_path))
-
-        meta_path = get_model_metadata_path(target_path)
+        buffer = io.BytesIO()
+        joblib.dump(clf, buffer)
         metadata = {
             "model_type": "RandomForestClassifier",
             "hyperparameters": {
@@ -73,8 +74,7 @@ def train_model(
             "dataset_origin": "SYNTHETIC_BENCHMARK_ONLY",
             "calibration_note": "Scores from predict_proba are uncalibrated model decision scores, not true probabilities.",
         }
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump(metadata, f, indent=2)
+        publish_model(target_path, buffer.getvalue(), json.dumps(metadata, indent=2).encode("utf-8"))
 
     return clf
 
@@ -123,7 +123,8 @@ def load_model(model_path: Optional[Union[str, Path]] = None) -> RandomForestCla
     if not target_path.exists():
         raise FileNotFoundError(f"Model file does not exist at {target_path}")
 
-    clf = joblib.load(str(target_path))
+    artifact, _ = verified_model_bytes(target_path)
+    clf = joblib.load(io.BytesIO(artifact))
     if not isinstance(clf, RandomForestClassifier):
         raise TypeError(f"Loaded object from {target_path} is not a RandomForestClassifier")
     return clf

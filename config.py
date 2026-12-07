@@ -26,7 +26,7 @@ else:
     LOGS_DIR = Path(os.getenv("HONEYPOT_LOGS_DIR", BASE_DIR / "logs"))
     COWRIE_LOG_PATH = Path(os.getenv("COWRIE_LOG_PATH", LOGS_DIR / "cowrie.json"))
     HMAC_KEY_PATH = Path(os.getenv("HONEYPOT_HMAC_KEY_PATH", DATA_DIR / ".hmac_key"))
-    MODEL_PATH = Path(os.getenv("HONEYPOT_MODEL_PATH", DATA_DIR / "model.joblib"))
+    MODEL_PATH = Path(os.getenv("HONEYPOT_MODEL_PATH", DATA_DIR / "model-v3.joblib"))
 
 def demo_or_env(name, default):
     return default if DEMO_MODE else os.getenv(name, default)

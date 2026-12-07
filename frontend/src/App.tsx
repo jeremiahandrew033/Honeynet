@@ -1386,11 +1386,11 @@ export function App() {
                         <span className="soc-panel-meta">READ-ONLY AUDIT</span>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: '12px' }}>
-                        <div>Log Source Status: <strong style={{ color: '#10b981' }}>{healthData.ingestion.status}</strong></div>
+                        <div>Log Source Status: <strong style={{ color: healthData.ingestion.status === 'Available' ? '#10b981' : '#f59e0b' }}>{healthData.ingestion.status}</strong></div>
                         <div>Watermark Offset: <span className="mono">{healthData.ingestion.watermark_offset ?? 'None'} bytes</span></div>
                         <div>Last Synced: <span className="mono">{healthData.ingestion.last_synced ?? 'N/A'}</span></div>
                         <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.06)', color: '#64748b' }}>
-                          Sensor Container: {healthData.container.note}
+                          Sensor heartbeat: {healthData.container.status} · {healthData.container.note}
                         </div>
                       </div>
                     </div>

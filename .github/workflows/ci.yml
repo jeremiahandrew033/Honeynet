@@ -29,6 +29,16 @@ jobs:
         run: |
           python -m unittest discover -s tests -v
 
+  compose-config:
+    name: Container configuration validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - run: docker compose -f docker-compose.sensor.yml config --quiet
+        env:
+          COWRIE_IMAGE: cowrie/cowrie@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
   frontend-build:
     name: Frontend Lint & Production Build
     runs-on: ubuntu-latest
@@ -96,6 +106,6 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: pip install -r requirements.txt
       - name: Verify cookie sessions, recovery and registration on Windows
-        run: python -m unittest tests.test_web_session tests.test_recovery tests.test_registration tests.test_login_throttle tests.test_totp_crypto tests.test_mfa -v
+        run: python -m unittest tests.test_web_session tests.test_recovery tests.test_registration tests.test_login_throttle tests.test_totp_crypto tests.test_mfa tests.test_infrastructure -v
       - run: npm --prefix frontend ci
       - run: python scripts/verify_launcher.py

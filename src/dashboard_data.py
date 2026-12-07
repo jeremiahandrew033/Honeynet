@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH, MODEL_PATH
 from database import get_connection
+from src.sensor_health import read_sensor_heartbeat
 
 
 def check_database_status(db_path: Optional[Union[str, Path]] = None) -> Tuple[bool, str]:
@@ -407,7 +408,7 @@ def get_system_health(
         "hmac_key": {"status": "Unavailable", "component": "HMAC Security Key"},
         "ml_model": {"status": "Unavailable", "component": "Classifier Artifact", "metadata_status": "Unavailable"},
         "ingestion": {"status": "Unavailable", "component": "Cowrie Log Source", "watermark_offset": None},
-        "container": {"status": "Unavailable", "component": "Sensor Container", "note": "Not checked (Docker socket access restricted by design)"},
+        "container": read_sensor_heartbeat(target_log),
     }
 
     # 1. Database Health
@@ -458,12 +459,12 @@ def get_system_health(
     # 3. Model Health
     try:
         if target_model.exists() and target_model.is_file():
+            from src.ml.artifact_security import verified_model_bytes
+            verified_model_bytes(target_model)
             health["ml_model"]["status"] = "Available"
-        meta_p = target_model.with_suffix(".json")
-        if meta_p.exists() and meta_p.is_file():
             health["ml_model"]["metadata_status"] = "Available"
     except Exception:
-        pass
+        health["ml_model"]["status"] = "Unverified / Rejected"
 
     # 4. Ingestion Log Source Health (Check existence and readability without dumping contents)
     try:

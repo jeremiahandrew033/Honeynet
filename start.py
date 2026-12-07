@@ -73,7 +73,7 @@ def main():
     children = []
     try:
         if not demo:
-            result = subprocess.run([sys.executable, "-c", "from database import init_db; init_db()"], cwd=ROOT, env=env)
+            result = subprocess.run([sys.executable, "-c", "from database import init_runtime; init_runtime()"], cwd=ROOT, env=env)
             if result.returncode != 0:
                 raise RuntimeError("Database initialization or backup failed; operational startup refused.")
         process_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}

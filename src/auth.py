@@ -20,7 +20,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 
 from config import DB_PATH, DEMO_MODE, DEMO_USERNAMES
-from database import get_connection, init_db
+from database import get_connection, init_auth_db, auth_db_path
 from src.totp_crypto import TotpStorageError, encrypt_for_operator, decrypt_for_operator
 from src.mfa import matching_totp_step, consume_totp_step, recovery_digest, clear_factor_state
 
@@ -76,6 +76,7 @@ def log_audit_event(
     db_path: Optional[Union[str, Path]] = None,
 ) -> None:
     """Append immutable audit log entry."""
+    db_path = auth_db_path(db_path)
     conn = get_connection(db_path)
     try:
         cur = conn.cursor()
@@ -110,7 +111,7 @@ def create_operator(
     if not username or len(username) < 3:
         raise ValueError("Username must be at least 3 characters long.")
 
-    init_db(db_path)
+    db_path = init_auth_db(db_path)
     conn = get_connection(db_path)
     try:
         cur = conn.cursor()
@@ -166,7 +167,7 @@ def authenticate_operator(
     if not DEMO_MODE and username.strip().casefold() in DEMO_USERNAMES:
         hash_password("dummy-password-for-timing")
         return False, "Invalid credentials.", None
-    init_db(db_path)
+    db_path = init_auth_db(db_path)
     conn = get_connection(db_path)
     try:
         cur = conn.cursor()
@@ -317,6 +318,7 @@ def create_session(
     token_h = hash_token(raw_token)
     expires_dt = datetime.now(timezone.utc) + timedelta(hours=SESSION_LIFETIME_HOURS)
 
+    db_path = auth_db_path(db_path)
     conn = get_connection(db_path)
     try:
         cur = conn.cursor()
@@ -348,11 +350,14 @@ def validate_session(
         return None
 
     token_h = hash_token(token)
+    db_path = auth_db_path(db_path)
+    if not db_path.is_file():
+        return None
     conn = get_connection(db_path)
     try:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_security'").fetchone():
             conn.close()
-            init_db(db_path)
+            init_auth_db(db_path)
             conn = get_connection(db_path)
         cur = conn.cursor()
         cur.execute(
@@ -432,6 +437,7 @@ def revoke_session(
         return False
 
     token_h = hash_token(token)
+    db_path = auth_db_path(db_path)
     conn = get_connection(db_path)
     try:
         cur = conn.cursor()

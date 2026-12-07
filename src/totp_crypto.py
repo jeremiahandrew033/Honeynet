@@ -14,6 +14,7 @@ import stat
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from config import DB_PATH, DEMO_MODE, DEMO_ROOT
+from database import auth_db_path
 
 PREFIX = "enc:v1:"
 
@@ -27,7 +28,7 @@ def key_path(db_path=None):
     if DEMO_MODE:
         if DEMO_ROOT is None or not db.is_relative_to(DEMO_ROOT):
             raise TotpStorageError("Invalid demo database location.")
-    elif db == Path(DB_PATH).resolve() and os.getenv("HONEYNET_TOTP_KEY_PATH"):
+    elif db in (Path(DB_PATH).resolve(), auth_db_path(DB_PATH).resolve()) and os.getenv("HONEYNET_TOTP_KEY_PATH"):
         target = Path(os.environ["HONEYNET_TOTP_KEY_PATH"]).expanduser()
         if target.resolve() == db:
             raise TotpStorageError("Encryption key must be separate from the database.")
@@ -129,7 +130,7 @@ def decrypt_for_operator(username, stored, db_path=None):
 def migrate_legacy(db_path=None):
     """Offline, transactional migration. Existing ciphertext is verified, not replaced."""
     from database import get_connection
-    db = Path(db_path if db_path is not None else DB_PATH)
+    db = Path(db_path if db_path is not None else auth_db_path())
     if DEMO_MODE or not db.is_file():
         raise TotpStorageError("Migration requires an existing operational database.")
     conn = get_connection(db)
@@ -165,7 +166,7 @@ def migrate_legacy(db_path=None):
 def main():
     parser = argparse.ArgumentParser(description="Migrate legacy TOTP secrets to authenticated encryption.")
     parser.add_argument("command", choices=["migrate"])
-    parser.add_argument("--db-path", type=Path, default=DB_PATH)
+    parser.add_argument("--db-path", type=Path, default=auth_db_path())
     args = parser.parse_args()
     try:
         count = migrate_legacy(args.db_path)

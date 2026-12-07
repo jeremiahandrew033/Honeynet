@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from config import DB_PATH, MODEL_PATH, DEMO_MODE, DEMO_USERNAMES
 from src.demo_data import demo_accounts
-from database import get_connection, init_db
+from database import get_connection, init_db, auth_db_path, init_auth_db
 from src.auth import (
     authenticate_operator,
     create_operator,
@@ -58,6 +58,7 @@ from src.dashboard_data import (
     get_system_health,
 )
 from src.ml.classifier import get_model_metadata_path
+from src.ml.artifact_security import verified_model_bytes
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
 from src.totp_crypto import TotpStorageError, encrypt_for_operator
 from src.mfa import matching_totp_step, consume_totp_step, replace_recovery_codes, clear_factor_state
@@ -106,7 +107,7 @@ def check_account_source_rate_limit(request: Request, username: str) -> None:
     the backend may see one shared source; the wait is bounded to one minute.
     """
     ip = request.client.host if request.client else "127.0.0.1"
-    key = (str(DB_PATH), ip, username.strip().casefold())
+    key = (str(auth_db_path(DB_PATH)), ip, username.strip().casefold())
     now = rate_clock()
     with _LOGIN_RATE_LOCK:
         if len(LOGIN_PAIR_ATTEMPTS) >= 4096 and key not in LOGIN_PAIR_ATTEMPTS:
@@ -315,6 +316,11 @@ async def redact_registration_validation_errors(request: Request, exc: RequestVa
 def api_health() -> Dict[str, Any]:
     """Unauthenticated health status endpoint."""
     online, _ = check_database_status(DB_PATH)
+    if online and auth_db_path(DB_PATH).resolve() != Path(DB_PATH).resolve():
+        try:
+            init_auth_db(DB_PATH)
+        except (OSError, RuntimeError, sqlite3.Error):
+            online = False
     return {
         "status": "online",
         "database_online": online,
@@ -476,7 +482,7 @@ def api_change_password(payload: PasswordChangeRequest, request: Request, respon
     if payload.new_password == payload.password:
         raise HTTPException(status_code=400, detail="Choose a different password.")
     new_hash = hash_password(payload.new_password)
-    conn = get_connection(DB_PATH)
+    conn = get_connection(auth_db_path(DB_PATH))
     try:
         conn.execute("BEGIN IMMEDIATE")
         security_session(conn, request, operator)
@@ -500,7 +506,7 @@ def api_totp_begin(payload: StepUpRequest, request: Request,
     if operator["must_change_password"] or operator["totp_enabled"]:
         raise HTTPException(status_code=409, detail="Complete password change first, or use administrator recovery for an existing factor.")
     verify_owner(payload, operator)
-    key = (str(DB_PATH), hash_token(request.state.session_token))
+    key = (str(auth_db_path(DB_PATH)), hash_token(request.state.session_token))
     secret = pyotp.random_base32()
     now = time.monotonic()
     with _TOTP_LOCK:
@@ -517,7 +523,7 @@ def api_totp_begin(payload: StepUpRequest, request: Request,
 def api_totp_confirm(payload: TotpConfirmRequest, request: Request, response: Response,
                      operator: Dict[str,Any] = Depends(get_current_operator),
                      _rate: None = Depends(check_login_rate_limit)):
-    key = (str(DB_PATH), hash_token(request.state.session_token))
+    key = (str(auth_db_path(DB_PATH)), hash_token(request.state.session_token))
     with _TOTP_LOCK:
         record = _TOTP_PENDING.pop(key, None)
     step = matching_totp_step(record[2], payload.code) if record else None
@@ -525,7 +531,7 @@ def api_totp_confirm(payload: TotpConfirmRequest, request: Request, response: Re
             or record[3] <= time.monotonic() or step is None):
         log_audit_event("TOTP_ENROLLMENT_DENIED", username=operator["username"], db_path=DB_PATH)
         raise HTTPException(status_code=403, detail="Enrollment expired or code invalid. Start again.")
-    conn = get_connection(DB_PATH)
+    conn = get_connection(auth_db_path(DB_PATH))
     try:
         conn.execute("BEGIN IMMEDIATE")
         row = security_session(conn, request, operator)
@@ -533,7 +539,7 @@ def api_totp_confirm(payload: TotpConfirmRequest, request: Request, response: Re
             raise HTTPException(status_code=409, detail="Account security state changed.")
         oid = operator["operator_id"]
         try:
-            stored_secret = encrypt_for_operator(conn, operator["username"], record[2], DB_PATH)
+            stored_secret = encrypt_for_operator(conn, operator["username"], record[2], auth_db_path(DB_PATH))
         except TotpStorageError:
             raise HTTPException(status_code=503, detail="Authenticator storage unavailable. Contact your administrator.") from None
         clear_factor_state(conn, oid)
@@ -560,7 +566,7 @@ def api_regenerate_recovery_codes(payload: StepUpRequest, request: Request,
     if not operator["totp_enabled"]:
         raise HTTPException(status_code=409, detail="Enroll an authenticator first.")
     verify_owner(payload, operator)
-    conn = get_connection(DB_PATH)
+    conn = get_connection(auth_db_path(DB_PATH))
     try:
         conn.execute("BEGIN IMMEDIATE")
         security_session(conn, request, operator)
@@ -695,8 +701,8 @@ def api_ml_performance(_user: Dict[str, Any] = Depends(require_role("analyst")))
         }
 
     try:
-        with open(meta_path, "r", encoding="utf-8") as f:
-            meta = json.load(f)
+        _, metadata = verified_model_bytes(MODEL_PATH)
+        meta = json.loads(metadata)
         return {
             "available": True,
             "disclaimer": "SYNTHETIC BENCHMARK ONLY. Not real-world accuracy. Scores are uncalibrated decision values.",
@@ -706,8 +712,9 @@ def api_ml_performance(_user: Dict[str, Any] = Depends(require_role("analyst")))
             "confusion_matrix": meta.get("confusion_matrix", []),
             "trained_at": meta.get("trained_at"),
         }
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    except Exception:
+        return {"available": False, "disclaimer": "SYNTHETIC BENCHMARK ONLY. Not real-world accuracy.",
+                "message": "Model or metadata is unverified. Retrain using a trusted publishing environment."}
 
 
 @app.get("/api/system-health")
@@ -788,7 +795,7 @@ def api_admin_reauth(payload: StepUpRequest, request: Request,
                 del _STEP_UP[key]
         if len(_STEP_UP) >= 1024:
             raise HTTPException(status_code=429, detail="Retry later.")
-        _STEP_UP[hash_token(proof)] = (str(DB_PATH), admin["operator_id"],
+        _STEP_UP[hash_token(proof)] = (str(auth_db_path(DB_PATH)), admin["operator_id"],
                                     hash_token(request.state.session_token), now + _STEP_UP_TTL)
     log_audit_event("ADMIN_STEP_UP_GRANTED", username=admin["username"], db_path=DB_PATH)
     return {"proof": proof, "expires_in": _STEP_UP_TTL}
@@ -796,14 +803,14 @@ def api_admin_reauth(payload: StepUpRequest, request: Request,
 def require_step_up(request: Request, admin: Dict[str, Any], proof: Optional[str]) -> None:
     with _STEP_UP_LOCK:
         record = _STEP_UP.pop(hash_token(proof), None) if proof else None
-    if (not record or record[:3] != (str(DB_PATH), admin["operator_id"], hash_token(request.state.session_token))
+    if (not record or record[:3] != (str(auth_db_path(DB_PATH)), admin["operator_id"], hash_token(request.state.session_token))
             or record[3] <= time.monotonic()):
         log_audit_event("ADMIN_STEP_UP_DENIED", username=admin["username"], db_path=DB_PATH)
         raise HTTPException(status_code=403, detail="Fresh administrator reauthentication required.")
 
 @app.get("/api/admin/stats")
 def api_admin_stats(_admin: Dict[str, Any] = Depends(require_role("admin"))) -> Dict[str, Any]:
-    conn = get_connection(DB_PATH)
+    conn = get_connection(auth_db_path(DB_PATH))
     try:
         row = conn.execute("""SELECT COUNT(*) AS total,
             COALESCE(SUM(is_active = 1),0) AS active,
@@ -824,7 +831,7 @@ def api_admin_stats(_admin: Dict[str, Any] = Depends(require_role("admin"))) -> 
 @app.get("/api/admin/operators")
 def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admin"))) -> List[Dict[str, Any]]:
     """List operator accounts (Administrator privilege required)."""
-    conn = get_connection(DB_PATH)
+    conn = get_connection(auth_db_path(DB_PATH))
     try:
         cur = conn.cursor()
         cur.execute(
@@ -862,7 +869,7 @@ def api_admin_create_operator(
     if len(username) < 3 or len(payload.password) < 12 or (not DEMO_MODE and username.casefold() in DEMO_USERNAMES):
         raise HTTPException(status_code=400, detail="Invalid account details.")
     password_hash = hash_password(payload.password)
-    conn = get_connection(DB_PATH)
+    conn = get_connection(auth_db_path(DB_PATH))
     try:
         conn.execute("BEGIN IMMEDIATE")
         actor = conn.execute("SELECT role,is_active FROM operators WHERE id=?", (admin["operator_id"],)).fetchone()
@@ -900,7 +907,7 @@ def api_admin_update_operator(
     if operator_id == admin["operator_id"] and (payload.temporary_password is not None or payload.reset_totp):
         raise HTTPException(status_code=409, detail="Use account security settings for your own account.")
     temp_hash = hash_password(payload.temporary_password) if payload.temporary_password is not None else None
-    conn = get_connection(DB_PATH)
+    conn = get_connection(auth_db_path(DB_PATH))
     try:
         conn.execute("BEGIN IMMEDIATE")
         actor = conn.execute("SELECT role, is_active FROM operators WHERE id = ?", (admin["operator_id"],)).fetchone()
@@ -954,7 +961,7 @@ def api_admin_audit_logs(
     _admin: Dict[str, Any] = Depends(require_role("admin")),
 ) -> List[Dict[str, Any]]:
     """Retrieve immutable security & auth audit logs (Administrator privilege required)."""
-    conn = get_connection(DB_PATH)
+    conn = get_connection(auth_db_path(DB_PATH))
     try:
         cur = conn.cursor()
         cur.execute(
