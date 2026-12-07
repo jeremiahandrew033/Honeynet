@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "build:public": "tsc -b && vite build --mode public-site",
+    "build:public": "tsc -b && vite build --mode public-site && node scripts/verify-public-bundle.mjs",
     "preview:public": "vite preview --mode public-site",
     "lint": "oxlint",
     "preview": "vite preview"

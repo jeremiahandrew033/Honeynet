@@ -1,4 +1,6 @@
-# Security review — release candidate
+# Security review — historical V2 baseline
+
+> Historical review before V3 hardening. Some findings (including session storage and plaintext TOTP) were addressed on the V3 branch. Use the [V3 release checklist](v3-release-checklist.md) for current acceptance requirements; historical findings remain here for traceability.
 Scope: targeted source review of authentication, sessions, RBAC, demo mode, exports, account recovery and repository runtime paths. Not an independent penetration test or exhaustive history scan.
 
 ## Findings and controls

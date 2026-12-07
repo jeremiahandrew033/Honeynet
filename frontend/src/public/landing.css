@@ -8,3 +8,5 @@
 @media(min-width:641px){.mobile-nav{display:none}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}.button:hover{transform:none}}
 
 .video-control{position:absolute;z-index:2;bottom:18px;left:max(20px,calc((100% - 1220px)/2));font-size:12px;background:#0b1725e8}@media(max-width:899px){.video-control{display:none}}
+
+main:focus-visible,section[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}#main{scroll-margin-top:80px}.event-card:focus-visible{outline-offset:2px}

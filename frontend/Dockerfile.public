@@ -1,0 +1,21 @@
+# Static public website only. No API, operational entry point or database mount.
+FROM node:20-alpine AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+ARG VITE_SIGN_IN_URL=""
+ARG VITE_WALKTHROUGH_URL=""
+ARG VITE_BLACKGRID_SCREENSHOT=""
+ENV VITE_SIGN_IN_URL=${VITE_SIGN_IN_URL} \
+    VITE_WALKTHROUGH_URL=${VITE_WALKTHROUGH_URL} \
+    VITE_BLACKGRID_SCREENSHOT=${VITE_BLACKGRID_SCREENSHOT}
+RUN npm run build:public
+
+FROM nginx:alpine
+RUN rm -rf /usr/share/nginx/html/*
+COPY --from=build /app/dist-public/ /usr/share/nginx/html/
+COPY nginx.public.conf /etc/nginx/nginx.conf
+USER nginx
+EXPOSE 8080
+ENTRYPOINT ["nginx", "-g", "daemon off;"]

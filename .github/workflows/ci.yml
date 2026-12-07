@@ -126,6 +126,15 @@ jobs:
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run build:public
       - run: python scripts/verify_public_site.py
+      - name: Build static-only release image
+        run: docker build -f frontend/Dockerfile.public -t honeynet-public-ci frontend
+      - name: Verify static release server
+        run: |
+          docker run -d --name honeynet-public-ci --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:4180:8080 honeynet-public-ci
+          python scripts/verify_public_container.py
+      - name: Remove disposable public server
+        if: always()
+        run: docker rm -f honeynet-public-ci || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
