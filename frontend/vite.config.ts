@@ -23,7 +23,7 @@ export default defineConfig(({ mode }) => ({
   plugins: [react()],
   build: {
     outDir: mode === 'public-site' ? 'dist-public' : 'dist',
-    rollupOptions: { input: mode === 'public-site' ? { public: resolve(process.cwd(), 'index.html') } : { public: resolve(process.cwd(), 'index.html'), workspace: resolve(process.cwd(), 'workspace.html') } },
+    rollupOptions: { input: mode === 'public-site' ? [resolve(process.cwd(), 'index.html')] : [resolve(process.cwd(), 'index.html'), resolve(process.cwd(), 'workspace.html')] },
   },
   preview: {
     host: '127.0.0.1',
