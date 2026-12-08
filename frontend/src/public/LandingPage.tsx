@@ -86,7 +86,7 @@ const sectionReveal = {
 function Wordmark() {
   return (
     <a className="wordmark" href="#top" aria-label="Honeynet home">
-      <span className="brand-mark" aria-hidden="true"><i /><i /><i /><b /></span>
+      <img className="brand-mark" src="/favicon.svg?v=hn3" alt="" width={32} height={32}/>
       <span>HONEYNET<span className="brand-period">.</span></span>
     </a>
   );
@@ -133,11 +133,9 @@ function NetworkScene() {
         <circle cx="476" cy="320" r="38" stroke="#79ecc1" strokeOpacity=".28" />
         <circle cx="476" cy="320" r="25" stroke="#79ecc1" strokeOpacity=".25" strokeDasharray="2 5" />
       </svg>
-      <div className="scene-label label-top"><span className="tiny-pulse" /> SIGNAL OBSERVED <span className="label-muted">/ SYNTHETIC</span></div>
-      <div className="scene-label label-left"><span>NODE 07</span><i /> BEHAVIORAL PATTERN</div>
-      <div className="scene-label label-bottom">OBSERVATION FIELD <span>·</span> 01—04</div>
-      <div className="scene-center-mark"><div className="center-core"><ScanLine size={24} strokeWidth={1.3} /></div><span>ANALYSIS<br />CONTEXT</span></div>
-      <div className="scene-coordinate">HN / 04<br />38° 12' N</div>
+      <div className="scene-label label-top"><span className="tiny-pulse" /> SYNTHETIC SIGNAL</div>
+      <div className="scene-label label-bottom">CONCEPTUAL NETWORK</div>
+      <div className="scene-center-mark"><div className="center-core"><ScanLine size={24} strokeWidth={1.3} /></div><span>BEHAVIORAL<br />ANALYSIS</span></div>
     </div>
   );
 }
@@ -219,7 +217,7 @@ export function LandingPage() {
           </motion.div>
           <div className="hero-footnote"><span className="footnote-mark"><ShieldCheck size={14} /></span><span>Illustrative product experience</span><i /> <span>No live telemetry</span></div>
         </div>
-        <a className="scroll-cue" href="#platform" aria-label="Scroll to platform capabilities"><span>SCROLL TO EXPLORE</span><span className="scroll-cue-line" /></a>
+        <a className="scroll-cue" href="#platform" aria-label="Scroll to platform capabilities"><span>SCROLL TO EXPLORE</span><ArrowDown size={16} aria-hidden="true"/></a>
       </section>
 
       <section className="signal-strip" aria-label="Product themes">

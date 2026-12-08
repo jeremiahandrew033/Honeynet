@@ -69,3 +69,9 @@
 .login-register-notice { background: #103024; color: #a7f3d0; border: 1px solid #285a44; border-radius: 6px; padding: 10px; margin-bottom: 14px; font-size: 13px; }
 
 .login-home-link{display:inline-block;color:#81e8d9;font-size:13px;margin-bottom:13px;text-decoration:underline;text-underline-offset:4px}.login-home-link:focus-visible{outline:2px solid #81e8d9;outline-offset:4px}.login-environment{color:#b8d0d8;font-size:11px;letter-spacing:.06em;padding:8px 10px;border:1px solid #345460;border-radius:5px;margin-bottom:16px}.login-demo-access button{min-width:30px;min-height:30px}.honeynet-startup{padding:20px;text-align:center}
+
+/* Shared public/identity signal mark. Keep BLACKGRID's operational palette. */
+.login-brand-mark{display:block;object-fit:contain;flex-shrink:0}
+.login-v2-logo strong{color:#e9f1ef;letter-spacing:.12em}
+.login-v2-logo span{color:#b4c8c1}
+.startup-core{background:radial-gradient(circle,#4be0ae20,transparent 70%)}

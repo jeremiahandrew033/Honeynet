@@ -258,3 +258,7 @@ The operational frontend now distinguishes unavailable startup, initial loading,
 #### Public visual redesign
 
 The supplied alternate mint/obsidian website has been integrated into the existing public entry point (not BLACKGRID). Existing Motion, URL configuration, optional video, local screenshot handling, static-only deployment and synthetic demo review/filter/reset functionality are retained. The public stylesheet increases very small text sizes, limits decorative motion, improves mobile navigation, and uses local/system font fallbacks without fetching remote fonts. The research and security descriptions distinguish implemented development-branch controls from outstanding production acceptance and real-world ML evaluation. Actual screenshots and video remain optional approved assets. See the public-only browser checks for regression coverage. No workspace authentication or database code changed.
+
+#### Screenshot-driven visual polish
+
+The public hero now reserves a centered scroll affordance below the copy, masks the conceptual network away from the headline and places the graphic after the copy at mobile widths. The brand signal mark replaces the default Vite favicon in both entry documents and is shared by the public wordmark and login/startup screens. Browser checks cover six viewport widths and assert scroll-affordance geometry and the expected favicon. Approved product screenshots, optional cinematic media and manual visual acceptance remain separate tasks.

@@ -5,7 +5,7 @@ import { motion, MotionConfig, useReducedMotion } from 'motion/react';
 import './LoginExperience.css';
 import { login, registerViewer } from './api';
 import type { OperatorIdentity } from './api';
-import { HoneynetLogo, HoneycombCanvas } from './MotionPrimitives';
+import { HoneycombCanvas } from './MotionPrimitives';
 
 export type DemoAccount = { label: string; username: string; password: string };
 type LoginProps = {
@@ -99,7 +99,7 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
         <section className="login-v2-brand">
           <HoneycombCanvas interactive={!reduced} />
           <div className="login-v2-brand-content">
-            <div className="login-v2-logo"><HoneynetLogo size={42} animated={!reduced} /><div><strong>HONEYNET</strong><span>Intelligent cybersecurity platform</span></div></div>
+            <div className="login-v2-logo"><img src="/favicon.svg?v=hn3" className="login-brand-mark" alt="" width={46} height={46}/><div><strong>HONEYNET</strong><span>Intelligent cybersecurity platform</span></div></div>
             <div className="login-v2-hero"><span>See suspicious activity. Understand the story.</span><p>Explore how decoy systems help detect suspicious activity, analyze behavior and support security investigations.</p></div>
             <div className="login-orbital login-v2-orbit" aria-hidden="true"><svg viewBox="0 0 300 300" fill="none"><circle cx="150" cy="150" r="140" stroke="#00d9ff" opacity=".15" /><circle className="login-ring" cx="150" cy="150" r="125" stroke="#00d9ff" strokeDasharray="24 18 4 14" opacity=".5" /><circle className="login-ring reverse" cx="150" cy="150" r="105" stroke="#00ff9c" strokeDasharray="5 11" opacity=".35" /><path d="M150 66 223 108 223 192 150 234 77 192 77 108Z" stroke="#00d9ff" strokeWidth="1.5" opacity=".6" /></svg></div>
             <small>Honeynet · BLACKGRID</small>
@@ -148,10 +148,10 @@ export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, r
 }
 
 export function StartupScreen({unavailable=false,onRetry}:{unavailable?:boolean;onRetry?:()=>void}={}) {
-  const reduced = useReducedMotion();
+
   return (
     <div className="blackgrid-bg honeynet-startup">
-      <div className="startup-core" aria-hidden="true"><HoneynetLogo size={94} animated={!reduced} /></div>
+      <div className="startup-core" aria-hidden="true"><img src="/favicon.svg?v=hn3" className="login-brand-mark" alt="" width={94} height={94}/></div>
       <h1>HONEYNET</h1>
       <p>Cyber intelligence system</p>
       {unavailable?<><p role="alert">Unable to reach the workspace. Check that Honeynet is running.</p><button className="viewer-button" type="button" onClick={onRetry}>Retry connection</button><a className="login-home-link" href="/">Product website</a></>:<><div className="startup-track" aria-hidden="true"><span /></div><p role="status">Checking your sign-in session…</p></>}

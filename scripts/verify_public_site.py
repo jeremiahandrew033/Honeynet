@@ -36,7 +36,7 @@ def main():
                     time.sleep(.25)
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch()
-                for width,height in [(1440,900),(768,1024),(390,844),(320,720)]:
+                for width,height in [(1920,1080),(1440,900),(1280,720),(768,1024),(390,844),(320,720)]:
                     context = browser.new_context(viewport={"width":width,"height":height},reduced_motion="reduce")
                     page = context.new_page()
                     requests = []
@@ -47,6 +47,18 @@ def main():
                     expect(page.get_by_role("heading",level=1)).to_contain_text("Observe the threat.")
                     expect(page.get_by_role("heading",level=1)).to_contain_text("Understand the attack.")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    assert page.evaluate("""() => {
+                        const cue=document.querySelector(".scroll-cue").getBoundingClientRect();
+                        const hero=document.querySelector(".hero").getBoundingClientRect();
+                        const copy=document.querySelector(".hero-copy").getBoundingClientRect();
+                        const buttons=document.querySelector(".hero-actions").getBoundingClientRect();
+                        const foot=document.querySelector(".hero-footnote").getBoundingClientRect();
+                        const heading=document.querySelector(".hero h1").getBoundingClientRect();
+                        return cue.top >= Math.max(copy.bottom, buttons.bottom, foot.bottom) - 1 && cue.bottom <= hero.bottom + 1 && Math.abs(cue.left+cue.width/2-(hero.left+hero.width/2)) < 3 && heading.left >= 0 && heading.right <= innerWidth + 1;
+                    }"""), f"Hero scroll affordance or heading geometry invalid at {width}px"
+                    assert page.locator("link[rel=icon]").get_attribute("href") == "/favicon.svg?v=hn3"
+                    with urlopen(URL+"/favicon.svg",timeout=3) as response:
+                        assert b"Honeynet signal mark" in response.read()
                     assert page.evaluate("""() => {
                         const lum = color => { const rgb=color.match(/[0-9.]+/g).slice(0,3).map(x=>+x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4); return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]; };
                         const button=getComputedStyle(document.querySelector(".hero .button-primary"));

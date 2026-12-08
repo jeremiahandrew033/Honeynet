@@ -203,3 +203,49 @@ main:focus-visible,section[tabindex]:focus-visible{outline:2px solid #9ef6d5;out
 @media(max-width:720px){.hero{min-height:690px}.hero h1{font-size:clamp(36px,9.6vw,60px);overflow-wrap:break-word}.hero-description{font-size:15px}.hero-actions .button{flex:1 1 100%}.capability-card{min-height:0;padding-bottom:56px}.pipeline-step p{max-width:none}.map-point,.map-legend,.map-coordinate{font-size:10px}.map-coordinate.coord-b{display:none}.sim-product,.sim-status{font-size:11px}.sim-topbar{gap:8px}.principle-row{grid-template-columns:35px minmax(0,1fr)}.principle-row .verify-label{grid-column:2;justify-self:start}.desktop-nav .mobile-signin{padding:14px 0}.demo-controls>span{flex:1 1 100%}.footer-bottom{font-size:11px}.footer-main{flex-wrap:wrap;gap:15px}.footer-main p{text-align:left}.frame-caption{font-size:10px}.map-legend{flex-wrap:wrap;height:auto;min-height:42px}.hero-footnote{flex-wrap:wrap}}
 @media(max-width:400px){.hero h1{font-size:36px}.hero-actions .button{font-size:14px}.closing-content h2,.research-copy h2{font-size:36px}.map-point{font-size:9px}.section-shell{width:calc(100% - 32px)}.sim-product{font-size:10px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* Visual acceptance: clear text/art separation and a reserved scroll affordance. */
+.wordmark{font-size:16px;letter-spacing:.15em;gap:10px;white-space:nowrap;min-height:44px}
+.wordmark .brand-mark{display:block;width:32px;height:32px;flex:0 0 32px;object-fit:contain}
+.hero{isolation:isolate;min-height:clamp(600px,calc(100svh - 78px),780px);padding-block:48px 106px}
+.hero-copy{width:66%;max-width:820px;flex:0 1 auto}
+.hero h1{font-size:clamp(46px,5.55vw,80px);letter-spacing:-.065em;max-width:100%;line-height:1.1}
+.hero-description{max-width:565px}
+.hero-footnote{position:relative;margin-top:27px}
+.network-scene{width:58%;height:94%;right:-6%;top:3%;opacity:.88;mask-image:linear-gradient(90deg,transparent 0%,rgba(0,0,0,.62) 20%,black 44%);-webkit-mask-image:linear-gradient(90deg,transparent 0%,rgba(0,0,0,.62) 20%,black 44%)}
+.network-svg{overflow:hidden}
+.scene-label{font-size:11px;letter-spacing:.08em}
+.label-top{top:20%;left:54%}
+.label-bottom{bottom:12%;left:42%}
+.scene-center-mark{left:64%}
+.scroll-cue{left:50%;right:auto;bottom:24px;transform:translateX(-50%);writing-mode:horizontal-tb;display:inline-flex;gap:9px;align-items:center;justify-content:center;min-height:44px;max-width:100%;padding:8px 12px;color:#a9c3b8;font:11px/1.4 var(--mono);letter-spacing:.11em;white-space:nowrap}
+.scroll-cue svg{color:#9ef6d5}
+.scroll-cue:hover{color:#dff9ef}
+.optional-hero-video{right:0;width:54%;mask-image:linear-gradient(90deg,transparent,black 45%)}
+.video-control{bottom:24px}
+@media (min-width:721px) and (max-width:980px){
+  .hero{min-height:620px;padding-bottom:106px}
+  .hero-copy{width:72%}
+  .hero h1{font-size:clamp(43px,5.8vw,62px)}
+  .network-scene{right:-9%;width:59%;opacity:.7}
+  .scene-label,.scene-center-mark>span{display:none}
+}
+@media(max-width:720px){
+  .wordmark{font-size:15px;letter-spacing:.12em}
+  .wordmark .brand-mark{width:29px;height:29px;flex-basis:29px}
+  .hero{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:0;min-height:0;padding-block:60px 22px}
+  .hero-copy{width:100%;order:1;max-width:none;padding:0}
+  .hero h1{font-size:clamp(34px,8.5vw,58px);letter-spacing:-.055em;line-height:1.1}
+  .hero-actions{margin-top:25px}
+  .hero-footnote{margin-top:19px}
+  .network-scene{order:2;position:relative;right:auto;top:auto;width:100%;height:clamp(220px,48vw,330px);margin:0;opacity:.86;mask-image:none;-webkit-mask-image:none}
+  .network-svg{overflow:hidden}
+  .scene-center-mark{left:61%;top:50%}
+  .scroll-cue{order:3;position:relative;left:auto;bottom:auto;transform:none;align-self:center;margin-top:0}
+  .optional-hero-video,.video-control{display:none}
+}
+@media(max-width:400px){
+  .hero h1{font-size:clamp(33px,9vw,36px)}
+  .hero{padding-top:46px}
+  .hero-footnote{line-height:1.6}
+}
