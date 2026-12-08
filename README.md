@@ -262,3 +262,7 @@ The supplied alternate mint/obsidian website has been integrated into the existi
 #### Screenshot-driven visual polish
 
 The public hero now reserves a centered scroll affordance below the copy, masks the conceptual network away from the headline and places the graphic after the copy at mobile widths. The brand signal mark replaces the default Vite favicon in both entry documents and is shared by the public wordmark and login/startup screens. Browser checks cover six viewport widths and assert scroll-affordance geometry and the expected favicon. Approved product screenshots, optional cinematic media and manual visual acceptance remain separate tasks.
+
+#### Motion Experience V1 — Stage 1
+
+The hero network keeps its fixed conceptual SVG topology and adds locally generated signal routes, pointer-proximity highlighting and bounded depth movement. The initial burst runs for 4.2 seconds, pointer movement can start another burst, and a visible pause/resume control is available on supported desktop pointers. Animation uses a single requestAnimationFrame loop capped near 30 updates per second with no per-frame React state, stops off-screen or in hidden tabs, and becomes static for reduced motion, narrow/coarse-pointer screens or detected data saver. No telemetry, external assets or new dependencies are used. The headline reveals in two steps, while the CTAs stay immediately usable. Browser tests check pointer response, pause/resume, off-screen suspension and reduced motion. Actual device performance and visual review remain acceptance tasks.

@@ -249,3 +249,13 @@ main:focus-visible,section[tabindex]:focus-visible{outline:2px solid #9ef6d5;out
   .hero{padding-top:46px}
   .hero-footnote{line-height:1.6}
 }
+
+/* Motion Experience V1 — reactive SVG, finite signal bursts and stable CTA layout. */
+.hero h1 .hero-line{display:inline-block;max-width:100%}
+.hero h1 .hero-line-first{color:#e9f1ef}
+.hero h1 .hero-line-accent{color:#8be9c5}
+.network-scene .network-motion-control{display:none;position:absolute;z-index:4;right:8%;top:calc(100% - 78px);pointer-events:auto;align-items:center;gap:7px;min-height:40px;padding:7px 11px;background:#0b1513e8;color:#b4d7c6;border:1px solid #355e4d;border-radius:4px;font:11px var(--mono);cursor:pointer}
+.network-motion-control:hover{border-color:#9ef6d5;color:#e9fff4}
+.network-scene[data-motion="running"] .center-core{border-color:#76d9b5;box-shadow:0 0 23px #4be0ae24}
+@media (min-width:900px) and (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){.network-scene[data-motion-eligible="yes"] .network-motion-control{display:inline-flex}}
+@media (prefers-reduced-motion:reduce){.network-scene .network-motion-control{display:none}.network-mesh{transform:none!important}}

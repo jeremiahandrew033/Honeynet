@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { siteConfig } from './siteConfig';
 import { OptionalHeroVideo } from './OptionalHeroVideo';
+import { NetworkScene } from './NetworkScene';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Activity,
@@ -96,50 +97,6 @@ function Eyebrow({ children }: { children: ReactNode }) {
   return <div className="eyebrow"><span className="eyebrow-line" />{children}</div>;
 }
 
-function NetworkScene() {
-  const reduced = useReducedMotion();
-  const nodes = [
-    [90, 138], [188, 72], [292, 125], [395, 68], [512, 118], [630, 76],
-    [131, 270], [245, 224], [356, 280], [476, 220], [583, 292], [690, 230],
-    [77, 398], [190, 354], [304, 430], [430, 375], [555, 435], [672, 373],
-    [166, 530], [278, 500], [392, 560], [508, 520], [629, 560],
-  ];
-  const edges = [[0,1],[1,2],[2,3],[3,4],[4,5],[0,6],[1,7],[2,7],[2,8],[3,9],[4,9],[4,10],[5,11],[6,7],[7,8],[8,9],[9,10],[10,11],[6,12],[7,13],[8,14],[8,15],[9,15],[10,16],[11,17],[12,13],[13,14],[14,15],[15,16],[16,17],[13,18],[14,19],[14,20],[15,20],[16,21],[16,22],[18,19],[19,20],[20,21],[21,22]];
-  const suspicious = new Set([7, 8, 15]);
-  return (
-    <div className="network-scene" aria-label="Abstract animated network visualization" role="img">
-      <div className="scene-orbit orbit-one" />
-      <div className="scene-orbit orbit-two" />
-      <svg className="network-svg" viewBox="0 0 780 640" fill="none" aria-hidden="true">
-        <defs>
-          <radialGradient id="scene-glow"><stop stopColor="#43e7ad" stopOpacity=".28" /><stop offset="1" stopColor="#43e7ad" stopOpacity="0" /></radialGradient>
-          <filter id="node-glow" x="-300%" y="-300%" width="700%" height="700%"><feGaussianBlur stdDeviation="5" result="blur" /><feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge></filter>
-          <linearGradient id="edge-grad"><stop stopColor="#6ff2c7" stopOpacity=".05" /><stop offset=".5" stopColor="#6ff2c7" stopOpacity=".55" /><stop offset="1" stopColor="#6ff2c7" stopOpacity=".08" /></linearGradient>
-        </defs>
-        <circle cx="386" cy="312" r="205" fill="url(#scene-glow)" />
-        {edges.map(([a, b], i) => (
-          <g key={`${a}-${b}`}>
-            <path d={`M ${nodes[a][0]} ${nodes[a][1]} L ${nodes[b][0]} ${nodes[b][1]}`} stroke="#9ef6d5" strokeOpacity={i % 4 === 0 ? '.2' : '.095'} strokeWidth="1" />
-            {!reduced && (i === 13 || i === 21 || i === 29) && <motion.path d={`M ${nodes[a][0]} ${nodes[a][1]} L ${nodes[b][0]} ${nodes[b][1]}`} stroke="url(#edge-grad)" strokeWidth="2" strokeDasharray="18 90" animate={{ strokeDashoffset: [108, 0] }} transition={{ duration: 3, repeat: 0, ease: 'linear', delay: 0 }} />}
-          </g>
-        ))}
-        {nodes.map(([cx, cy], index) => (
-          <g key={index} filter={suspicious.has(index) ? 'url(#node-glow)' : undefined}>
-            <circle cx={cx} cy={cy} r={suspicious.has(index) ? 4 : 2.3} fill={suspicious.has(index) ? '#a0f9d7' : '#7ca99a'} fillOpacity={suspicious.has(index) ? '.95' : '.5'} />
-            {suspicious.has(index) && <motion.circle cx={cx} cy={cy} r="10" stroke="#8df4ce" strokeOpacity=".5" strokeWidth="1" animate={reduced ? undefined : { r: [7, 15, 7], opacity: [0.5, 0, 0.5] }} transition={{ duration: 2.8, repeat: 0, delay: 0 }} />}
-          </g>
-        ))}
-        <motion.path d="M 245 224 C 292 242 311 268 356 280 C 398 291 430 305 476 320" stroke="#b1f8dd" strokeWidth="1.4" strokeDasharray="4 8" opacity=".78" animate={reduced ? undefined : { strokeDashoffset: [0, -48], opacity: [0.18, 0.78, 0.18] }} transition={{ duration: 4.5, repeat: 0, ease: 'easeInOut' }} />
-        <circle cx="476" cy="320" r="38" stroke="#79ecc1" strokeOpacity=".28" />
-        <circle cx="476" cy="320" r="25" stroke="#79ecc1" strokeOpacity=".25" strokeDasharray="2 5" />
-      </svg>
-      <div className="scene-label label-top"><span className="tiny-pulse" /> SYNTHETIC SIGNAL</div>
-      <div className="scene-label label-bottom">CONCEPTUAL NETWORK</div>
-      <div className="scene-center-mark"><div className="center-core"><ScanLine size={24} strokeWidth={1.3} /></div><span>BEHAVIORAL<br />ANALYSIS</span></div>
-    </div>
-  );
-}
-
 function CapabilityArt({ kind }: { kind: 'honey' | 'behavior' | 'investigation' }) {
   return (
     <div className={`cap-art cap-art-${kind}`} aria-hidden="true">
@@ -202,16 +159,17 @@ export function LandingPage() {
         <NetworkScene />
         <OptionalHeroVideo/>
         <div className="hero-copy">
-          <motion.div initial={reduced?false:{opacity:1,y:8}} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : 0.65 }}>
+          <motion.div initial={reduced?false:{opacity:.82,y:6}} animate={{opacity:1,y:0}} transition={{duration:.42}}>
             <Eyebrow>INTELLIGENT THREAT OBSERVATION</Eyebrow>
           </motion.div>
-          <motion.h1 id="hero-title" initial={reduced?false:{opacity:1,y:10}} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : 0.8, delay: reduced ? 0 : 0.08 }}>
-            Observe the threat.<br /><span>Understand the attack.</span>
-          </motion.h1>
-          <motion.p className="hero-description" initial={reduced?false:{opacity:1,y:8}} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : 0.7, delay: reduced ? 0 : 0.18 }}>
+          <h1 id="hero-title">
+            <motion.span className="hero-line hero-line-first" initial={reduced?false:{opacity:.78,y:10}} animate={{opacity:1,y:0}} transition={{duration:.55,delay:reduced?0:.12,ease:'easeOut'}}>Observe the threat.</motion.span><br />
+            <motion.span className="hero-line hero-line-accent" initial={reduced?false:{opacity:.78,y:10}} animate={{opacity:1,y:0}} transition={{duration:.55,delay:reduced?0:.25,ease:'easeOut'}}>Understand the attack.</motion.span>
+          </h1>
+          <motion.p className="hero-description" initial={reduced?false:{opacity:.85,y:6}} animate={{opacity:1,y:0}} transition={{duration:reduced?0:.48,delay:reduced?0:.38}}>
             Transform suspicious network activity into actionable security intelligence with intelligent honeypots and behavioral analytics.
           </motion.p>
-          <motion.div className="hero-actions" initial={reduced?false:{opacity:1,y:8}} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : 0.65, delay: reduced ? 0 : 0.26 }}>
+          <motion.div className="hero-actions" initial={false} animate={{opacity:1}} transition={{duration:0}}>
             <a className="button button-primary" href="#demo">Explore live demo <ArrowRight size={16} aria-hidden="true"/></a>
             <a className="button button-quiet" href="#platform">Discover platform <ArrowDown size={15} /></a>
           </motion.div>
