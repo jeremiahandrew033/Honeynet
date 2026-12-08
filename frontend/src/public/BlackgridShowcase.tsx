@@ -5,7 +5,7 @@ import { siteConfig } from './siteConfig';
 
 const views=[
   {id:'monitoring',title:'Threat Monitoring',Icon:Activity,description:'Review recorded events and session context to understand observed interactions.',points:['Event context','Session records','Observation patterns']},
-  {id:'investigations',title:'Investigations',Icon:Search,description:'Organize alert evidence, triage cases and record analyst decisions.',points:['Evidence review','Case status','Investigation notes']},
+  {id:'investigations',title:'Investigations',Icon:Search,description:'Inspect reconstructed sessions, behavioral features and suggested labels before drawing conclusions.',points:['Session records','Behavioral features','Decision scores']},
   {id:'classifier',title:'ML Classifier',Icon:BrainCircuit,description:'Explore suggested behavioral labels, synthetic evaluation reports and feature-distribution checks. Scores are uncalibrated.',points:['Suggested labels','Review indicators','Evaluation context']},
 ] as const;
 

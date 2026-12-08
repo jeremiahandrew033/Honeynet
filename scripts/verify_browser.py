@@ -11,6 +11,7 @@ import json
 from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright, expect
+from src_showcase_capture import capture_showcase_candidates
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs" / "screenshots"
@@ -116,6 +117,8 @@ finally:
                         else:
                             expect(page.get_by_text("HONEYNET // BLACKGRID",exact=True).first).to_be_visible()
                         page.screenshot(path=str(OUTPUT/f"{role.lower()}-{width}x{height}.png"),full_page=True)
+                        if role == "Analyst" and width == 1920:
+                            capture_showcase_candidates(page, ROOT / "docs" / "showcase-candidates")
                         # The application has distinct accessible sign-out controls per layout.
                         page.get_by_role("button",name="Sign out",exact=False).first.click()
                         expect(page.get_by_role("heading",name="Welcome back")).to_be_visible(timeout=30000)

@@ -107,6 +107,11 @@ jobs:
           name: browser-verification-screenshots
           path: docs/screenshots/
           if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blackgrid-showcase-candidates
+          path: docs/showcase-candidates/
+          if-no-files-found: error
 
   public-website:
     name: Public-only website accessibility and isolation smoke
