@@ -5,6 +5,7 @@ import { NetworkScene } from './NetworkScene';
 import { CapabilityArt, PipelineVisual } from './StoryVisuals';
 import { ObservationSimulator } from './ObservationSimulator';
 import { BlackgridShowcase } from './BlackgridShowcase';
+import { useSiteMicroInteractions } from './SiteMicroInteractions';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Activity,
@@ -94,6 +95,8 @@ function Eyebrow({ children }: { children: ReactNode }) {
 export function LandingPage() {
   const [activeEvent, setActiveEvent] = useState(sampleEvents[0]);
   const [menuOpen, setMenuOpen] = useState(false);
+  const siteRoot=useRef<HTMLDivElement>(null);
+  const activeSection=useSiteMicroInteractions(siteRoot);
   const [filter,setFilter]=useState('All events');
   const [reviewed,setReviewed]=useState<string[]>([]);
   const [demoRevision,setDemoRevision]=useState(0);
@@ -105,14 +108,15 @@ export function LandingPage() {
 
 
   return (
-    <div id="top" className="public-redesign"><a href="#main" className="skip-link">Skip to content</a>
+    <div ref={siteRoot} id="top" className="public-redesign"><a href="#main" className="skip-link">Skip to content</a>
       <div className="site-backdrop" aria-hidden="true"><span className="backdrop-glow glow-a" /><span className="backdrop-glow glow-b" /></div>
       <header className="site-header">
+        <div className="reading-progress" aria-hidden="true"><span/></div>
         <div className="header-inner">
           <Wordmark />
           <nav id="main-navigation" className={`desktop-nav ${menuOpen ? 'nav-open' : ''}`} aria-label={menuOpen?"Mobile navigation":"Main navigation"}>
-            <a href="#platform" onClick={() => setMenuOpen(false)}>Platform</a>
-            <a href="#about" onClick={() => setMenuOpen(false)}>About</a>
+            <a href="#platform" aria-current={activeSection==='platform'?'location':undefined} onClick={() => setMenuOpen(false)}>Platform</a>
+            <a href="#about" aria-current={activeSection==='about'?'location':undefined} onClick={() => setMenuOpen(false)}>About</a>
             {siteConfig.signIn?<a className="mobile-signin" href={siteConfig.signIn}>Sign in <ArrowUpRight size={14} aria-hidden="true"/></a>:<span className="mobile-signin">Sign in · not configured</span>}
           </nav>
           {siteConfig.signIn?<a className="signin-link" href={siteConfig.signIn}>Sign in <ArrowUpRight size={14} aria-hidden="true"/></a>:<span className="signin-link">Sign in · not configured</span>}
@@ -135,8 +139,8 @@ export function LandingPage() {
             Transform suspicious network activity into actionable security intelligence with intelligent honeypots and behavioral analytics.
           </motion.p>
           <motion.div className="hero-actions" initial={false} animate={{opacity:1}} transition={{duration:0}}>
-            <a className="button button-primary" href="#demo">Explore live demo <ArrowRight size={16} aria-hidden="true"/></a>
-            <a className="button button-quiet" href="#platform">Discover platform <ArrowDown size={15} /></a>
+            <a className="button button-primary magnetic-cta" href="#demo"><span className="magnetic-content">Explore live demo <ArrowRight size={16} aria-hidden="true"/></span></a>
+            <a className="button button-quiet magnetic-cta" href="#platform"><span className="magnetic-content">Discover platform <ArrowDown size={15} aria-hidden="true"/></span></a>
           </motion.div>
           <div className="hero-footnote"><span className="footnote-mark"><ShieldCheck size={14} /></span><span>Illustrative product experience</span><i /> <span>No live telemetry</span></div>
         </div>
@@ -277,7 +281,7 @@ export function LandingPage() {
         <div className="closing-rule" />
         <motion.div className="closing-content" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
           <div><Eyebrow>OBSERVE WITH INTENTION</Eyebrow><h2>Make the unknown<br /><span>more understandable.</span></h2></div>
-          <a className="button button-primary closing-button" href="#demo">Explore Honeynet <ArrowRight size={16} /></a>
+          <a className="button button-primary closing-button magnetic-cta" href="#demo"><span className="magnetic-content">Explore Honeynet <ArrowRight size={16} aria-hidden="true"/></span></a>
         </motion.div>
         <div className="closing-mark"><span>HN</span><i /></div>
       </section>

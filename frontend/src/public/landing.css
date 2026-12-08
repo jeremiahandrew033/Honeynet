@@ -392,3 +392,28 @@ main:focus-visible,section[tabindex]:focus-visible{outline:2px solid #9ef6d5;out
 @media(min-width:900px) and (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){.showcase-perspective[data-perspective="active"] .showcase-product-frame{transform:perspective(1200px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y)) translateY(-2px);border-color:#77b99a}}
 @media(max-width:720px){.showcase-view-copy{min-height:0}.showcase-option{flex-direction:column;gap:5px;font-size:11px}.showcase-capture{min-height:200px}.showcase-description{padding-top:9px}.showcase-description h3{font-size:19px}.showcase-navigation{gap:9px}.showcase-perspective .product-frame-glow{filter:blur(25px)}.showcase-capture .placeholder-icon{width:40px;height:40px;margin-bottom:8px}}
 @media(prefers-reduced-motion:reduce){.showcase-product-frame{transform:none!important;transition:none!important}.showcase-spotlight{display:none}}
+
+/* Motion Experience V1 — Stage 5: restrained, event-driven micro-interactions. */
+.reading-progress{position:absolute;left:0;right:0;bottom:0;height:2px;pointer-events:none;background:#203b2e80;z-index:1}
+.reading-progress span{display:block;width:100%;height:100%;transform:scaleX(0);transform-origin:left center;background:linear-gradient(90deg,#49c994,#9ef6d5)}
+.desktop-nav a:not(.mobile-signin){position:relative}
+.desktop-nav a:not(.mobile-signin)::after{content:'';position:absolute;left:0;right:0;bottom:-9px;height:2px;background:#9ef6d5;transform:scaleX(0);transform-origin:left center;transition:transform .24s ease-out;pointer-events:none}
+.desktop-nav a:not(.mobile-signin):hover::after,.desktop-nav a:not(.mobile-signin):focus-visible::after,.desktop-nav a[aria-current="location"]::after{transform:scaleX(1)}
+.desktop-nav a[aria-current="location"]{color:#d0ffe9}
+.magnetic-cta{--micro-dx:0px;--micro-dy:0px}
+.magnetic-cta:hover,.magnetic-cta:active{transform:none}
+.magnetic-content{display:inline-flex;align-items:center;justify-content:center;gap:12px;max-width:100%;transition:transform .22s ease-out}
+.magnetic-content svg{flex-shrink:0}
+.magnetic-cta[data-micro-active="true"] .magnetic-content{transform:translate(var(--micro-dx),var(--micro-dy))}
+.magnetic-cta:focus-visible .magnetic-content{transform:none}
+.capability-card,.site-footer{--micro-x:50%;--micro-y:50%;isolation:isolate}
+.capability-card::before,.site-footer::before{content:'';position:absolute;inset:0;pointer-events:none;z-index:-1;opacity:0;transition:opacity .25s ease-out;background:radial-gradient(circle at var(--micro-x) var(--micro-y),#4be0ae25,transparent 58%)}
+.capability-card[data-micro-active="true"]::before,.site-footer[data-micro-active="true"]::before{opacity:1}
+.capability-card[data-micro-active="true"]{box-shadow:inset 0 0 0 1px #4b8066}
+.site-header .wordmark .brand-mark{animation:hn-brand-arrive .65s ease-out 1}
+@keyframes hn-brand-arrive{0%{opacity:.78;transform:translateY(4px) scale(.92)}100%{opacity:1;transform:none}}
+.signin-link svg,.mobile-signin svg,.back-top svg{transition:transform .2s ease-out}
+.signin-link:hover svg,.signin-link:focus-visible svg,.mobile-signin:hover svg,.mobile-signin:focus-visible svg,.back-top:hover svg,.back-top:focus-visible svg{transform:translate(2px,-2px)}
+.button:active:not(:disabled){filter:brightness(.94)}
+@media(max-width:720px){.desktop-nav a:not(.mobile-signin)::after{bottom:0;right:auto;width:35px}.magnetic-content{gap:9px}}
+@media(prefers-reduced-motion:reduce){.magnetic-content,.signin-link svg,.mobile-signin svg,.back-top svg,.site-header .wordmark .brand-mark{transform:none!important;animation:none!important;transition:none!important}.capability-card::before,.site-footer::before{display:none}.desktop-nav a:not(.mobile-signin)::after{transition:none!important}}

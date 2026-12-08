@@ -48,7 +48,8 @@ export function BlackgridShowcase(){
     const media=window.matchMedia('(min-width: 900px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
     const connection=(navigator as Navigator & {connection?:{saveData?:boolean}}).connection;
     let visible=false,raf=0,x=0,y=0,rx=0,ry=0;
-    const enabled=()=>media.matches&&!connection?.saveData&&visible&&!document.hidden;
+    const eligible=()=>media.matches&&!connection?.saveData&&!document.hidden;
+    const enabled=()=>eligible()&&visible;
     function neutral(){
       if(raf)cancelAnimationFrame(raf);
       raf=0;
@@ -66,10 +67,13 @@ export function BlackgridShowcase(){
       target!.dataset.perspective='active';
     }
     function move(e:PointerEvent){
-      if(!enabled()||e.pointerType!=='mouse')return;
+      if(!eligible()||e.pointerType!=='mouse')return;
       // Measure the untransformed wrapper to avoid a feedback loop.
       const r=target!.getBoundingClientRect();
-      if(r.width===0||r.height===0)return;
+      if(r.width===0||r.height===0||r.bottom<=0||r.top>=innerHeight)return;
+      // A real pointer event inside the visible wrapper may arrive before the
+      // asynchronous IntersectionObserver callback after a scroll.
+      visible=true;
       x=Math.max(0,Math.min(100,(e.clientX-r.left)/r.width*100));
       y=Math.max(0,Math.min(100,(e.clientY-r.top)/r.height*100));
       rx=(50-y)*.075;ry=(x-50)*.09;
