@@ -70,6 +70,9 @@ def main():
                     assert page.evaluate("getComputedStyle(document.querySelector('.trace')).animationName") == "none"
                     assert page.locator("video").count() == 0
                     expect(page.locator(".network-scene")).to_have_attribute("data-motion","static")
+                    expect(page.locator(".story-pipeline")).to_have_attribute("data-story-state","static")
+                    assert page.locator(".cap-art[data-story-state=static]").count() == 3
+                    expect(page.get_by_role("button",name="Replay illustrative pipeline")).not_to_be_visible()
                     expect(page.locator(".network-motion-control")).not_to_be_visible()
                     assert page.locator("[data-pulse]").evaluate_all("(nodes) => nodes.every(n => n.getAttribute('opacity') === '0')")
                     if width <= 720:
@@ -124,8 +127,34 @@ def main():
                 expect(scene).to_have_attribute("data-motion","running")
                 page.locator("#demo").scroll_into_view_if_needed()
                 expect(scene).to_have_attribute("data-motion","idle",timeout=5000)
+                # A fresh document avoids prior scrolling consuming the one-shot entrances.
+                page.close()
+                page=browser.new_page(viewport={"width":1440,"height":900},reduced_motion="no-preference")
+                page.goto(URL,wait_until="networkidle")
+                scene=page.locator(".network-scene")
+                # Verify the independent scroll storytelling sequences.
+                art=page.locator(".cap-art-honey")
+                art.scroll_into_view_if_needed()
+                expect(art).to_have_attribute("data-story-state","running",timeout=5000)
+                expect(art).to_have_attribute("data-story-state","complete",timeout=5000)
+                # Keyboard focus triggers a new finite illustration burst.
+                page.locator(".capability-card").first.get_by_role("link").focus()
+                expect(art).to_have_attribute("data-story-state","running")
+                pipeline=page.locator(".story-pipeline")
+                pipeline.scroll_into_view_if_needed()
+                expect(art).to_have_attribute("data-story-state","complete",timeout=5000)
+                expect(pipeline).to_have_attribute("data-story-state","running",timeout=5000)
+                expect(pipeline).to_have_attribute("data-story-state","complete",timeout=6000)
+                replay=page.get_by_role("button",name="Replay illustrative pipeline")
+                replay.focus()
+                page.keyboard.press("Enter")
+                expect(pipeline).to_have_attribute("data-story-state","running")
+                page.locator("#demo").scroll_into_view_if_needed()
+                expect(pipeline).to_have_attribute("data-story-state","complete",timeout=5000)
                 page.emulate_media(reduced_motion="reduce")
                 expect(scene).to_have_attribute("data-motion","static")
+                expect(pipeline).to_have_attribute("data-story-state","static")
+                expect(replay).not_to_be_visible()
                 if not (dist / "videos" / "honeynet-hero.mp4").exists():
                     expect(page.locator("video")).to_have_count(0)
                 browser.close()

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { siteConfig } from './siteConfig';
 import { OptionalHeroVideo } from './OptionalHeroVideo';
 import { NetworkScene } from './NetworkScene';
+import { CapabilityArt, PipelineVisual } from './StoryVisuals';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Activity,
@@ -17,9 +18,7 @@ import {
   LockKeyhole,
   Menu,
   Network,
-  Radio,
   ScanLine,
-  Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -72,16 +71,9 @@ const sampleEvents: SampleEvent[] = [
   },
 ];
 
-const stages = [
-  { number: '01', title: 'Observe', text: 'Decoy services create a controlled point of observation.', Icon: Radio },
-  { number: '02', title: 'Collect', text: 'Activity becomes structured telemetry for review.', Icon: Layers3 },
-  { number: '03', title: 'Understand', text: 'Related behaviors can be grouped into patterns.', Icon: Activity },
-  { number: '04', title: 'Investigate', text: 'Analysts follow context, evidence, and uncertainty.', Icon: Search },
-];
-
 const sectionReveal = {
   hidden: { opacity: 1, y: 0 },
-  visible: { opacity: 1, y: [4,0], transition:{duration:.3} },
+  visible: { opacity: [.9,1], y: [9,0], transition:{duration:.5,ease:'easeOut' as const} },
 };
 
 function Wordmark() {
@@ -95,35 +87,6 @@ function Wordmark() {
 
 function Eyebrow({ children }: { children: ReactNode }) {
   return <div className="eyebrow"><span className="eyebrow-line" />{children}</div>;
-}
-
-function CapabilityArt({ kind }: { kind: 'honey' | 'behavior' | 'investigation' }) {
-  return (
-    <div className={`cap-art cap-art-${kind}`} aria-hidden="true">
-      {kind === 'honey' && <><div className="honey-node"><Radio size={19} /></div><span className="cap-line line-a" /><span className="cap-line line-b" /><span className="cap-node node-a" /><span className="cap-node node-b" /><span className="cap-tag">DECOY SERVICE</span></>}
-      {kind === 'behavior' && <><div className="behavior-rings"><i /><i /><i /><b /></div><span className="behavior-tag">PATTERN GROUP</span><span className="behavior-path" /></>}
-      {kind === 'investigation' && <><div className="timeline"><i /><i /><i /><i /></div><div className="timeline-card"><span>EVENT CONTEXT</span><b /><b /><b /></div></>}
-    </div>
-  );
-}
-
-function PipelineVisual() {
-  const reduced = useReducedMotion();
-  return (
-    <div className="pipeline-visual">
-      <svg className="pipeline-connectors" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
-        <path d="M 100 50 H 900" stroke="#19332e" strokeWidth="1" strokeDasharray="3 7" />
-        {!reduced && <motion.path d="M 100 50 H 900" stroke="#77efc1" strokeWidth="1.5" strokeDasharray="36 900" animate={{ strokeDashoffset: [920, 0] }} transition={{ duration: 4, repeat: 0, ease: 'linear' }} />}
-      </svg>
-      {stages.map(({ number, title, text, Icon }, index) => (
-        <motion.div key={number} className="pipeline-step" variants={sectionReveal}>
-          <div className="pipeline-icon"><span className="step-number">{number}</span><Icon size={22} strokeWidth={1.4} /></div>
-          <h3>{title}</h3><p>{text}</p>
-          {index < stages.length - 1 && <ChevronRight className="mobile-step-arrow" size={17} />}
-        </motion.div>
-      ))}
-    </div>
-  );
 }
 
 export function LandingPage() {
@@ -188,18 +151,18 @@ export function LandingPage() {
       </section>
 
       <section tabIndex={-1} id="platform" className="platform-section section-shell section-space">
-        <motion.div className="section-heading split-heading" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.3 }} transition={revealTransition}>
+        <motion.div className="section-heading split-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }} transition={revealTransition}>
           <div><Eyebrow>THE PLATFORM</Eyebrow><h2>See the signal.<br /><span>Follow its story.</span></h2></div>
           <p>Honeynet is designed around a simple idea: suspicious activity becomes more useful when it can be observed, connected, and investigated with context.</p>
         </motion.div>
         <div className="capability-grid">
-          <motion.article className="capability-card" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.25 }}>
+          <motion.article className="capability-card" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
             <CapabilityArt kind="honey" /><div className="card-index">01 / OBSERVE</div><h3>Intelligent honeypots</h3><p>Controlled decoy services create a place to observe suspicious interactions without confusing them for ordinary production traffic.</p><a href="#how-it-works" aria-label="Learn how observation works" className="card-link"><ArrowUpRight size={17} /></a>
           </motion.article>
-          <motion.article className="capability-card" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.25 }} transition={{ delay: reduced ? 0 : 0.1 }}>
+          <motion.article className="capability-card" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }} transition={{ delay: reduced ? 0 : 0.1 }}>
             <CapabilityArt kind="behavior" /><div className="card-index">02 / CONNECT</div><h3>Behavioral analysis</h3><p>Bring related events into view so teams can examine patterns, ask better questions, and keep context close to the evidence.</p><a href="#demo" aria-label="Explore the synthetic demo" className="card-link"><ArrowUpRight size={17} /></a>
           </motion.article>
-          <motion.article className="capability-card" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.25 }} transition={{ delay: reduced ? 0 : 0.2 }}>
+          <motion.article className="capability-card" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }} transition={{ delay: reduced ? 0 : 0.2 }}>
             <CapabilityArt kind="investigation" /><div className="card-index">03 / UNDERSTAND</div><h3>Focused investigations</h3><p>Move from an individual observation toward a clearer picture, while keeping analyst judgment and uncertainty in the loop.</p><a href="#blackgrid" aria-label="See the BLACKGRID showcase" className="card-link"><ArrowUpRight size={17} /></a>
           </motion.article>
         </div>
@@ -207,10 +170,10 @@ export function LandingPage() {
 
       <section className="threat-section section-space">
         <div className="threat-inner section-shell">
-          <motion.div className="threat-copy" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.25 }}>
+          <motion.div className="threat-copy" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
             <Eyebrow>THE THREAT LANDSCAPE</Eyebrow><h2>Every attempt<br />leaves <span>a trace.</span></h2><p>Credential attempts. Reconnaissance. Unexpected behavior. Honeynet’s observation model puts activity into context so it can be examined rather than simply counted.</p><div className="illustrative-note"><CircleDot size={14} /> Illustrative examples · not live threat data</div>
           </motion.div>
-          <motion.div className="threat-map" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.2 }}>
+          <motion.div className="threat-map" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.2 }}>
             <div className="map-topline"><span>OBSERVATION MAP</span><span className="map-sim-tag">SYNTHETIC VIEW</span></div>
             <div className="map-canvas">
               <div className="map-grid" />
@@ -231,18 +194,18 @@ export function LandingPage() {
       </section>
 
       <section id="how-it-works" className="pipeline-section section-shell section-space">
-        <motion.div className="section-heading centered-heading" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.3 }}>
+        <motion.div className="section-heading centered-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
           <Eyebrow>FROM SIGNAL TO CONTEXT</Eyebrow><h2>Make the path <span>visible.</span></h2><p>A simple view of how an observation can become an investigation.</p>
         </motion.div>
-        <motion.div className="pipeline-wrap" initial={false} whileInView="visible" variants={{ hidden: {}, visible: { transition: { staggerChildren: reduced ? 0 : 0.12 } } }} viewport={{ once: true, amount: 0.2 }}>
+        <div className="pipeline-wrap">
           <PipelineVisual />
-        </motion.div>
-        <div className="pipeline-caption"><span className="caption-dot" /> CONCEPTUAL WORKFLOW <span className="caption-divider" /> Conceptual workflow based on Honeynet’s observation and investigation architecture.</div>
+        </div>
+        <div className="pipeline-caption"><span className="caption-dot" /> CONCEPTUAL WORKFLOW <span className="caption-divider" /> Synthetic signal only · No connection to operational telemetry.</div>
       </section>
 
       <section tabIndex={-1} id="demo" className="demo-section section-space">
         <div className="demo-shell section-shell">
-          <motion.div className="section-heading split-heading demo-heading" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.25 }}>
+          <motion.div className="section-heading split-heading demo-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
             <div><Eyebrow>SAFE TO EXPLORE</Eyebrow><h2>Curiosity, without<br /><span>the risk.</span></h2></div>
             <p>Explore a frontend-only simulation. Select a sample event to see how observation details might be brought together for review.</p>
           </motion.div>
@@ -279,10 +242,10 @@ export function LandingPage() {
 
       <section id="blackgrid" className="blackgrid-section section-shell section-space">
         <div className="blackgrid-layout">
-          <motion.div className="blackgrid-copy" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.3 }}>
+          <motion.div className="blackgrid-copy" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
             <Eyebrow>THE OPERATIONS WORKSPACE</Eyebrow><h2>Meet <span>BLACKGRID.</span></h2><p>Honeynet introduces the platform. BLACKGRID remains the security operations workspace where the real operational experience belongs.</p>{siteConfig.walkthrough?<a className="text-action" href={siteConfig.walkthrough}>Product walkthrough <ArrowUpRight size={16}/></a>:siteConfig.signIn?<a className="text-action" href={siteConfig.signIn}>Open protected workspace <ArrowUpRight size={16}/></a>:<span className="text-action">Walkthrough URL not configured</span>}{(!siteConfig.screenshot||shotFailed)&&<div className="blackgrid-disclaimer"><span className="disclaimer-marker">!</span><span>Approved BLACKGRID screenshot required. The illustration is not a deployed dashboard.</span></div>}
           </motion.div>
-          <motion.div className="product-frame-wrap" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.2 }}>
+          <motion.div className="product-frame-wrap" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.2 }}>
             <div className="product-frame-glow" />
             <div className="product-frame">
               <div className="frame-chrome"><div className="chrome-dots"><i /><i /><i /></div><span>BLACKGRID / PRODUCT SHOWCASE</span><span className="frame-zoom"><ArrowUpRight size={14} /></span></div>
@@ -301,10 +264,10 @@ export function LandingPage() {
 
       <section tabIndex={-1} id="about" className="principles-section section-space">
         <div className="principles-inner section-shell">
-          <motion.div className="principles-heading" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.3 }}>
+          <motion.div className="principles-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
             <Eyebrow>BUILT WITH INTENT</Eyebrow><h2>Security is a<br /><span>practice.</span></h2><p>Good security design is specific, testable, and transparent about what is and is not verified.</p>
           </motion.div>
-          <motion.div className="principles-list" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.2 }}>
+          <motion.div className="principles-list" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.2 }}>
             <div className="principle-row"><span className="principle-icon"><LockKeyhole size={17} /></span><div><h3>Identity and browser security</h3><p>The V3 development branch includes privileged-account MFA, encrypted TOTP secrets, role-based access, HttpOnly sessions, CSRF protection and Content Security Policy. Production deployment still needs acceptance checks.</p></div><span className="verify-label verified-label">V3</span></div>
             <div className="principle-row"><span className="principle-icon"><Layers3 size={17}/></span><div><h3>Separate identity and telemetry</h3><p>Configured runtime databases are separated and model artifacts are signature-verified before loading. Live sensor containment requires lab verification.</p></div><span className="verify-label">LAB CHECK</span></div><div className="principle-row"><span className="principle-icon"><Network size={17} /></span><div><h3>Keep the demo isolated</h3><p>This landing-page demonstration uses local synthetic examples and has no operational backend connection.</p></div><span className="verify-label verified-label"><Check size={13} /> IN DEMO</span></div>
             <div className="principle-row"><span className="principle-icon"><Activity size={17} /></span><div><h3>Make uncertainty visible</h3><p>Machine-assisted analysis can help surface relationships. It is not a substitute for investigation or analyst judgment.</p></div><span className="verify-label">LIMITS</span></div>
@@ -313,7 +276,7 @@ export function LandingPage() {
       </section>
 
       <section id="open-source" className="research-section section-shell section-space">
-        <motion.div className="research-card" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.25 }}>
+        <motion.div className="research-card" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
           <div className="research-orbit" aria-hidden="true"><span /><span /><span /><i /></div>
           <div className="research-copy"><Eyebrow>RESEARCH & TECHNOLOGY</Eyebrow><h2>Show the method.<br /><span>Respect the limits.</span></h2><p>Controlled honeypot observations become structured session features. Explicit detection rules and experimental Random Forest classification support review. Signed reports compare a synthetic holdout and hand-authored scenarios with a fixed rule baseline. Distribution checks flag feature shifts; scores remain uncalibrated. Independent real-world evaluation is outstanding.</p><div className="research-tags"><span>ARCHITECTURE</span><span>METHODOLOGY</span><span>LIMITATIONS</span></div></div>
           <div className="research-link"><a className="repo-placeholder" href={siteConfig.repository}><GitBranch size={18} aria-hidden="true"/><div><strong>ENGINEERING REPOSITORY</strong><span>Honeynet on GitHub</span></div><ArrowUpRight size={16} aria-hidden="true"/></a><p>Review the source, architecture and development history. Repository visibility and licensing should be reviewed before publication.</p></div>
@@ -322,7 +285,7 @@ export function LandingPage() {
 
       <section className="closing-section section-shell">
         <div className="closing-rule" />
-        <motion.div className="closing-content" variants={sectionReveal} initial={false} whileInView="visible" viewport={{ once: true, amount: 0.3 }}>
+        <motion.div className="closing-content" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
           <div><Eyebrow>OBSERVE WITH INTENTION</Eyebrow><h2>Make the unknown<br /><span>more understandable.</span></h2></div>
           <a className="button button-primary closing-button" href="#demo">Explore Honeynet <ArrowRight size={16} /></a>
         </motion.div>
