@@ -15,6 +15,7 @@ const DURATION = 4200; // Finite burst; no permanent animation loop.
 const FRAME_MS = 1000/30;
 const clamp = (n:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,n));
 const baseOpacity = (i:number)=>i%4===0 ? .20 : .095;
+const setAttribute=(element:Element,name:string,value:string)=>{if(element.getAttribute(name)!==value)element.setAttribute(name,value);};
 
 export function NetworkScene(){
   const rootRef=useRef<HTMLDivElement>(null);
@@ -37,6 +38,8 @@ export function NetworkScene(){
     let visible=false,frame=0,started=0,lastFrame=-Infinity,hasStarted=false;
     let pointer:{x:number;y:number}|null=null;
     let tx=0,ty=0;
+    let lastPointer:{x:number;y:number}|null=null;
+    let strengths=NODES.map(()=>0);
     const eligible=()=>media.matches&&!connection?.saveData;
     const allowed=()=>eligible()&&!pausedRef.current&&visible&&!document.hidden;
 
@@ -49,7 +52,7 @@ export function NetworkScene(){
       });
       pulses.forEach(el=>el.setAttribute('opacity','0'));
       hub.setAttribute('r','38');hub.setAttribute('stroke-opacity','.28');
-      tx=ty=0;root!.dataset.pointer='idle';
+      tx=ty=0;lastPointer=null;strengths=NODES.map(()=>0);root!.dataset.pointer='idle';
     }
     function stop(){
       if(frame)cancelAnimationFrame(frame);
@@ -67,23 +70,26 @@ export function NetworkScene(){
       const targetX=pointer?clamp((pointer.x-390)/390*8,-8,8):0;
       const targetY=pointer?clamp((pointer.y-320)/320*6,-6,6):0;
       tx+=(targetX-tx)*.22;ty+=(targetY-ty)*.22;
-      mesh.setAttribute('transform','translate('+tx.toFixed(2)+' '+ty.toFixed(2)+')');
-      const influence=(x:number,y:number)=>pointer?Math.max(0,1-Math.hypot(x-pointer.x,y-pointer.y)/150):0;
-      links.forEach((el,i)=>{
-        const [a,b]=EDGES[i], [ax,ay]=NODES[a], [bx,by]=NODES[b];
-        const strength=Math.max(influence(ax,ay),influence(bx,by));
-        el.setAttribute('stroke-opacity',(baseOpacity(i)+strength*.60).toFixed(3));
-      });
-      nodes.forEach((el,i)=>{
-        const [x,y]=NODES[i],strength=influence(x,y);
-        const base=i===23?3:SIGNAL_NODES.has(i)?4:2.3;
-        el.setAttribute('r',(base+strength*2.6).toFixed(2));
-        el.setAttribute('fill-opacity',String(Math.min(1,((i===23||SIGNAL_NODES.has(i)) ? .95 : .5)+strength*.5)));
-      });
-      let hubStrength=influence(476,320);
+      setAttribute(mesh,'transform','translate('+tx.toFixed(2)+' '+ty.toFixed(2)+')');
+      // Proximity changes only on a new pointer position, not on every pulse frame.
+      if(pointer?.x!==lastPointer?.x||pointer?.y!==lastPointer?.y){
+        const current=pointer;
+        strengths=NODES.map(([x,y])=>current?Math.max(0,1-Math.hypot(x-current.x,y-current.y)/150):0);
+        lastPointer=current;
+        links.forEach((el,i)=>{
+          const [a,b]=EDGES[i],strength=Math.max(strengths[a],strengths[b]);
+          setAttribute(el,'stroke-opacity',(baseOpacity(i)+strength*.60).toFixed(3));
+        });
+        nodes.forEach((el,i)=>{
+          const strength=strengths[i],base=i===23?3:SIGNAL_NODES.has(i)?4:2.3;
+          setAttribute(el,'r',(base+strength*2.6).toFixed(2));
+          setAttribute(el,'fill-opacity',String(Math.min(1,((i===23||SIGNAL_NODES.has(i)) ? .95 : .5)+strength*.5)));
+        });
+      }
+      let hubStrength=strengths[23];
       pulses.forEach((el,i)=>{
         const phase=(elapsed-i*500)/2500;
-        if(phase<0||phase>1){el.setAttribute('opacity','0');return;}
+        if(phase<0||phase>1){setAttribute(el,'opacity','0');return;}
         const route=ROUTES[i],pos=phase*(route.length-1),segment=Math.min(route.length-2,Math.floor(pos)),fraction=pos-segment;
         const [ax,ay]=NODES[route[segment]],[bx,by]=NODES[route[segment+1]];
         el.setAttribute('cx',String(ax+(bx-ax)*fraction));
@@ -91,8 +97,8 @@ export function NetworkScene(){
         el.setAttribute('opacity',String(Math.min(1,phase*15,(1-phase)*15)));
         if(phase>.85)hubStrength=Math.max(hubStrength,Math.sin((phase-.85)/.15*Math.PI));
       });
-      hub.setAttribute('r',(38+hubStrength*6).toFixed(2));
-      hub.setAttribute('stroke-opacity',(.28+hubStrength*.52).toFixed(3));
+      setAttribute(hub,'r',(38+hubStrength*6).toFixed(2));
+      setAttribute(hub,'stroke-opacity',(.28+hubStrength*.52).toFixed(3));
       frame=requestAnimationFrame(tick);
     }
     function begin(){

@@ -24,3 +24,8 @@ The preceding ML V2 commit 2eb6f193094446b60d6061ef4a0e85a671e7a821 passed the s
 - [ ] Run authorized redacted secret scan across repository history and local runtime. Existing tracked logs/cowrie.json and legacy model files must be reviewed; do not publish operational logs. Preserve a secure local backup before any untracking and coordinate history cleanup separately. Public artifact allowlisting does not sanitize Git history.
 - [ ] Review repository visibility, ownership and licensing before calling this an open-source release. No license is asserted here.
 - [ ] Confirm final CI on candidate SHA, review all release blockers, obtain maintainer approval, then decide on merge/tag/release. Main remains unchanged.
+
+## Motion Experience V1 final acceptance
+- [ ] Verify final CI, including normal-motion touch emulation, reduced motion, keyboard navigation, viewport transitions and public-only asset budgets.
+- [ ] Measure animation frame timing, CPU and memory on actual low-end mobile and desktop devices. Check scroll/layout stability and Core Web Vitals on HTTPS staging. Browser smoke tests are not performance benchmarks.
+- [ ] If optional video is supplied, verify pause/resume, off-screen/hidden-tab suspension, manual pause retention and reduced-motion/data-saver behavior using the actual media. Approve synthetic-only screenshots separately.

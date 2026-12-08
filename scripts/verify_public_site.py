@@ -262,6 +262,28 @@ def main():
                 assert page.locator(".site-header .brand-mark").evaluate("(el)=>getComputedStyle(el).animationName")=="none"
                 if not (dist / "videos" / "honeynet-hero.mp4").exists():
                     expect(page.locator("video")).to_have_count(0)
+                # Real touch emulation with normal motion: no desktop-only pointer work or video probe.
+                page.close()
+                mobile=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,device_scale_factor=2,reduced_motion="no-preference")
+                page=mobile.new_page()
+                mobile_requests=[]
+                page.on("request",lambda request: mobile_requests.append(request.url))
+                page.goto(URL,wait_until="networkidle")
+                expect(page.locator(".network-scene")).to_have_attribute("data-motion","static")
+                expect(page.locator(".network-motion-control")).not_to_be_visible()
+                assert page.evaluate("matchMedia('(pointer: coarse)').matches")
+                assert page.evaluate("getComputedStyle(document.querySelector('.site-header')).backdropFilter")=="none"
+                page.get_by_role("link",name="Explore live demo",exact=True).tap()
+                simulation=page.locator(".observation-simulator")
+                simulation.get_by_role("button",name="Run simulation",exact=True).tap()
+                expect(simulation).to_have_attribute("data-simulation-state","running")
+                simulation.get_by_role("button",name="Show result",exact=True).tap()
+                expect(simulation).to_have_attribute("data-simulation-state","complete")
+                assert not page.locator("[data-micro-active=true]").count()
+                assert not any("/videos/" in url or "/api/" in url or "/demo-api/" in url for url in mobile_requests), mobile_requests
+                assert all(url.startswith(URL) for url in mobile_requests),mobile_requests
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                mobile.close()
                 browser.close()
         finally:
             process.terminate()
