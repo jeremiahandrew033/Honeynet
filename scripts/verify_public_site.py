@@ -48,6 +48,8 @@ def main():
                     expect(page.get_by_role("heading",level=1)).to_contain_text("Observe the threat.")
                     expect(page.get_by_role("heading",level=1)).to_contain_text("Understand the attack.")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    if width >= 1100:
+                        assert page.evaluate("""() => Array.from(document.querySelectorAll(".hero-line")).every(line => line.getBoundingClientRect().height <= parseFloat(getComputedStyle(line).lineHeight)*1.2 && line.scrollWidth <= line.clientWidth+1)"""), f"Desktop hero headline wraps at {width}px"
                     assert page.evaluate("""() => {
                         const cue=document.querySelector(".scroll-cue").getBoundingClientRect();
                         const hero=document.querySelector(".hero").getBoundingClientRect();
@@ -90,7 +92,7 @@ def main():
                     expect(page.locator("main")).to_be_focused()
                     page.get_by_role("link",name="Discover platform",exact=True).click()
                     assert page.url.endswith("#platform")
-                    page.get_by_role("link",name="Explore live demo",exact=True).click()
+                    page.get_by_role("link",name="Explore interactive demo",exact=True).click()
                     expect(page.get_by_text("SYNTHETIC DEMONSTRATION",exact=True)).to_be_visible()
                     page.get_by_label("Filter example events").select_option("RECONNAISSANCE")
                     expect(page.get_by_role("heading",name="Service discovery sequence",exact=True)).to_be_visible()
@@ -239,7 +241,7 @@ def main():
                 page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
                 progress=page.locator(".reading-progress span")
                 expect(progress).to_have_attribute("data-progress","0.0000")
-                cta=page.get_by_role("link",name="Explore live demo",exact=True)
+                cta=page.get_by_role("link",name="Explore interactive demo",exact=True)
                 cta.hover(position={"x":20,"y":20})
                 expect(cta).to_have_attribute("data-micro-active","true")
                 assert cta.evaluate("(el)=>Boolean(el.style.getPropertyValue('--micro-dx'))")
@@ -273,7 +275,7 @@ def main():
                 expect(page.locator(".network-motion-control")).not_to_be_visible()
                 assert page.evaluate("matchMedia('(pointer: coarse)').matches")
                 assert page.evaluate("getComputedStyle(document.querySelector('.site-header')).backdropFilter")=="none"
-                page.get_by_role("link",name="Explore live demo",exact=True).tap()
+                page.get_by_role("link",name="Explore interactive demo",exact=True).tap()
                 simulation=page.locator(".observation-simulator")
                 simulation.get_by_role("button",name="Run simulation",exact=True).tap()
                 expect(simulation).to_have_attribute("data-simulation-state","running")

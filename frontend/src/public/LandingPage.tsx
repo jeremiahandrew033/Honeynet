@@ -139,7 +139,7 @@ export function LandingPage() {
             Transform suspicious network activity into actionable security intelligence with intelligent honeypots and behavioral analytics.
           </motion.p>
           <motion.div className="hero-actions" initial={false} animate={{opacity:1}} transition={{duration:0}}>
-            <a className="button button-primary magnetic-cta" href="#demo"><span className="magnetic-content">Explore live demo <ArrowRight size={16} aria-hidden="true"/></span></a>
+            <a className="button button-primary magnetic-cta" href="#demo"><span className="magnetic-content">Explore interactive demo <ArrowRight size={16} aria-hidden="true"/></span></a>
             <a className="button button-quiet magnetic-cta" href="#platform"><span className="magnetic-content">Discover platform <ArrowDown size={15} aria-hidden="true"/></span></a>
           </motion.div>
           <div className="hero-footnote"><span className="footnote-mark"><ShieldCheck size={14} /></span><span>Illustrative product experience</span><i /> <span>No live telemetry</span></div>
@@ -250,7 +250,7 @@ export function LandingPage() {
       <section tabIndex={-1} id="blackgrid" className="blackgrid-section section-shell section-space">
         <div className="blackgrid-layout">
           <motion.div className="blackgrid-copy" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
-            <Eyebrow>THE OPERATIONS WORKSPACE</Eyebrow><h2>Meet <span>BLACKGRID.</span></h2><p>Honeynet introduces the platform. BLACKGRID remains the security operations workspace where the real operational experience belongs.</p>{siteConfig.walkthrough?<a className="text-action" href={siteConfig.walkthrough}>Product walkthrough <ArrowUpRight size={16}/></a>:siteConfig.signIn?<a className="text-action" href={siteConfig.signIn}>Open protected workspace <ArrowUpRight size={16}/></a>:<span className="text-action">Walkthrough URL not configured</span>}<div className="blackgrid-disclaimer"><span className="disclaimer-marker">i</span><span>Explore the workspace concepts below. Only approved static captures can appear here; no operational data is retrieved.</span></div>
+            <Eyebrow>THE OPERATIONS WORKSPACE</Eyebrow><h2>Meet <span>BLACKGRID.</span></h2><p>Honeynet introduces the platform. BLACKGRID remains the security operations workspace where the real operational experience belongs.</p>{siteConfig.walkthrough?<a className="text-action" href={siteConfig.walkthrough}>Product walkthrough <ArrowUpRight size={16}/></a>:siteConfig.signIn?<a className="text-action" href={siteConfig.signIn}>Open protected workspace <ArrowUpRight size={16}/></a>:<span className="text-action">Workspace walkthrough not yet available</span>}<div className="blackgrid-disclaimer"><span className="disclaimer-marker">i</span><span>Explore the workspace concepts below. Only approved static captures can appear here; no operational data is retrieved.</span></div>
           </motion.div>
           <BlackgridShowcase/>
         </div>
@@ -273,7 +273,7 @@ export function LandingPage() {
         <motion.div className="research-card" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
           <div className="research-orbit" aria-hidden="true"><span /><span /><span /><i /></div>
           <div className="research-copy"><Eyebrow>RESEARCH & TECHNOLOGY</Eyebrow><h2>Show the method.<br /><span>Respect the limits.</span></h2><p>Controlled honeypot observations become structured session features. Explicit detection rules and experimental Random Forest classification support review. Signed reports compare a synthetic holdout and hand-authored scenarios with a fixed rule baseline. Distribution checks flag feature shifts; scores remain uncalibrated. Independent real-world evaluation is outstanding.</p><div className="research-tags"><span>ARCHITECTURE</span><span>METHODOLOGY</span><span>LIMITATIONS</span></div></div>
-          <div className="research-link"><a className="repo-placeholder" href={siteConfig.repository}><GitBranch size={18} aria-hidden="true"/><div><strong>ENGINEERING REPOSITORY</strong><span>Honeynet on GitHub</span></div><ArrowUpRight size={16} aria-hidden="true"/></a><p>Review the source, architecture and development history. Repository visibility and licensing should be reviewed before publication.</p></div>
+          <div className="research-link"><a className="repo-placeholder" href={siteConfig.repository}><GitBranch size={18} aria-hidden="true"/><div><strong>ENGINEERING REPOSITORY</strong><span>Honeynet on GitHub</span></div><ArrowUpRight size={16} aria-hidden="true"/></a><p>Explore the engineering repository, architecture and development history.</p></div>
         </motion.div>
       </section>
 

@@ -425,3 +425,6 @@ main:focus-visible,section[tabindex]:focus-visible{outline:2px solid #9ef6d5;out
   .product-frame-glow{filter:blur(24px)}
   .network-svg{filter:none}
 }
+
+/* Screenshot review: keep the two-part desktop headline on two lines. */
+@media(min-width:1100px){.hero-copy{width:72%;max-width:900px}.hero h1{font-size:clamp(51px,4.65vw,69px);letter-spacing:-.06em}}
