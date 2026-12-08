@@ -49,15 +49,15 @@ def main():
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     assert page.evaluate("""() => {
                         const lum = color => { const rgb=color.match(/[0-9.]+/g).slice(0,3).map(x=>+x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4); return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]; };
-                        const button=getComputedStyle(document.querySelector(".hero .primary"));
+                        const button=getComputedStyle(document.querySelector(".hero .button-primary"));
                         const a=lum(button.color),b=lum(button.backgroundColor);
                         const root=getComputedStyle(document.documentElement);
                         const c=lum(root.color),d=lum(root.backgroundColor);
                         return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5 && (Math.max(c,d)+.05)/(Math.min(c,d)+.05)>=4.5;
                     }"""), "Primary button or base text contrast below 4.5:1"
-                    assert page.evaluate("getComputedStyle(document.querySelector('.signal-path')).animationName") == "none"
+                    assert page.evaluate("getComputedStyle(document.querySelector('.trace')).animationName") == "none"
                     assert page.locator("video").count() == 0
-                    if width <= 640:
+                    if width <= 720:
                         toggle = page.get_by_role("button",name="Open menu")
                         toggle.focus()
                         page.keyboard.press("Enter")
@@ -65,6 +65,7 @@ def main():
                         page.keyboard.press("Escape")
                         expect(toggle).to_be_focused()
                         expect(page.get_by_role("navigation",name="Mobile navigation")).to_have_count(0)
+                        expect(page.locator("#main-navigation")).not_to_be_visible()
                     page.get_by_role("link",name="Skip to content").focus()
                     page.keyboard.press("Enter")
                     expect(page.locator("main")).to_be_focused()
@@ -72,8 +73,8 @@ def main():
                     assert page.url.endswith("#platform")
                     page.get_by_role("link",name="Explore live demo",exact=True).click()
                     expect(page.get_by_text("SYNTHETIC DEMONSTRATION",exact=True)).to_be_visible()
-                    page.get_by_label("Filter example events").select_option("Reconnaissance")
-                    expect(page.get_by_role("heading",name="Reconnaissance",exact=True).last).to_be_visible()
+                    page.get_by_label("Filter example events").select_option("RECONNAISSANCE")
+                    expect(page.get_by_role("heading",name="Service discovery sequence",exact=True)).to_be_visible()
                     page.get_by_role("button",name="Mark reviewed").click()
                     expect(page.get_by_role("status")).to_have_text("1 of 3 examples reviewed")
                     page.get_by_role("button",name="Reset demo").click()
