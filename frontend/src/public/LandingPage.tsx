@@ -4,6 +4,7 @@ import { OptionalHeroVideo } from './OptionalHeroVideo';
 import { NetworkScene } from './NetworkScene';
 import { CapabilityArt, PipelineVisual } from './StoryVisuals';
 import { ObservationSimulator } from './ObservationSimulator';
+import { BlackgridShowcase } from './BlackgridShowcase';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Activity,
@@ -96,7 +97,6 @@ export function LandingPage() {
   const [filter,setFilter]=useState('All events');
   const [reviewed,setReviewed]=useState<string[]>([]);
   const [demoRevision,setDemoRevision]=useState(0);
-  const [shotFailed,setShotFailed]=useState(false);
   const menuButton=useRef<HTMLButtonElement>(null);
   const visibleEvents=sampleEvents.filter(e=>filter==='All events'||e.type===filter);
   useEffect(()=>{if(!menuOpen)return;document.querySelector<HTMLAnchorElement>('#main-navigation a')?.focus();const close=(e:KeyboardEvent)=>{if(e.key==='Escape'){setMenuOpen(false);menuButton.current?.focus();}};window.addEventListener('keydown',close);const mq=window.matchMedia('(min-width:721px)');const resize=()=>{if(mq.matches)setMenuOpen(false);};mq.addEventListener('change',resize);return()=>{window.removeEventListener('keydown',close);mq.removeEventListener('change',resize)};},[menuOpen]);
@@ -243,25 +243,12 @@ export function LandingPage() {
         </div>
       </section>
 
-      <section id="blackgrid" className="blackgrid-section section-shell section-space">
+      <section tabIndex={-1} id="blackgrid" className="blackgrid-section section-shell section-space">
         <div className="blackgrid-layout">
           <motion.div className="blackgrid-copy" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
-            <Eyebrow>THE OPERATIONS WORKSPACE</Eyebrow><h2>Meet <span>BLACKGRID.</span></h2><p>Honeynet introduces the platform. BLACKGRID remains the security operations workspace where the real operational experience belongs.</p>{siteConfig.walkthrough?<a className="text-action" href={siteConfig.walkthrough}>Product walkthrough <ArrowUpRight size={16}/></a>:siteConfig.signIn?<a className="text-action" href={siteConfig.signIn}>Open protected workspace <ArrowUpRight size={16}/></a>:<span className="text-action">Walkthrough URL not configured</span>}{(!siteConfig.screenshot||shotFailed)&&<div className="blackgrid-disclaimer"><span className="disclaimer-marker">!</span><span>Approved BLACKGRID screenshot required. The illustration is not a deployed dashboard.</span></div>}
+            <Eyebrow>THE OPERATIONS WORKSPACE</Eyebrow><h2>Meet <span>BLACKGRID.</span></h2><p>Honeynet introduces the platform. BLACKGRID remains the security operations workspace where the real operational experience belongs.</p>{siteConfig.walkthrough?<a className="text-action" href={siteConfig.walkthrough}>Product walkthrough <ArrowUpRight size={16}/></a>:siteConfig.signIn?<a className="text-action" href={siteConfig.signIn}>Open protected workspace <ArrowUpRight size={16}/></a>:<span className="text-action">Walkthrough URL not configured</span>}<div className="blackgrid-disclaimer"><span className="disclaimer-marker">i</span><span>Explore the workspace concepts below. Only approved static captures can appear here; no operational data is retrieved.</span></div>
           </motion.div>
-          <motion.div className="product-frame-wrap" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.2 }}>
-            <div className="product-frame-glow" />
-            <div className="product-frame">
-              <div className="frame-chrome"><div className="chrome-dots"><i /><i /><i /></div><span>BLACKGRID / PRODUCT SHOWCASE</span><span className="frame-zoom"><ArrowUpRight size={14} /></span></div>
-              {siteConfig.screenshot&&!shotFailed?<img className="approved-dashboard-shot" src={siteConfig.screenshot} alt="Approved BLACKGRID product screenshot" width="1200" height="675" loading="lazy" onError={()=>setShotFailed(true)}/>:<div className="screenshot-placeholder">
-                <div className="placeholder-grid" />
-                <div className="placeholder-icon"><ScanLine size={27} /></div>
-                <strong>ADD APPROVED BLACKGRID SCREENSHOT</strong>
-                <span>Replace this clearly marked visual placeholder<br />with a real product capture.</span>
-                <div className="placeholder-corner corner-tl" /><div className="placeholder-corner corner-tr" /><div className="placeholder-corner corner-bl" /><div className="placeholder-corner corner-br" />
-              </div>}
-              <div className="frame-caption"><span>BLACKGRID</span><span>OPERATIONAL WORKSPACE <i>·</i> {siteConfig.screenshot&&!shotFailed?"APPROVED SCREENSHOT":"SCREENSHOT NEEDED"}</span></div>
-            </div>
-          </motion.div>
+          <BlackgridShowcase/>
         </div>
       </section>
 

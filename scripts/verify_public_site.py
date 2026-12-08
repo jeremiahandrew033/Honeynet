@@ -1,5 +1,6 @@
 """Public-only browser checks. No operational API, database or credentials."""
 from pathlib import Path
+import re
 import subprocess
 import time
 from urllib.request import urlopen
@@ -106,6 +107,25 @@ def main():
                     expect(page.get_by_role("status")).to_have_text("0 of 3 examples reviewed")
                     expect(simulation).to_have_attribute("data-simulation-state","ready")
                     expect(simulation.locator("progress")).to_have_attribute("value","0")
+                    # Keyboard/pointer view selection, real-image fallback, and mobile layout.
+                    showcase=page.locator(".blackgrid-showcase")
+                    selector=showcase.get_by_role("group",name="BLACKGRID product views")
+                    expect(selector.get_by_role("button",name="Threat Monitoring")).to_have_attribute("aria-pressed","true")
+                    selector.get_by_role("button",name="Investigations").focus()
+                    page.keyboard.press("Enter")
+                    expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","investigations")
+                    expect(selector.get_by_role("button",name="Investigations")).to_have_attribute("aria-pressed","true")
+                    showcase.get_by_role("button",name="Next product view").click()
+                    expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","classifier")
+                    showcase.get_by_role("button",name="Next product view").click()
+                    expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","monitoring")
+                    showcase.get_by_role("button",name="Previous product view").click()
+                    expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","classifier")
+                    if not list((dist / "images").glob("blackgrid-classifier.*")):
+                        expect(showcase.locator(".showcase-capture")).to_have_attribute("data-image-state",re.compile("^(placeholder|unavailable)$"))
+                        expect(showcase.get_by_text("Visual placeholder · Not a deployed dashboard",exact=True)).to_be_visible()
+                    expect(showcase.locator(".showcase-perspective")).to_have_attribute("data-perspective","idle")
+                    assert showcase.locator(".showcase-product-frame").evaluate("(el) => getComputedStyle(el).transform")=="none"
                     assert not any("/api/" in url or "/demo-api/" in url for url in requests), requests
                     assert all(url.startswith(URL) for url in requests), requests
                     assert not errors, errors
@@ -196,6 +216,23 @@ def main():
                 expect(pipeline).to_have_attribute("data-story-state","static")
                 expect(replay).not_to_be_visible()
                 assert not simulation_requests, simulation_requests
+                # Showcase pointer interaction is independent of the simulation.
+                page.emulate_media(reduced_motion="no-preference")
+                showcase=page.locator(".blackgrid-showcase")
+                perspective=showcase.locator(".showcase-perspective")
+                perspective.scroll_into_view_if_needed()
+                bounds=perspective.bounding_box()
+                assert bounds
+                page.mouse.move(bounds["x"]+bounds["width"]*.8,bounds["y"]+bounds["height"]*.35)
+                expect(perspective).to_have_attribute("data-perspective","active")
+                page.wait_for_function("() => Boolean(document.querySelector('.showcase-product-frame').style.getPropertyValue('--tilt-y'))")
+                page.mouse.move(5,5)
+                expect(perspective).to_have_attribute("data-perspective","idle")
+                page.mouse.move(bounds["x"]+bounds["width"]*.8,bounds["y"]+bounds["height"]*.35)
+                expect(perspective).to_have_attribute("data-perspective","active")
+                page.emulate_media(reduced_motion="reduce")
+                expect(perspective).to_have_attribute("data-perspective","idle")
+                assert showcase.locator(".showcase-product-frame").evaluate("(el) => getComputedStyle(el).transform")=="none"
                 if not (dist / "videos" / "honeynet-hero.mp4").exists():
                     expect(page.locator("video")).to_have_count(0)
                 browser.close()

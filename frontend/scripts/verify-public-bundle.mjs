@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 
 const root = resolve('dist-public');
 const approved = new Set(['index.html','favicon.svg','icons.svg','images/honeynet-hero.svg','images/blackgrid.webp','images/blackgrid.png','images/blackgrid.jpg','images/blackgrid.jpeg','videos/honeynet-hero.mp4']);
+for(const view of ['monitoring','investigations','classifier'])for(const ext of ['webp','png','jpg','jpeg'])approved.add('images/blackgrid-'+view+'.'+ext);
 let staticBytes=0, jsGzip=0;
 const inventory=[];
 async function inspect(dir){

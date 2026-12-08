@@ -13,6 +13,8 @@ The preceding ML V2 commit 2eb6f193094446b60d6061ef4a0e85a671e7a821 passed the s
 - [ ] Supply and approve synthetic-demo BLACKGRID screenshot(s), walkthrough and optional hero video. Strip metadata and verify no credentials, production addresses or telemetry. A visible placeholder is acceptable for local development, not evidence of product quality. Review optional video playback and pause with actual media, data saver and motion preferences.
 - [ ] Set a verified HTTPS sign-in destination if appropriate. A standalone public build without one deliberately has no operational login link.
 
+- [ ] Review all three BLACKGRID showcase captures (Threat Monitoring, Investigations and ML Classifier), strip metadata, check privacy and verify local-only image configuration. If screenshots are missing, placeholders must remain explicitly labeled. Check the actual screenshot load/failure behavior and desktop perspective effects.
+
 ## Operational acceptance
 - [ ] Stop services; secure backup and verify restoration of identity DB, telemetry DB and associated keys before migrating. Run database split, TOTP migration if needed, trusted model training, infrastructure checks, then Windows launcher smoke locally. Do not run destructive migrations or retention against evidence without authorization.
 - [ ] Verify actual approved Cowrie image boot, isolated lab network, host/LAN/Internet egress denial, filesystem restrictions and resource limits. CI tests configuration and API/monitor containers; it does not run Cowrie.

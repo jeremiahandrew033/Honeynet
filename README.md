@@ -274,3 +274,17 @@ Capability illustrations now perform finite 2.1-second sequences on first viewpo
 #### Motion Experience V1 — Stage 3
 
 The public demo adds a guided synthetic observation sequence tied to the selected sample. Five scripted steps illustrate observation, collection, behavioral analysis, evidence preparation and analyst review, with scenario-specific explanatory text for repeated login attempts, service discovery and unexpected request paths. Run, pause, resume, replay, show result and reset controls work with keyboard and pointer input. Progress is accessible, reduced-motion users receive the result immediately, and a running sequence pauses when off-screen or the document becomes hidden. Changing the sample or resetting the demo discards the prior sequence. Review actions in the existing example queue are independent of the illustrative sequence. No actual detector, model inference, attack traffic, user secrets, API request or storage is involved. Tests exercise all three sample paths, motion and reduced-motion interactions and cancellation. Device visual review remains outstanding.
+
+#### Motion Experience V1 — Stage 4
+
+BLACKGRID's public showcase now has three selectable views, accessible previous/next controls, a finite viewport entrance, subtle pointer-controlled perspective and a moving spotlight. Motion is disabled for reduced-motion, coarse-pointer, narrow-screen and detected data-saver users. Pointer updates are event-driven (one scheduled animation frame, not a continuous loop), and transforms reset on pointer leave, off-screen exit and hidden tabs. No operational routes or telemetry are fetched. No autoplayed carousel or fabricated dashboard images are included.
+
+Supply approved, metadata-stripped screenshots of the **actual workspace running with synthetic data only**. Review captures for credentials, QR codes, recovery codes, private addresses and identifying telemetry before placing them in `frontend/public/images/`. Supported filenames are `blackgrid-monitoring.webp`, `blackgrid-investigations.webp`, `blackgrid-classifier.webp` (png/jpg/jpeg also supported). Configure the corresponding Vite build variables in `frontend/.env.local` for combined local development or `frontend/.env.public-site.local` for standalone build:
+
+```dotenv
+VITE_BLACKGRID_MONITORING_SCREENSHOT=/images/blackgrid-monitoring.webp
+VITE_BLACKGRID_INVESTIGATIONS_SCREENSHOT=/images/blackgrid-investigations.webp
+VITE_BLACKGRID_CLASSIFIER_SCREENSHOT=/images/blackgrid-classifier.webp
+```
+
+The previous `VITE_BLACKGRID_SCREENSHOT=/images/blackgrid.webp` remains supported as a fallback for Threat Monitoring. Docker public builds accept the same variables as explicit build arguments. Unconfigured views show labeled placeholders; load failures show an unavailable state. Images are local, selected on demand, constrained by the release filename allowlist and existing size budgets. Full-image links only appear after successful loading. The site cannot verify whether supplied content is safe: human approval and sanitization are required. CI covers unconfigured view switching, keyboard input, wrapping, reduced motion and perspective interaction; real screenshot integration and visual review remain pending.
