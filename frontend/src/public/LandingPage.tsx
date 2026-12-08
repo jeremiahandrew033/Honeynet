@@ -3,6 +3,7 @@ import { siteConfig } from './siteConfig';
 import { OptionalHeroVideo } from './OptionalHeroVideo';
 import { NetworkScene } from './NetworkScene';
 import { CapabilityArt, PipelineVisual } from './StoryVisuals';
+import { ObservationSimulator } from './ObservationSimulator';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Activity,
@@ -94,6 +95,7 @@ export function LandingPage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [filter,setFilter]=useState('All events');
   const [reviewed,setReviewed]=useState<string[]>([]);
+  const [demoRevision,setDemoRevision]=useState(0);
   const [shotFailed,setShotFailed]=useState(false);
   const menuButton=useRef<HTMLButtonElement>(null);
   const visibleEvents=sampleEvents.filter(e=>filter==='All events'||e.type===filter);
@@ -207,11 +209,11 @@ export function LandingPage() {
         <div className="demo-shell section-shell">
           <motion.div className="section-heading split-heading demo-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
             <div><Eyebrow>SAFE TO EXPLORE</Eyebrow><h2>Curiosity, without<br /><span>the risk.</span></h2></div>
-            <p>Explore a frontend-only simulation. Select a sample event to see how observation details might be brought together for review.</p>
+            <p>Choose a synthetic sample, inspect its details, then run an animated observation sequence to see how context becomes evidence for analyst review.</p>
           </motion.div>
           <div className="simulator">
             <div className="sim-topbar"><div className="sim-product"><span className="sim-product-mark"><ScanLine size={15} /></span><span>HONEYNET <b>/</b> OBSERVATION VIEW</span></div><div className="sim-status"><span className="status-lamp" /> SYNTHETIC DEMONSTRATION</div></div>
-            <div className="demo-controls"><label htmlFor="event-filter">Filter example events</label><select id="event-filter" value={filter} onChange={e=>{const value=e.target.value;setFilter(value);setActiveEvent(sampleEvents.find(event=>value==="All events"||event.type===value)??sampleEvents[0]);}}><option>All events</option>{sampleEvents.map(e=><option key={e.id} value={e.type}>{e.type==="RECONNAISSANCE"?"Reconnaissance":e.type==="CREDENTIAL ATTEMPT"?"Credential attempts":"Unusual behavior"}</option>)}</select><span role="status">{reviewed.length} of {sampleEvents.length} examples reviewed</span><button className="button button-quiet" type="button" onClick={()=>{setReviewed([]);setFilter("All events");setActiveEvent(sampleEvents[0]);}}>Reset demo</button></div><div className="sim-body">
+            <div className="demo-controls"><label htmlFor="event-filter">Filter example events</label><select id="event-filter" value={filter} onChange={e=>{const value=e.target.value;setFilter(value);setActiveEvent(sampleEvents.find(event=>value==="All events"||event.type===value)??sampleEvents[0]);}}><option>All events</option>{sampleEvents.map(e=><option key={e.id} value={e.type}>{e.type==="RECONNAISSANCE"?"Reconnaissance":e.type==="CREDENTIAL ATTEMPT"?"Credential attempts":"Unusual behavior"}</option>)}</select><span role="status">{reviewed.length} of {sampleEvents.length} examples reviewed</span><button className="button button-quiet" type="button" onClick={()=>{setReviewed([]);setFilter("All events");setActiveEvent(sampleEvents[0]);setDemoRevision(value=>value+1);}}>Reset demo</button></div><div className="sim-body">
               <div className="event-column">
                 <div className="sim-column-head"><span>OBSERVED EVENTS</span><span>{visibleEvents.length} SAMPLES</span></div>
                 <div className="event-list" role="group" aria-label="Synthetic sample events">
@@ -235,6 +237,7 @@ export function LandingPage() {
                 <button type="button" className="button button-primary review-action" disabled={reviewed.includes(activeEvent.id)} onClick={()=>setReviewed(previous=>previous.includes(activeEvent.id)?previous:[...previous,activeEvent.id])}>{reviewed.includes(activeEvent.id)?"Reviewed":"Mark reviewed"} <Check size={16} aria-hidden="true"/></button>
               </div>
             </div>
+            <ObservationSimulator key={activeEvent.id+":"+demoRevision} event={activeEvent}/>
             <div className="sim-footbar"><span><span className="sim-lock"><LockKeyhole size={12} /></span> Isolated from the SOC environment</span><span>NO BACKEND CONNECTION <i>·</i> NO PRODUCTION DATA</span></div>
           </div>
         </div>

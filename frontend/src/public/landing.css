@@ -316,3 +316,41 @@ main:focus-visible,section[tabindex]:focus-visible{outline:2px solid #9ef6d5;out
   .story-pipeline-pulse,.cap-signal,.behavior-sweep{display:none}
   .story-replay{display:none}
 }
+
+/* Motion Experience V1 — Stage 3: guided synthetic observation. */
+.observation-simulator{padding:26px 24px;border-top:1px solid #2d4940;background:radial-gradient(ellipse at 70% 10%,#10231c,#0b1513 65%);min-width:0}
+.observation-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.observation-heading>div:first-child{min-width:0;flex:1 1 320px}
+.observation-kicker{display:flex;align-items:center;gap:7px;font:11px/1.4 var(--mono);letter-spacing:.10em;color:#9ef6d5;margin:0 0 10px}
+.observation-heading h3{font-size:clamp(22px,2.5vw,29px);font-weight:600;letter-spacing:-.04em;color:#e9f1ef;margin:0 0 9px}
+.observation-heading p:not(.observation-kicker){font-size:14px;color:#adbfba;line-height:1.65;margin:0}
+.observation-heading strong{color:#d8ebe1}
+.observation-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.observation-actions .button{gap:8px;min-height:44px;font-size:13px;white-space:nowrap}
+.observation-progress{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:9px;margin:24px 0 20px;color:#b9cec3;font:12px/1.5 var(--mono)}
+.observation-progress progress{grid-column:1/-1;width:100%;height:6px;appearance:none;border:0;border-radius:6px;background:#233a30;overflow:hidden;color:#9ef6d5;accent-color:#9ef6d5}
+.observation-progress progress::-webkit-progress-bar{background:#233a30;border-radius:6px}
+.observation-progress progress::-webkit-progress-value{background:#9ef6d5;border-radius:6px;transition:width .28s ease}
+.observation-progress progress::-moz-progress-bar{background:#9ef6d5;border-radius:6px}
+.observation-steps{list-style:none;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;padding:0;margin:0}
+.observation-step{position:relative;min-width:0;border:1px solid #2a4439;border-radius:6px;padding:14px 12px;background:#0e1a16;transition:border-color .2s,background .2s}
+.observation-step[data-state="running"],.observation-step[data-state="paused"]{border-color:#9ef6d5;background:#142b22}
+.observation-step[data-state="complete"]{border-color:#486e5b}
+.observation-node{width:35px;height:35px;display:grid;place-items:center;border:1px solid #4c7561;border-radius:50%;color:#a9e6c9;background:#101f19;margin-bottom:12px}
+.observation-step[data-state="running"] .observation-node{animation:hn-simulation-pulse .75s ease-out 1}
+.observation-step[data-state="complete"] .observation-node{background:#1b4331;color:#d8fff0;border-color:#83d6ae}
+@keyframes hn-simulation-pulse{50%{box-shadow:0 0 0 6px #4be0ae24,0 0 18px #4be0ae45}}
+.observation-step-index{display:block;font:10px/1.5 var(--mono);letter-spacing:.045em;color:#aac9b9;margin-bottom:7px}
+.observation-step h4{font-size:15px;line-height:1.3;margin:0 0 8px;color:#e9f1ef;letter-spacing:-.015em}
+.observation-step p{font-size:12px;line-height:1.65;color:#adbfba;margin:0;overflow-wrap:anywhere}
+.observation-outcome{display:flex;align-items:flex-start;gap:11px;padding:15px;border:1px solid #344f43;border-radius:6px;margin-top:17px;background:#101e18}
+.observation-outcome>svg{flex-shrink:0;color:#9ef6d5}
+.observation-outcome[data-complete="true"]{border-color:#78c7a3}
+.observation-outcome strong{color:#d8eee2;font-size:14px}
+.observation-outcome p,.observation-disclaimer{font-size:12px;line-height:1.65;color:#b4c9be;margin:5px 0 0}
+.observation-disclaimer{margin-top:13px}
+@media(max-width:1000px){.observation-steps{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:720px){.observation-simulator{padding:18px 13px}.observation-heading{gap:14px}.observation-heading>div:first-child{flex-basis:100%}.observation-actions{width:100%}.observation-steps{grid-template-columns:1fr;gap:9px}.observation-step{display:flex;gap:12px;align-items:flex-start;padding:12px}.observation-node{margin:0;flex-shrink:0}.observation-step-copy{min-width:0}.observation-actions .button{flex:1 1 auto}.observation-progress{margin-top:20px}}
+@media(prefers-reduced-motion:reduce){.observation-step,.observation-step .observation-node,.observation-progress progress::-webkit-progress-value{animation:none!important;transition:none!important}}
+
+@media(min-width:1001px){.observation-step{min-height:205px}.observation-actions{min-height:44px}}
