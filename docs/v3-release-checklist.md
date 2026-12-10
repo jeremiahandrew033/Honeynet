@@ -33,3 +33,5 @@ The preceding ML V2 commit 2eb6f193094446b60d6061ef4a0e85a671e7a821 passed the s
 ### Screenshot review evidence (December 8, 2026)
 - Prior motion candidate `e9e9c58` passed all seven jobs in [run 48013558390](https://github.com/jeremiahandrew033/Honeynet/actions/runs/48013558390). The public screenshot archive was inspected for desktop hero, platform, pipeline, demo and showcase and selected mobile hero/research views. These reduced-motion static captures do not establish animation smoothness.
 - [ ] Re-check the follow-up desktop two-line headline at all desktop sizes and confirm updated interactive-demo CTA. Review complete mobile captures, keyboard focus, real motion and approved screenshots before release.
+
+- [ ] Inspect the `blackgrid-showcase-candidates` artifact and manifest. Confirm the DEMO MODE banner, documentation-only addresses, no secrets/identifying telemetry, truthful model availability and suitable visual composition. Copy only reviewed captures to the explicit public image allowlist. Rebuild and verify all three images load; do not treat automated checks as approval.

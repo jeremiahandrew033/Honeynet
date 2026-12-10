@@ -82,3 +82,6 @@ model-trust-public/
 
 frontend/dist-public/
 frontend/.env*.local
+
+# Review-only synthetic screenshot candidates (never published automatically)
+docs/showcase-candidates/

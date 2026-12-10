@@ -1,6 +1,7 @@
 """Comprehensive automated test suite for Phase 4: Authentication, RBAC, and Security Hardening."""
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -89,6 +90,21 @@ class TestAuthenticationAndRBAC(unittest.TestCase):
             conn.close()
         success, _, _ = authenticate_operator("analyst_user", "AnalystP@ss123!", db_path=self.db_path)
         self.assertTrue(success)
+
+    def test_session_token_is_stored_as_sha256_digest(self) -> None:
+        token = create_session(self.viewer["id"], db_path=self.db_path)
+        expected_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT session_token_hash FROM operator_sessions WHERE operator_id=?",
+                (self.viewer["id"],),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual([row["session_token_hash"] for row in rows], [expected_digest])
 
     def test_session_token_revocation(self) -> None:
         """Verify session token is invalidated upon logout."""
