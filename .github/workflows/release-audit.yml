@@ -13,6 +13,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Generate frontend dependency SBOM
+        working-directory: frontend
+        run: npm sbom --package-lock-only --sbom-format cyclonedx > ../frontend-sbom.cdx.json
       - name: Audit locked frontend dependencies
         working-directory: frontend
         run: npm audit --audit-level=high --json > ../npm-audit.json
@@ -20,7 +23,9 @@ jobs:
         if: always()
         with:
           name: npm-audit
-          path: npm-audit.json
+          path: |
+            npm-audit.json
+            frontend-sbom.cdx.json
   python-audit:
     runs-on: ubuntu-latest
     steps:
@@ -28,13 +33,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt
+      - run: |
+          pip install -r requirements.txt
+          pip check
       - name: Audit resolved Python dependencies
         run: |
           python -m pip freeze > resolved-requirements.txt
           python -m venv "$RUNNER_TEMP/audit"
-          "$RUNNER_TEMP/audit/bin/pip" install pip-audit
+          "$RUNNER_TEMP/audit/bin/pip" install pip-audit==2.10.1
           "$RUNNER_TEMP/audit/bin/pip-audit" -r resolved-requirements.txt --no-deps --disable-pip --format json --output python-audit.json
+      - name: Generate Python dependency SBOM
+        if: always()
+        run: |
+          "$RUNNER_TEMP/audit/bin/pip-audit" -r resolved-requirements.txt --no-deps --disable-pip --format cyclonedx-json --output python-sbom.cdx.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -42,3 +53,21 @@ jobs:
           path: |
             resolved-requirements.txt
             python-audit.json
+            python-sbom.cdx.json
+  redacted-secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Scan reachable Git blobs and tracked runtime paths
+        run: python scripts/scan_repository_secrets.py --report secret-scan-redacted.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: redacted-secret-scan
+          path: secret-scan-redacted.json

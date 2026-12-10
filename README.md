@@ -306,3 +306,8 @@ Commit e9e9c58 passed all seven jobs in Actions run 48013558390. Its actual publ
 #### BLACKGRID screenshot acceptance workflow
 
 The browser smoke check captures three real BLACKGRID views only after signing in as the isolated scripted demo analyst at 1920×1080. It verifies the demo banner and fixture identity, rejects unexpected requests and non-documentation IPv4 addresses, excludes login/account-security content, and re-encodes screenshots as metadata-free WebP. The independent `blackgrid-showcase-candidates` Actions artifact contains the three images and a SHA-256 manifest. The ML page may honestly report unavailable model data; no metrics are fabricated. Review all pixels and labels before copying approved images into `frontend/public/images/` and setting the three existing Vite screenshot variables. Candidate generation does not grant publication approval, alter operational data or automatically ship any screenshots. `docs/showcase-candidates/` is gitignored.
+
+
+### Supply-chain baseline
+
+See [Phase 4E supply-chain security](docs/phase4e-supply-chain.md) for the Python 3.12 version lock, dependency SBOMs and redacted repository scanning. Existing tracked telemetry still requires private review before release.
