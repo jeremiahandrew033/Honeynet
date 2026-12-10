@@ -1,0 +1,8 @@
+# Phase 4C: API and ingestion resource budgets
+
+- API guard: 64 KiB actual request body, 4 KiB query string, 10-second total body collection deadline; reject excessive declared or streamed bodies before route parsing. The operational Nginx API proxy also limits request bodies to 64 KiB and uses a 10-second per-read timeout.
+- Event/session pagination offsets are capped at 100,000; relevant filter strings now have explicit length budgets. These defaults are intentional local release-candidate limits, not a universal capacity guarantee.
+- Cowrie ingestion accepts records up to 256 KiB including newline, at most 8 MiB of reads per pass and 1,000 complete records per pass, including rejected records. A partial ordinary record is deferred; an oversized record is drained in bounded chunks, with the discard marker and offset committed together. The raw log is retained unchanged; rejected records are not imported into the database. JSON container depth is limited to 32; invalid ports are normalized to NULL.
+- No live telemetry, existing database rows, keys or Git history are modified by this patch. Test data is synthetic. Operators should retain raw evidence privately, monitor rejected-record warnings and review resource thresholds against real lab traffic before release.
+- The API budget is not a substitute for ingress connection/concurrency limits. Batch limits do not bound downstream historical reconstruction or aggregation; sensor rotation/replacement at equal or greater file size needs separate handling.
+- Verify with `python -m unittest tests.test_resource_limits -v`, then full CI and operational load tests.

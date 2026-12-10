@@ -66,6 +66,7 @@ from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, 
 from src.totp_crypto import TotpStorageError, encrypt_for_operator
 from src.totp_setup import provisioning_qr
 from src.mfa import matching_totp_step, consume_totp_step, replace_recovery_codes, clear_factor_state
+from src.request_limits import RequestResourceLimits
 from src.web_session import (
     COOKIE_NAME, COOKIE_TOKEN_PREFIX, SAFE_METHODS, check_browser_origin,
     csrf_token, require_csrf, set_session_cookie, clear_session_cookie,
@@ -92,6 +93,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+app.add_middleware(RequestResourceLimits)
 
 # ---------------------------------------------------------------------------
 # In-Memory Rate Limiter for Login Endpoint
@@ -623,10 +626,10 @@ def api_timeline(
 @app.get("/api/events")
 def api_events(
     limit: int = Query(default=100, ge=1, le=1000),
-    offset: int = Query(default=0, ge=0),
-    event_type: Optional[str] = None,
-    source_ip: Optional[str] = None,
-    session_id: Optional[str] = None,
+    offset: int = Query(default=0, ge=0, le=100000),
+    event_type: Optional[str] = Query(None, max_length=128),
+    source_ip: Optional[str] = Query(None, max_length=128),
+    session_id: Optional[str] = Query(None, max_length=256),
     _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> Dict[str, Any]:
     events = get_live_events(
@@ -648,9 +651,9 @@ def api_events(
 @app.get("/api/sessions")
 def api_sessions(
     limit: int = Query(default=200, ge=1, le=1000),
-    offset: int = Query(default=0, ge=0),
-    predicted_label: Optional[str] = None,
-    status: Optional[str] = None,
+    offset: int = Query(default=0, ge=0, le=100000),
+    predicted_label: Optional[str] = Query(None, max_length=64),
+    status: Optional[str] = Query(None, max_length=64),
     min_score: float = Query(default=0.0, ge=0.0, le=1.0),
     _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> List[Dict[str, Any]]:
@@ -692,8 +695,8 @@ def api_event_distribution(_user: Dict[str, Any] = Depends(require_role("analyst
 @app.get("/api/alerts")
 def api_alerts(
     limit: int = Query(default=200, ge=1, le=1000),
-    severity: Optional[str] = None,
-    alert_type: Optional[str] = None,
+    severity: Optional[str] = Query(None, max_length=64),
+    alert_type: Optional[str] = Query(None, max_length=128),
     _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> List[Dict[str, Any]]:
     return get_alerts(limit=limit, db_path=DB_PATH, severity=severity, alert_type=alert_type)

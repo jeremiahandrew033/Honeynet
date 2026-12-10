@@ -15,6 +15,11 @@ from database import get_connection, init_db
 
 logger = logging.getLogger("honeynet.ingestion")
 
+MAX_RECORD_BYTES = 256 * 1024  # Includes newline.
+MAX_BATCH_BYTES = 8 * 1024 * 1024
+MAX_BATCH_RECORDS = 1000  # Includes rejected records.
+MAX_JSON_DEPTH = 32
+
 # Exact aliases after normalization, not substring matches: preserve fields
 # such as event_type, session_id, public_key and token_count.
 SENSITIVE_KEYS = frozenset({
@@ -173,6 +178,31 @@ def generate_event_id(raw_line_bytes: bytes, parsed: Dict, hmac_key: bytes) -> s
     return hmac.new(hmac_key, raw_line_bytes.strip(), hashlib.sha256).hexdigest()
 
 
+def _within_json_depth(record: Any) -> bool:
+    stack = [(record, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, (dict, list)):
+            if depth > MAX_JSON_DEPTH:
+                return False
+            children = value.values() if isinstance(value, dict) else value
+            stack.extend((child, depth + 1) for child in children
+                         if isinstance(child, (dict, list)))
+    return True
+
+
+def _safe_source_port(value: Any) -> Optional[int]:
+    # Reject non-ASCII digits, huge integers and non-port values before SQLite.
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value <= 65535 else None
+    if isinstance(value, str) and 1 <= len(value) <= 5 and value.isascii() and value.isdigit():
+        port = int(value)
+        return port if port <= 65535 else None
+    return None
+
+
 def ingest_cowrie_logs(
     log_path: Optional[Union[str, Path]] = None,
     db_path: Optional[Union[str, Path]] = None,
@@ -196,11 +226,14 @@ def ingest_cowrie_logs(
 
     init_db(target_db)
     offset_key = _get_offset_key(target_log)
+    discard_key = "cowrie_oversized_record:" + str(target_log.resolve())
 
     conn = get_connection(target_db)
     try:
         # Step 1: Read current offset
         current_offset = get_current_offset(conn, offset_key)
+        discarding = bool(get_current_offset(conn, discard_key))
+        truncated = False
 
         # Step 2: Check current file size and handle truncation
         file_size = os.path.getsize(target_log)
@@ -212,9 +245,11 @@ def ingest_cowrie_logs(
                 current_offset,
             )
             current_offset = 0
+            discarding = False
+            truncated = True
 
-        # If no new bytes to read, return immediately
-        if file_size == current_offset:
+        # Persist a reset even when the truncated file is empty.
+        if file_size == current_offset and not truncated:
             return 0, 0, current_offset
 
         events_processed = 0
@@ -229,15 +264,33 @@ def ingest_cowrie_logs(
             cursor.execute("BEGIN TRANSACTION;")
 
             try:
-                while True:
+                scanned_bytes = 0
+                scanned_records = 0
+                while scanned_records < MAX_BATCH_RECORDS:
+                    remaining = MAX_BATCH_BYTES - scanned_bytes
+                    # Reserve a full record read, except when draining oversized data.
+                    if remaining <= 0 or (not discarding and remaining < MAX_RECORD_BYTES + 1):
+                        break
                     line_start_offset = f.tell()
-                    raw_bytes = f.readline()
+                    raw_bytes = f.readline(min(remaining, MAX_RECORD_BYTES + 1))
 
                     if not raw_bytes:
                         break
+                    scanned_bytes += len(raw_bytes)
+                    complete = raw_bytes.endswith(b"\n")
 
-                    # Check for incomplete final line (must end with newline)
-                    if not raw_bytes.endswith(b"\n") and not raw_bytes.endswith(b"\r\n"):
+                    if discarding or len(raw_bytes) > MAX_RECORD_BYTES:
+                        if not discarding:
+                            logger.warning("Oversized telemetry record at byte %d; raw log retained.",
+                                           line_start_offset)
+                        discarding = not complete
+                        processed_offset = f.tell()
+                        if complete:
+                            scanned_records += 1
+                        continue
+
+                    # Defer an ordinary incomplete line without advancing its offset.
+                    if not complete:
                         logger.debug(
                             "Incomplete line detected at offset %d (length %d bytes); deferring.",
                             line_start_offset,
@@ -247,6 +300,7 @@ def ingest_cowrie_logs(
                         break
 
                     processed_offset = f.tell()
+                    scanned_records += 1
 
                     line_str = raw_bytes.decode("utf-8", errors="replace").strip()
                     if not line_str:
@@ -254,17 +308,17 @@ def ingest_cowrie_logs(
 
                     try:
                         record = json.loads(line_str)
-                    except json.JSONDecodeError as exc:
-                        logger.warning(
-                            "Malformed JSON at byte %d in %s: %s; skipping record.",
-                            line_start_offset,
-                            target_log,
-                            exc,
-                        )
+                    except (ValueError, RecursionError):
+                        logger.warning("Malformed or deeply nested JSON at byte %d; skipping record.",
+                                       line_start_offset)
                         continue
 
                     if not isinstance(record, dict):
                         logger.warning("Record at byte %d is not a JSON object; skipping.", line_start_offset)
+                        continue
+
+                    if not _within_json_depth(record):
+                        logger.warning("Telemetry nesting limit exceeded at byte %d; skipping record.", line_start_offset)
                         continue
 
                     # Generate secure event ID using keyed HMAC over original bytes
@@ -280,7 +334,14 @@ def ingest_cowrie_logs(
 
                     # Recursively redact credentials before persisting raw_payload
                     redacted_record = redact_sensitive_data(record)
-                    sanitized_payload = json.dumps(redacted_record, sort_keys=True)
+                    try:
+                        sanitized_payload = json.dumps(redacted_record, sort_keys=True, allow_nan=False)
+                        for value in (event_id, session_id, timestamp, event_type, source_ip, sensor):
+                            if value is not None:
+                                str(value).encode("utf-8")
+                    except (ValueError, UnicodeError):
+                        logger.warning("Invalid telemetry value at byte %d; skipping record.", line_start_offset)
+                        continue
 
                     events_processed += 1
 
@@ -300,7 +361,7 @@ def ingest_cowrie_logs(
                             timestamp,
                             event_type,
                             str(source_ip) if source_ip is not None else None,
-                            int(source_port) if source_port is not None and str(source_port).isdigit() else None,
+                            _safe_source_port(source_port),
                             str(sensor) if sensor is not None else None,
                             sanitized_payload,
                         ),
@@ -310,6 +371,7 @@ def ingest_cowrie_logs(
 
                 # Update the persistent offset atomically within the same transaction
                 set_current_offset(conn, offset_key, processed_offset)
+                set_current_offset(conn, discard_key, int(discarding))
                 conn.commit()
 
             except Exception:
