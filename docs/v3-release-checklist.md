@@ -2,6 +2,9 @@
 
 This is a release candidate checklist, not a claim of certification or production readiness. Do not merge, tag or publish automatically.
 
+## Current security acceptance
+See [Phase 4F acceptance report](phase4f-security-acceptance.md), [release blocker register](release-blockers.md), and [operational verification runbook](phase5-operational-verification.md). The report records a historical baseline, not approval of this or any subsequent commit.
+
 ## Evidence already available
 The preceding ML V2 commit 2eb6f193094446b60d6061ef4a0e85a671e7a821 passed the seven configured CI jobs. Its screenshot archives are available in [Actions run 47842117606](https://github.com/jeremiahandrew033/Honeynet/actions/runs/47842117606). Re-run checks on the final candidate SHA; do not transfer prior green status to later commits.
 
@@ -20,7 +23,7 @@ The preceding ML V2 commit 2eb6f193094446b60d6061ef4a0e85a671e7a821 passed the s
 - [ ] Verify actual approved Cowrie image boot, isolated lab network, host/LAN/Internet egress denial, filesystem restrictions and resource limits. CI tests configuration and API/monitor containers; it does not run Cowrie.
 - [ ] Review authentication, role privileges, replay/recovery, session expiry and SOC workflows; test HTTPS cookies and proxy origin configuration. Process-local throttling and step-up are not suitable for unreviewed multi-worker deployment.
 - [ ] Review synthetic ML evaluation and uncertainty flags. Independent representative labels, leakage audit and real-world performance evaluation remain unverified. No automatic retraining.
-- [ ] Run dependency audit workflow, inspect findings and fix or document accepted risks. Current Python dependencies are resolved at install time, not a reproducible pinned lock. Audit coverage is limited to known advisories.
+- [ ] Run dependency audit workflow, inspect findings and fix or document accepted risks. Python dependencies use the Phase 4E version lock; distribution hashes, provenance and full container OS audit remain open. Audit coverage is limited to known advisories.
 - [ ] Run authorized redacted secret scan across repository history and local runtime. Existing tracked logs/cowrie.json and legacy model files must be reviewed; do not publish operational logs. Preserve a secure local backup before any untracking and coordinate history cleanup separately. Public artifact allowlisting does not sanitize Git history.
 - [ ] Review repository visibility, ownership and licensing before calling this an open-source release. No license is asserted here.
 - [ ] Confirm final CI on candidate SHA, review all release blockers, obtain maintainer approval, then decide on merge/tag/release. Main remains unchanged.
