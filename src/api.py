@@ -463,8 +463,9 @@ _TOTP_LOCK = Lock()
 _TOTP_TTL = 300
 
 def security_session(conn, request, operator):
-    row = conn.execute("""SELECT o.is_active, o.totp_enabled, COALESCE(s.auth_epoch,0) AS auth_epoch,
-        COALESCE(s.must_change_password,0) AS must_change_password
+    row = conn.execute("""SELECT o.is_active, o.role, o.totp_enabled, COALESCE(s.auth_epoch,0) AS auth_epoch,
+        COALESCE(s.must_change_password,0) AS must_change_password,
+        COALESCE(s.must_enroll_totp,0) AS must_enroll_totp
         FROM operators o JOIN operator_sessions ses ON ses.operator_id=o.id
         LEFT JOIN operator_security s ON s.operator_id=o.id
         WHERE o.id=? AND ses.session_token_hash=? AND julianday(ses.expires_at)>julianday('now')""",
@@ -472,6 +473,15 @@ def security_session(conn, request, operator):
     if not row or not row["is_active"] or row["auth_epoch"] != operator["auth_epoch"]:
         raise HTTPException(status_code=403, detail="Account changed. Sign in again.")
     return row
+
+
+def require_live_admin(conn, request, admin):
+    """Recheck authorization inside the identity write transaction."""
+    row = security_session(conn, request, admin)
+    if (row["role"] != "admin" or row["must_change_password"] or row["must_enroll_totp"]
+            or (not DEMO_MODE and not row["totp_enabled"])):
+        raise HTTPException(status_code=403, detail="Administrator access changed.")
+
 
 def verify_owner(payload, operator):
     success, _, data = authenticate_operator(operator["username"], payload.password, totp_code=payload.totp_code, db_path=DB_PATH)
@@ -864,27 +874,44 @@ def api_admin_reauth(payload: StepUpRequest, request: Request,
                      _rate: None = Depends(check_login_rate_limit)) -> Dict[str, Any]:
     success, _, data = authenticate_operator(admin["username"], payload.password,
                                             totp_code=payload.totp_code, db_path=DB_PATH)
-    if not success or not data or data["role"] != "admin" or data["id"] != admin["operator_id"]:
+    if (not success or not data or data["role"] != "admin" or data["id"] != admin["operator_id"]
+            or data["auth_epoch"] != admin["auth_epoch"] or data["must_change_password"]
+            or data["must_enroll_totp"]):
         log_audit_event("ADMIN_STEP_UP_DENIED", username=admin["username"], db_path=DB_PATH)
         raise HTTPException(status_code=403, detail="Reauthentication failed.")
+    current = validate_session(request.state.session_token, db_path=DB_PATH)
+    if (not current or current["role"] != "admin" or current["operator_id"] != admin["operator_id"]
+            or current["auth_epoch"] != admin["auth_epoch"] or current["must_change_password"]
+            or current["must_enroll_totp"]):
+        raise HTTPException(status_code=403, detail="Administrator access changed.")
     proof = secrets.token_urlsafe(32)
     now = time.monotonic()
     with _STEP_UP_LOCK:
         for key in list(_STEP_UP):
-            if _STEP_UP[key][3] <= now:
+            if _STEP_UP[key][4] <= now:
                 del _STEP_UP[key]
         if len(_STEP_UP) >= 1024:
             raise HTTPException(status_code=429, detail="Retry later.")
         _STEP_UP[hash_token(proof)] = (str(auth_db_path(DB_PATH)), admin["operator_id"],
-                                    hash_token(request.state.session_token), now + _STEP_UP_TTL)
+                                    hash_token(request.state.session_token), admin["auth_epoch"], now + _STEP_UP_TTL)
     log_audit_event("ADMIN_STEP_UP_GRANTED", username=admin["username"], db_path=DB_PATH)
     return {"proof": proof, "expires_in": _STEP_UP_TTL}
 
 def require_step_up(request: Request, admin: Dict[str, Any], proof: Optional[str]) -> None:
-    with _STEP_UP_LOCK:
-        record = _STEP_UP.pop(hash_token(proof), None) if proof else None
-    if (not record or record[:3] != (str(auth_db_path(DB_PATH)), admin["operator_id"], hash_token(request.state.session_token))
-            or record[3] <= time.monotonic()):
+    binding = (str(auth_db_path(DB_PATH)), admin["operator_id"],
+               hash_token(request.state.session_token), admin["auth_epoch"])
+    valid = False
+    if proof and len(proof) == 43 and proof.isascii():
+        key = hash_token(proof)
+        with _STEP_UP_LOCK:
+            record = _STEP_UP.get(key)
+            if record and record[4] <= time.monotonic():
+                del _STEP_UP[key]
+            elif record and record[:4] == binding:
+                # Only the bound session can consume a live proof; single use.
+                del _STEP_UP[key]
+                valid = True
+    if not valid:
         log_audit_event("ADMIN_STEP_UP_DENIED", username=admin["username"], db_path=DB_PATH)
         raise HTTPException(status_code=403, detail="Fresh administrator reauthentication required.")
 
@@ -952,10 +979,7 @@ def api_admin_create_operator(
     conn = get_connection(auth_db_path(DB_PATH))
     try:
         conn.execute("BEGIN IMMEDIATE")
-        actor = conn.execute("SELECT role,is_active FROM operators WHERE id=?", (admin["operator_id"],)).fetchone()
-        session = conn.execute("SELECT 1 FROM operator_sessions WHERE operator_id=? AND session_token_hash=? AND julianday(expires_at)>julianday('now')", (admin["operator_id"], hash_token(request.state.session_token))).fetchone()
-        if not actor or actor["role"] != "admin" or not actor["is_active"] or not session:
-            raise HTTPException(status_code=403, detail="Administrator access changed.")
+        require_live_admin(conn, request, admin)
         cursor = conn.execute("INSERT INTO operators(username,password_hash,role) VALUES(?,?,?)", (username, password_hash, payload.role))
         op_id = cursor.lastrowid
         conn.execute("INSERT INTO auth_audit_log(event_type,username,details) VALUES(?,?,?)",
@@ -990,10 +1014,7 @@ def api_admin_update_operator(
     conn = get_connection(auth_db_path(DB_PATH))
     try:
         conn.execute("BEGIN IMMEDIATE")
-        actor = conn.execute("SELECT role, is_active FROM operators WHERE id = ?", (admin["operator_id"],)).fetchone()
-        live_session = conn.execute("SELECT 1 FROM operator_sessions WHERE operator_id=? AND session_token_hash=? AND julianday(expires_at)>julianday('now')", (admin["operator_id"], hash_token(request.state.session_token))).fetchone()
-        if not actor or actor["role"] != "admin" or not actor["is_active"] or not live_session:
-            raise HTTPException(status_code=403, detail="Administrator access changed.")
+        require_live_admin(conn, request, admin)
         target = conn.execute("SELECT id, username, role, is_active FROM operators WHERE id=?", (operator_id,)).fetchone()
         if not target:
             raise HTTPException(status_code=404, detail="Operator not found.")
