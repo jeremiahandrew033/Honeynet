@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import stat
 from typing import Any, Dict, Optional, Tuple, Union
 
 from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH
@@ -14,7 +15,23 @@ from database import get_connection, init_db
 
 logger = logging.getLogger("honeynet.ingestion")
 
-SENSITIVE_KEYS = {"password", "pass", "pin", "secret", "token", "auth_token"}
+# Exact aliases after normalization, not substring matches: preserve fields
+# such as event_type, session_id, public_key and token_count.
+SENSITIVE_KEYS = frozenset({
+    "password", "pass", "passwd", "pwd", "pin", "secret", "token",
+    "authtoken", "accesstoken", "refreshtoken", "idtoken", "bearertoken",
+    "apikey", "clientsecret", "clienttoken", "authorization",
+    "proxyauthorization", "privatekey", "sshprivatekey", "cookie",
+    "setcookie", "sessioncookie", "sessiontoken", "sessionkey",
+    "credential", "credentials", "secretkey", "accesskey",
+    "secretaccesskey", "awssecretaccesskey", "awsaccesskeyid",
+    "totpsecret", "totpcode", "otp", "otpcode", "recoverycode",
+    "recoverycodes", "passwordhash", "tokenhash", "sessiontokenhash",
+})
+
+def _sensitive_key(key: Any) -> bool:
+    normalized = "".join(ch for ch in str(key).casefold() if ch.isalnum())
+    return normalized in SENSITIVE_KEYS
 
 
 class HmacKeyError(RuntimeError):
@@ -22,50 +39,66 @@ class HmacKeyError(RuntimeError):
     pass
 
 
+def _validate_key_file(metadata: os.stat_result) -> None:
+    if not stat.S_ISREG(metadata.st_mode):
+        raise HmacKeyError("HMAC key must be a regular file.")
+    # On Windows POSIX mode bits do not represent NTFS ACLs.
+    if os.name == "posix":
+        if metadata.st_uid != os.geteuid():
+            raise HmacKeyError("HMAC key must be owned by the runtime user.")
+        if metadata.st_mode & 0o077:
+            raise HmacKeyError("HMAC key permissions must be private; restrict access without replacing the key.")
+
+
+def _read_hmac_key(path: Path) -> bytes:
+    metadata = path.lstat()
+    if stat.S_ISLNK(metadata.st_mode) or (
+        getattr(metadata, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    ):
+        raise HmacKeyError("HMAC key must not be a symbolic link or reparse point.")
+    _validate_key_file(metadata)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        _validate_key_file(opened)
+        if (metadata.st_dev, metadata.st_ino) != (opened.st_dev, opened.st_ino):
+            raise HmacKeyError("HMAC key file changed during opening.")
+        key = handle.read(33)
+    if len(key) != 32:
+        raise HmacKeyError("Invalid HMAC key length; ingestion halted.")
+    return key
+
+
 def load_or_create_hmac_key(key_path: Optional[Union[str, Path]] = None) -> bytes:
-    """Load or exclusively create a 32-byte HMAC secret key.
+    """Read or exclusively create a 32-byte key; never rotate or overwrite it.
 
-    Guarantees:
-      - Uses atomic, exclusive file creation (os.O_CREAT | os.O_EXCL) to prevent races.
-      - Never overwrites an existing valid key if processes run concurrently.
-      - Never uses an ephemeral or guessable in-memory fallback key.
-      - Fails closed with HmacKeyError if unreadable, uncreatable, or invalid.
+    Existing unsafe files fail closed. POSIX requires owner-only permissions;
+    Windows deployments must separately restrict the key directory using ACLs.
     """
-    target_path = Path(key_path) if key_path is not None else HMAC_KEY_PATH
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if not target_path.exists():
-        new_key = secrets.token_bytes(32)
-        try:
-            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-            if hasattr(os, "O_BINARY"):
-                flags |= os.O_BINARY
-
-            fd = os.open(str(target_path), flags)
-            with os.fdopen(fd, "wb") as f:
-                f.write(new_key)
-                f.flush()
-                os.fsync(f.fileno())
-            return new_key
-        except FileExistsError:
-            # Another process created the key concurrently; proceed to read and validate
-            pass
-        except OSError as exc:
-            raise HmacKeyError(f"Failed to create HMAC key file at {target_path}: {exc}") from exc
-
+    path = Path(key_path) if key_path is not None else HMAC_KEY_PATH
     try:
-        with open(target_path, "rb") as f:
-            key_data = f.read()
-    except OSError as exc:
-        raise HmacKeyError(f"Failed to read HMAC key at {target_path}: {exc}") from exc
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            return _read_hmac_key(path)
+        except FileNotFoundError:
+            pass
 
-    if len(key_data) != 32:
-        raise HmacKeyError(
-            f"Invalid HMAC key at {target_path}: expected exactly 32 bytes, found {len(key_data)} bytes. "
-            "Ingestion halted to prevent invalid hashing."
-        )
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileExistsError:
+            # Another process may have created the key; validate, never overwrite.
+            return _read_hmac_key(path)
 
-    return key_data
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(secrets.token_bytes(32))
+            handle.flush()
+            os.fsync(handle.fileno())
+        return _read_hmac_key(path)
+    except OSError:
+        raise HmacKeyError("HMAC key could not be safely loaded or created.") from None
 
 
 def redact_sensitive_data(obj: Any) -> Any:
@@ -73,7 +106,7 @@ def redact_sensitive_data(obj: Any) -> Any:
     if isinstance(obj, dict):
         sanitized = {}
         for key, value in obj.items():
-            if str(key).strip().lower() in SENSITIVE_KEYS:
+            if _sensitive_key(key):
                 sanitized[key] = "[REDACTED]"
             else:
                 sanitized[key] = redact_sensitive_data(value)
