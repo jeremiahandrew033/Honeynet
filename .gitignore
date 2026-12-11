@@ -37,6 +37,7 @@ htmlcov/
 *.pem
 *.key
 .hmac_key
+**/.secrets/
 
 # SQLite databases and transient journal files
 *.db
@@ -67,3 +68,20 @@ node_modules/
 .mypy_cache/
 .ruff_cache/
 coverage/
+
+# Generated browser verification screenshots and local backup folders
+docs/screenshots/
+**/backups/
+
+**/.model-trust/
+*.joblib.sig
+*.joblib.manifest.json
+
+models/
+model-trust-public/
+
+frontend/dist-public/
+frontend/.env*.local
+
+# Review-only synthetic screenshot candidates (never published automatically)
+docs/showcase-candidates/

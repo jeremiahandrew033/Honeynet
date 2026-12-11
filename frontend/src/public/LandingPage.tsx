@@ -1,0 +1,297 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { siteConfig } from './siteConfig';
+import { OptionalHeroVideo } from './OptionalHeroVideo';
+import { NetworkScene } from './NetworkScene';
+import { CapabilityArt, PipelineVisual } from './StoryVisuals';
+import { ObservationSimulator } from './ObservationSimulator';
+import { BlackgridShowcase } from './BlackgridShowcase';
+import { useSiteMicroInteractions } from './SiteMicroInteractions';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  CircleDot,
+  Fingerprint,
+  GitBranch,
+  Layers3,
+  LockKeyhole,
+  Menu,
+  Network,
+  ScanLine,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+
+type SampleEvent = {
+  id: string;
+  time: string;
+  type: string;
+  source: string;
+  level: string;
+  color: string;
+  title: string;
+  detail: string;
+  signal: string;
+};
+
+const sampleEvents: SampleEvent[] = [
+  {
+    id: 'evt-042',
+    time: '14:32:08',
+    type: 'CREDENTIAL ATTEMPT',
+    source: 'edge-node-04',
+    level: 'OBSERVED',
+    color: 'mint',
+    title: 'Repeated login pattern',
+    detail: 'A synthetic sequence of repeated authentication attempts was observed at a decoy endpoint. This example is illustrative and does not represent live traffic.',
+    signal: 'Pattern cluster · 03 related events',
+  },
+  {
+    id: 'evt-038',
+    time: '14:28:51',
+    type: 'RECONNAISSANCE',
+    source: 'sensor-lab-02',
+    level: 'REVIEW',
+    color: 'amber',
+    title: 'Service discovery sequence',
+    detail: 'A synthetic sequence of service checks suggests a reconnaissance workflow. The demo shows how events could be grouped for analyst review.',
+    signal: 'Sequence match · synthetic sample',
+  },
+  {
+    id: 'evt-031',
+    time: '14:17:19',
+    type: 'UNUSUAL BEHAVIOR',
+    source: 'decoy-api-01',
+    level: 'ANALYZE',
+    color: 'blue',
+    title: 'Unexpected request path',
+    detail: 'A synthetic request path differs from the expected interaction pattern. An analyst can inspect the event context before drawing conclusions.',
+    signal: 'Behavior deviation · needs context',
+  },
+];
+
+const sectionReveal = {
+  hidden: { opacity: 1, y: 0 },
+  visible: { opacity: [.9,1], y: [9,0], transition:{duration:.5,ease:'easeOut' as const} },
+};
+
+function Wordmark() {
+  return (
+    <a className="wordmark" href="#top" aria-label="Honeynet home">
+      <img className="brand-mark" src="/favicon.svg?v=hn3" alt="" width={32} height={32}/>
+      <span>HONEYNET<span className="brand-period">.</span></span>
+    </a>
+  );
+}
+
+function Eyebrow({ children }: { children: ReactNode }) {
+  return <div className="eyebrow"><span className="eyebrow-line" />{children}</div>;
+}
+
+export function LandingPage() {
+  const [activeEvent, setActiveEvent] = useState(sampleEvents[0]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const siteRoot=useRef<HTMLDivElement>(null);
+  const activeSection=useSiteMicroInteractions(siteRoot);
+  const [filter,setFilter]=useState('All events');
+  const [reviewed,setReviewed]=useState<string[]>([]);
+  const [demoRevision,setDemoRevision]=useState(0);
+  const menuButton=useRef<HTMLButtonElement>(null);
+  const visibleEvents=sampleEvents.filter(e=>filter==='All events'||e.type===filter);
+  useEffect(()=>{if(!menuOpen)return;document.querySelector<HTMLAnchorElement>('#main-navigation a')?.focus();const close=(e:KeyboardEvent)=>{if(e.key==='Escape'){setMenuOpen(false);menuButton.current?.focus();}};window.addEventListener('keydown',close);const mq=window.matchMedia('(min-width:721px)');const resize=()=>{if(mq.matches)setMenuOpen(false);};mq.addEventListener('change',resize);return()=>{window.removeEventListener('keydown',close);mq.removeEventListener('change',resize)};},[menuOpen]);
+  const reduced = useReducedMotion();
+  const revealTransition = reduced ? { duration: 0 } : undefined;
+
+
+  return (
+    <div ref={siteRoot} id="top" className="public-redesign"><a href="#main" className="skip-link">Skip to content</a>
+      <div className="site-backdrop" aria-hidden="true"><span className="backdrop-glow glow-a" /><span className="backdrop-glow glow-b" /></div>
+      <header className="site-header">
+        <div className="reading-progress" aria-hidden="true"><span/></div>
+        <div className="header-inner">
+          <Wordmark />
+          <nav id="main-navigation" className={`desktop-nav ${menuOpen ? 'nav-open' : ''}`} aria-label={menuOpen?"Mobile navigation":"Main navigation"}>
+            <a href="#platform" aria-current={activeSection==='platform'?'location':undefined} onClick={() => setMenuOpen(false)}>Platform</a>
+            <a href="#about" aria-current={activeSection==='about'?'location':undefined} onClick={() => setMenuOpen(false)}>About</a>
+            {siteConfig.signIn?<a className="mobile-signin" href={siteConfig.signIn}>Sign in <ArrowUpRight size={14} aria-hidden="true"/></a>:<span className="mobile-signin">Sign in · not configured</span>}
+          </nav>
+          {siteConfig.signIn?<a className="signin-link" href={siteConfig.signIn}>Sign in <ArrowUpRight size={14} aria-hidden="true"/></a>:<span className="signin-link">Sign in · not configured</span>}
+          <button ref={menuButton} type="button" aria-controls="main-navigation" className="menu-toggle" aria-label={menuOpen ? 'Close menu' : 'Open menu'} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X /> : <Menu />}</button>
+        </div>
+      </header>
+      <main id="main" tabIndex={-1}>
+      <section className="hero section-shell" aria-labelledby="hero-title">
+        <NetworkScene />
+        <OptionalHeroVideo/>
+        <div className="hero-copy">
+          <motion.div initial={reduced?false:{opacity:.82,y:6}} animate={{opacity:1,y:0}} transition={{duration:.42}}>
+            <Eyebrow>INTELLIGENT THREAT OBSERVATION</Eyebrow>
+          </motion.div>
+          <h1 id="hero-title">
+            <motion.span className="hero-line hero-line-first" initial={reduced?false:{opacity:.78,y:10}} animate={{opacity:1,y:0}} transition={{duration:.55,delay:reduced?0:.12,ease:'easeOut'}}>Observe the threat.</motion.span><br />
+            <motion.span className="hero-line hero-line-accent" initial={reduced?false:{opacity:.78,y:10}} animate={{opacity:1,y:0}} transition={{duration:.55,delay:reduced?0:.25,ease:'easeOut'}}>Understand the attack.</motion.span>
+          </h1>
+          <motion.p className="hero-description" initial={reduced?false:{opacity:.85,y:6}} animate={{opacity:1,y:0}} transition={{duration:reduced?0:.48,delay:reduced?0:.38}}>
+            Transform suspicious network activity into actionable security intelligence with intelligent honeypots and behavioral analytics.
+          </motion.p>
+          <motion.div className="hero-actions" initial={false} animate={{opacity:1}} transition={{duration:0}}>
+            <a className="button button-primary magnetic-cta" href="#demo"><span className="magnetic-content">Explore interactive demo <ArrowRight size={16} aria-hidden="true"/></span></a>
+            <a className="button button-quiet magnetic-cta" href="#platform"><span className="magnetic-content">Discover platform <ArrowDown size={15} aria-hidden="true"/></span></a>
+          </motion.div>
+          <div className="hero-footnote"><span className="footnote-mark"><ShieldCheck size={14} /></span><span>Illustrative product experience</span><i /> <span>No live telemetry</span></div>
+        </div>
+        <a className="scroll-cue" href="#platform" aria-label="Scroll to platform capabilities"><span>SCROLL TO EXPLORE</span><ArrowDown size={16} aria-hidden="true"/></a>
+      </section>
+
+      <section className="signal-strip" aria-label="Product themes">
+        <div className="signal-strip-inner">
+          <span><span className="strip-dot" /> THREAT DETECTION</span>
+          <span><span className="strip-dot" /> BEHAVIOR ANALYTICS</span>
+          <span><span className="strip-dot" /> SECURE ARCHITECTURE</span>
+          <span className="strip-note">OBSERVE · CONTEXTUALIZE · INVESTIGATE</span>
+        </div>
+      </section>
+
+      <section tabIndex={-1} id="platform" className="platform-section section-shell section-space">
+        <motion.div className="section-heading split-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }} transition={revealTransition}>
+          <div><Eyebrow>THE PLATFORM</Eyebrow><h2>See the signal.<br /><span>Follow its story.</span></h2></div>
+          <p>Honeynet is designed around a simple idea: suspicious activity becomes more useful when it can be observed, connected, and investigated with context.</p>
+        </motion.div>
+        <div className="capability-grid">
+          <motion.article className="capability-card" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
+            <CapabilityArt kind="honey" /><div className="card-index">01 / OBSERVE</div><h3>Intelligent honeypots</h3><p>Controlled decoy services create a place to observe suspicious interactions without confusing them for ordinary production traffic.</p><a href="#how-it-works" aria-label="Learn how observation works" className="card-link"><ArrowUpRight size={17} /></a>
+          </motion.article>
+          <motion.article className="capability-card" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }} transition={{ delay: reduced ? 0 : 0.1 }}>
+            <CapabilityArt kind="behavior" /><div className="card-index">02 / CONNECT</div><h3>Behavioral analysis</h3><p>Bring related events into view so teams can examine patterns, ask better questions, and keep context close to the evidence.</p><a href="#demo" aria-label="Explore the synthetic demo" className="card-link"><ArrowUpRight size={17} /></a>
+          </motion.article>
+          <motion.article className="capability-card" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }} transition={{ delay: reduced ? 0 : 0.2 }}>
+            <CapabilityArt kind="investigation" /><div className="card-index">03 / UNDERSTAND</div><h3>Focused investigations</h3><p>Move from an individual observation toward a clearer picture, while keeping analyst judgment and uncertainty in the loop.</p><a href="#blackgrid" aria-label="See the BLACKGRID showcase" className="card-link"><ArrowUpRight size={17} /></a>
+          </motion.article>
+        </div>
+      </section>
+
+      <section className="threat-section section-space">
+        <div className="threat-inner section-shell">
+          <motion.div className="threat-copy" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
+            <Eyebrow>THE THREAT LANDSCAPE</Eyebrow><h2>Every attempt<br />leaves <span>a trace.</span></h2><p>Credential attempts. Reconnaissance. Unexpected behavior. Honeynet’s observation model puts activity into context so it can be examined rather than simply counted.</p><div className="illustrative-note"><CircleDot size={14} /> Illustrative examples · not live threat data</div>
+          </motion.div>
+          <motion.div className="threat-map" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.2 }}>
+            <div className="map-topline"><span>OBSERVATION MAP</span><span className="map-sim-tag">SYNTHETIC VIEW</span></div>
+            <div className="map-canvas">
+              <div className="map-grid" />
+              <svg viewBox="0 0 660 340" preserveAspectRatio="none" aria-hidden="true">
+                <path className="trace trace-mint" d="M 38 260 C 118 249 122 171 211 174 S 312 236 393 175 S 521 191 622 77" />
+                <path className="trace trace-amber" d="M 34 82 C 142 97 182 63 250 132 S 345 266 432 246 S 540 125 624 143" />
+                <path className="trace trace-blue" d="M 34 303 C 150 298 190 216 254 217 S 370 112 438 116 S 546 289 630 280" />
+              </svg>
+              <div className="map-point point-a"><i /><span>CREDENTIAL<br />ATTEMPTS</span></div>
+              <div className="map-point point-b"><i /><span>RECONNAISSANCE</span></div>
+              <div className="map-point point-c"><i /><span>UNUSUAL<br />BEHAVIOR</span></div>
+              <div className="map-hub"><span className="hub-ring" /><Network size={20} /><small>OBSERVE</small></div>
+              <div className="map-coordinate coord-a">HN / 07</div><div className="map-coordinate coord-b">SIGNAL RELATIONSHIPS — CONCEPTUAL</div>
+            </div>
+            <div className="map-legend"><span><i className="legend-mint" /> AUTH PATTERN</span><span><i className="legend-amber" /> RECON</span><span><i className="legend-blue" /> BEHAVIOR</span></div>
+          </motion.div>
+        </div>
+      </section>
+
+      <section id="how-it-works" className="pipeline-section section-shell section-space">
+        <motion.div className="section-heading centered-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
+          <Eyebrow>FROM SIGNAL TO CONTEXT</Eyebrow><h2>Make the path <span>visible.</span></h2><p>A simple view of how an observation can become an investigation.</p>
+        </motion.div>
+        <div className="pipeline-wrap">
+          <PipelineVisual />
+        </div>
+        <div className="pipeline-caption"><span className="caption-dot" /> CONCEPTUAL WORKFLOW <span className="caption-divider" /> Synthetic signal only · No connection to operational telemetry.</div>
+      </section>
+
+      <section tabIndex={-1} id="demo" className="demo-section section-space">
+        <div className="demo-shell section-shell">
+          <motion.div className="section-heading split-heading demo-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
+            <div><Eyebrow>SAFE TO EXPLORE</Eyebrow><h2>Curiosity, without<br /><span>the risk.</span></h2></div>
+            <p>Choose a synthetic sample, inspect its details, then run an animated observation sequence to see how context becomes evidence for analyst review.</p>
+          </motion.div>
+          <div className="simulator">
+            <div className="sim-topbar"><div className="sim-product"><span className="sim-product-mark"><ScanLine size={15} /></span><span>HONEYNET <b>/</b> OBSERVATION VIEW</span></div><div className="sim-status"><span className="status-lamp" /> SYNTHETIC DEMONSTRATION</div></div>
+            <div className="demo-controls"><label htmlFor="event-filter">Filter example events</label><select id="event-filter" value={filter} onChange={e=>{const value=e.target.value;setFilter(value);setActiveEvent(sampleEvents.find(event=>value==="All events"||event.type===value)??sampleEvents[0]);}}><option>All events</option>{sampleEvents.map(e=><option key={e.id} value={e.type}>{e.type==="RECONNAISSANCE"?"Reconnaissance":e.type==="CREDENTIAL ATTEMPT"?"Credential attempts":"Unusual behavior"}</option>)}</select><span role="status">{reviewed.length} of {sampleEvents.length} examples reviewed</span><button className="button button-quiet" type="button" onClick={()=>{setReviewed([]);setFilter("All events");setActiveEvent(sampleEvents[0]);setDemoRevision(value=>value+1);}}>Reset demo</button></div><div className="sim-body">
+              <div className="event-column">
+                <div className="sim-column-head"><span>OBSERVED EVENTS</span><span>{visibleEvents.length} SAMPLES</span></div>
+                <div className="event-list" role="group" aria-label="Synthetic sample events">
+                  {visibleEvents.map((event) => (
+                    <button key={event.id} className={`event-row ${activeEvent.id === event.id ? 'event-active' : ''}`} onClick={() => setActiveEvent(event)} type="button" aria-pressed={activeEvent.id === event.id}>
+                      <span className={`event-icon event-${event.color}`}><Activity size={16} /></span><span className="event-main"><span className="event-kind">{event.type}</span><strong>{event.title}</strong><small>{event.time} <i>/</i> {event.source}{reviewed.includes(event.id)?" · Reviewed":""}</small></span><ChevronRight className="event-chevron" size={15} />
+                    </button>
+                  ))}
+                </div>
+                <div className="sim-sidebar-note"><Fingerprint size={15} /><span>Sample activity is generated locally in this page. It is not live monitoring.</span></div>
+              </div>
+              <div className="event-detail" aria-label="Selected synthetic event">
+                <div className="detail-label-row"><span>EVENT DETAIL</span><span className={`detail-level level-${activeEvent.color}`}>{activeEvent.level}</span></div>
+                <AnimatePresence mode="wait">
+                  <motion.div key={activeEvent.id} initial={reduced?false:{opacity:.9,y:5}} animate={{ opacity: 1, y: 0 }} exit={reduced?undefined:{opacity:.9,y:-3}} transition={{ duration: reduced ? 0 : 0.25 }} className="detail-content">
+                    <div aria-live="polite" className="detail-id">{activeEvent.id} <span>·</span> {activeEvent.time}</div><h3>{activeEvent.title}</h3><p>{activeEvent.detail}</p>
+                    <div className="detail-signal"><div className="signal-wave"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div><span>{activeEvent.signal}</span></div>
+                    <div className="detail-meta"><div><small>OBSERVATION POINT</small><b>{activeEvent.source}</b></div><div><small>DATA SOURCE</small><b>Local demo sample</b></div><div><small>CONFIDENCE</small><b>Analyst review required</b></div></div>
+                  </motion.div>
+                </AnimatePresence>
+                <button type="button" className="button button-primary review-action" disabled={reviewed.includes(activeEvent.id)} onClick={()=>setReviewed(previous=>previous.includes(activeEvent.id)?previous:[...previous,activeEvent.id])}>{reviewed.includes(activeEvent.id)?"Reviewed":"Mark reviewed"} <Check size={16} aria-hidden="true"/></button>
+              </div>
+            </div>
+            <ObservationSimulator key={activeEvent.id+":"+demoRevision} event={activeEvent}/>
+            <div className="sim-footbar"><span><span className="sim-lock"><LockKeyhole size={12} /></span> Isolated from the SOC environment</span><span>NO BACKEND CONNECTION <i>·</i> NO PRODUCTION DATA</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section tabIndex={-1} id="blackgrid" className="blackgrid-section section-shell section-space">
+        <div className="blackgrid-layout">
+          <motion.div className="blackgrid-copy" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
+            <Eyebrow>THE OPERATIONS WORKSPACE</Eyebrow><h2>Meet <span>BLACKGRID.</span></h2><p>Honeynet introduces the platform. BLACKGRID remains the security operations workspace where the real operational experience belongs.</p>{siteConfig.walkthrough?<a className="text-action" href={siteConfig.walkthrough}>Product walkthrough <ArrowUpRight size={16}/></a>:siteConfig.signIn?<a className="text-action" href={siteConfig.signIn}>Open protected workspace <ArrowUpRight size={16}/></a>:<span className="text-action">Workspace walkthrough not yet available</span>}<div className="blackgrid-disclaimer"><span className="disclaimer-marker">i</span><span>Explore the workspace concepts below. Only approved static captures can appear here; no operational data is retrieved.</span></div>
+          </motion.div>
+          <BlackgridShowcase/>
+        </div>
+      </section>
+
+      <section tabIndex={-1} id="about" className="principles-section section-space">
+        <div className="principles-inner section-shell">
+          <motion.div className="principles-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
+            <Eyebrow>BUILT WITH INTENT</Eyebrow><h2>Security is a<br /><span>practice.</span></h2><p>Good security design is specific, testable, and transparent about what is and is not verified.</p>
+          </motion.div>
+          <motion.div className="principles-list" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.2 }}>
+            <div className="principle-row"><span className="principle-icon"><LockKeyhole size={17} /></span><div><h3>Identity and browser security</h3><p>The V3 development branch includes privileged-account MFA, encrypted TOTP secrets, role-based access, HttpOnly sessions, CSRF protection and Content Security Policy. Production deployment still needs acceptance checks.</p></div><span className="verify-label verified-label">V3</span></div>
+            <div className="principle-row"><span className="principle-icon"><Layers3 size={17}/></span><div><h3>Separate identity and telemetry</h3><p>Configured runtime databases are separated and model artifacts are signature-verified before loading. Live sensor containment requires lab verification.</p></div><span className="verify-label">LAB CHECK</span></div><div className="principle-row"><span className="principle-icon"><Network size={17} /></span><div><h3>Keep the demo isolated</h3><p>This landing-page demonstration uses local synthetic examples and has no operational backend connection.</p></div><span className="verify-label verified-label"><Check size={13} /> IN DEMO</span></div>
+            <div className="principle-row"><span className="principle-icon"><Activity size={17} /></span><div><h3>Make uncertainty visible</h3><p>Machine-assisted analysis can help surface relationships. It is not a substitute for investigation or analyst judgment.</p></div><span className="verify-label">LIMITS</span></div>
+          </motion.div>
+        </div>
+      </section>
+
+      <section id="open-source" className="research-section section-shell section-space">
+        <motion.div className="research-card" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.25 }}>
+          <div className="research-orbit" aria-hidden="true"><span /><span /><span /><i /></div>
+          <div className="research-copy"><Eyebrow>RESEARCH & TECHNOLOGY</Eyebrow><h2>Show the method.<br /><span>Respect the limits.</span></h2><p>Controlled honeypot observations become structured session features. Explicit detection rules and experimental Random Forest classification support review. Signed reports compare a synthetic holdout and hand-authored scenarios with a fixed rule baseline. Distribution checks flag feature shifts; scores remain uncalibrated. Independent real-world evaluation is outstanding.</p><div className="research-tags"><span>ARCHITECTURE</span><span>METHODOLOGY</span><span>LIMITATIONS</span></div></div>
+          <div className="research-link"><a className="repo-placeholder" href={siteConfig.repository}><GitBranch size={18} aria-hidden="true"/><div><strong>ENGINEERING REPOSITORY</strong><span>Honeynet on GitHub</span></div><ArrowUpRight size={16} aria-hidden="true"/></a><p>Explore the engineering repository, architecture and development history.</p></div>
+        </motion.div>
+      </section>
+
+      <section className="closing-section section-shell">
+        <div className="closing-rule" />
+        <motion.div className="closing-content" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
+          <div><Eyebrow>OBSERVE WITH INTENTION</Eyebrow><h2>Make the unknown<br /><span>more understandable.</span></h2></div>
+          <a className="button button-primary closing-button magnetic-cta" href="#demo"><span className="magnetic-content">Explore Honeynet <ArrowRight size={16} aria-hidden="true"/></span></a>
+        </motion.div>
+        <div className="closing-mark"><span>HN</span><i /></div>
+      </section>
+
+      </main>
+      <footer className="site-footer section-shell">
+        <div className="footer-main"><Wordmark /><p>Observe the threat.<br />Understand the attack.<br />{siteConfig.signIn?<a href={siteConfig.signIn}>Sign in to BLACKGRID</a>:<span>Sign-in URL not configured.</span>}</p></div>
+        <div className="footer-links"><a href="#platform">Platform</a><a href="#about">About</a><a href="#blackgrid">BLACKGRID</a><a href="#open-source">Engineering</a></div>
+        <div className="footer-bottom"><span>© HONEYNET · PRODUCT DEMO</span><span>ALL EXAMPLE ACTIVITY IS SYNTHETIC <i>·</i> NOT LIVE MONITORING</span><a href="#top" className="back-top">BACK TO TOP <ArrowUpRight size={13} /></a></div>
+      </footer>
+    </div>
+  );
+}

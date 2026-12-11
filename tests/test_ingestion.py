@@ -1,6 +1,8 @@
 """Unit tests for incremental Cowrie log ingestion."""
 
 import json
+import os
+import stat
 from pathlib import Path
 import tempfile
 import unittest
@@ -408,6 +410,77 @@ class TestCowrieLogIngestion(unittest.TestCase):
                 self.assertNotIn(secret, payload)
         finally:
             conn.close()
+
+
+    def test_expanded_credential_aliases_are_redacted(self) -> None:
+        aliases = ("API-Key", "accessToken", "refresh_token", "Authorization",
+                   "Private Key", "Cookie", "Set-Cookie", "client.secret",
+                   "proxy-authorization", "TOTPCode", "recovery_codes",
+                   "session_token", "passwordHash", "aws_secret_access_key")
+        synthetic = {alias: "synthetic-value-" + str(i) for i, alias in enumerate(aliases)}
+        safe = {"token_count": 3, "event_type": "test", "public_key": "public-data",
+                "session_id": "safe-session", "username": "test-user"}
+        event = {"eventid": "cowrie.login.failed", "session": "alias-check",
+                 "timestamp": "2026-11-08T12:30:00Z",
+                 "metadata": [synthetic, safe]}
+        redacted = redact_sensitive_data(event)
+        self.assertEqual(redacted["metadata"][0], dict.fromkeys(aliases, "[REDACTED]"))
+        self.assertEqual(redacted["metadata"][1], safe)
+        self.assertEqual(event["metadata"][0], synthetic)
+        self.log_path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+        processed, inserted, _ = ingest_cowrie_logs(
+            self.log_path, self.db_path, self.hmac_key_path)
+        self.assertEqual((processed, inserted), (1, 1))
+        with get_connection(self.db_path) as conn:
+            payload = conn.execute("SELECT raw_payload FROM raw_events").fetchone()[0]
+        conn.close()
+        self.assertEqual(json.loads(payload)["metadata"], redacted["metadata"])
+        for value in synthetic.values():
+            self.assertNotIn(value, payload)
+
+    def test_hmac_key_reuse_never_replaces_bytes(self) -> None:
+        key = load_or_create_hmac_key(self.hmac_key_path)
+        self.assertEqual(len(key), 32)
+        self.assertEqual(load_or_create_hmac_key(self.hmac_key_path), key)
+        self.assertEqual(self.hmac_key_path.read_bytes(), key)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permission bits")
+    def test_hmac_key_permissions_and_unsafe_existing_key(self) -> None:
+        key = load_or_create_hmac_key(self.hmac_key_path)
+        self.assertEqual(stat.S_IMODE(self.hmac_key_path.stat().st_mode), 0o600)
+        self.hmac_key_path.chmod(0o644)
+        with self.assertRaises(HmacKeyError):
+            load_or_create_hmac_key(self.hmac_key_path)
+        self.assertEqual(self.hmac_key_path.read_bytes(), key)
+        self.assertEqual(stat.S_IMODE(self.hmac_key_path.stat().st_mode), 0o644)
+        self.hmac_key_path.chmod(0o600)
+        self.assertEqual(load_or_create_hmac_key(self.hmac_key_path), key)
+
+    def test_hmac_key_rejects_directory(self) -> None:
+        self.hmac_key_path.mkdir()
+        with self.assertRaises(HmacKeyError):
+            load_or_create_hmac_key(self.hmac_key_path)
+
+    def test_hmac_key_rejects_symbolic_link_without_modifying_target(self) -> None:
+        actual = self.base_dir / "actual.key"
+        key = load_or_create_hmac_key(actual)
+        try:
+            self.hmac_key_path.symlink_to(actual)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symbolic link creation not permitted on this platform")
+        with self.assertRaises(HmacKeyError):
+            load_or_create_hmac_key(self.hmac_key_path)
+        self.assertTrue(self.hmac_key_path.is_symlink())
+        self.assertEqual(actual.read_bytes(), key)
+
+    def test_hmac_key_rejects_oversized_existing_key(self) -> None:
+        data = b"x" * 33
+        self.hmac_key_path.write_bytes(data)
+        if os.name == "posix":
+            self.hmac_key_path.chmod(0o600)
+        with self.assertRaises(HmacKeyError):
+            load_or_create_hmac_key(self.hmac_key_path)
+        self.assertEqual(self.hmac_key_path.read_bytes(), data)
 
 
 if __name__ == "__main__":

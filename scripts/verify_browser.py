@@ -1,0 +1,270 @@
+"""Isolated Chromium smoke checks. Run from the repository root; requires Playwright."""
+import os
+from pathlib import Path
+import secrets
+import pyotp
+import subprocess
+import sys
+import tempfile
+import time
+import json
+from urllib.request import urlopen
+
+from playwright.sync_api import sync_playwright, expect
+from src_showcase_capture import capture_showcase_candidates
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "docs" / "screenshots"
+URL = "http://127.0.0.1:5173"
+
+def ready(url, processes, demo=None):
+    for _ in range(160):
+        if any(p.poll() is not None for p in processes):
+            raise RuntimeError("Service exited before readiness.")
+        try:
+            with urlopen(url, timeout=1) as response:
+                if response.status == 200 and (demo is None or json.load(response).get("demo_mode") is demo):
+                    return
+        except (OSError, ValueError):
+            pass
+        time.sleep(.5)
+    raise RuntimeError("Service readiness failed.")
+
+def main():
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="honeynet-browser-test-") as runtime:
+        env = dict(os.environ, HONEYNET_DEMO="0", HONEYNET_COMBINED="1",
+                   HONEYPOT_DATA_DIR=runtime, HONEYPOT_DB_PATH=str(Path(runtime)/"normal.db"),
+                   HONEYPOT_LOGS_DIR=runtime, HONEYPOT_HMAC_KEY_PATH=str(Path(runtime)/"key"),
+                   HONEYPOT_MODEL_PATH=str(Path(runtime)/"model.joblib"), COWRIE_LOG_PATH=str(Path(runtime)/"log.json"))
+        # Random, disposable credentials for the normal test database.
+        password = secrets.token_urlsafe(24)
+        # Each viewport uses its own enrolled account so a reused TOTP code cannot
+        # turn a smoke test into an artificial replay failure.
+        browser_secrets = {name: pyotp.random_base32() for name in ("1920", "1366", "390", "preview")}
+        for name, factor in browser_secrets.items():
+            seed_env = dict(env, HONEYNET_BROWSER_TEST_PASSWORD=password,
+                            HONEYNET_BROWSER_TEST_USER="browser_admin_"+name, HONEYNET_BROWSER_TEST_TOTP=factor)
+            subprocess.run([sys.executable, "-c", "import os; from src.auth import create_operator; create_operator(os.environ['HONEYNET_BROWSER_TEST_USER'], os.environ['HONEYNET_BROWSER_TEST_PASSWORD'], role='admin', totp_secret=os.environ['HONEYNET_BROWSER_TEST_TOTP'])"], env=seed_env, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+        # Dedicated disposable account for mandatory enrollment UI verification.
+        subprocess.run([sys.executable, "-c", "import os; from src.auth import create_operator; create_operator('browser_enroll', os.environ['HONEYNET_BROWSER_TEST_PASSWORD'], role='admin')"], env=dict(env,HONEYNET_BROWSER_TEST_PASSWORD=password), cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+        # Harmless markup marker: should appear as literal text, never as a DOM element.
+        marker = '<img data-honeynet-render-probe="literal" src="invalid">'
+        seed_script = """
+from database import get_connection
+import os
+conn = get_connection()
+try:
+    conn.execute(
+        "INSERT INTO raw_events(event_id,session_id,timestamp,event_type,source_ip,source_port,sensor,raw_payload) VALUES (?,?,?,?,?,?,?,?)",
+        ("browser-render-probe", "render-session", "2026-11-08T12:00:00Z", "cowrie.session.connect", "192.0.2.1", 2222, os.environ["HONEYNET_RENDER_PROBE"], "{}"),
+    )
+    conn.execute(
+        "INSERT INTO alerts(alert_type,severity,session_id,source_ip,fingerprint,details,timestamp) VALUES (?,?,?,?,?,?,?)",
+        ("render_probe", "WARNING", "render-session", "192.0.2.1", "browser-render-probe", os.environ["HONEYNET_RENDER_PROBE"], "2026-11-08T12:00:00Z"),
+    )
+    conn.commit()
+finally:
+    conn.close()
+"""
+        subprocess.run([sys.executable, "-c", seed_script], env=dict(env, HONEYNET_RENDER_PROBE=marker), cwd=ROOT, check=True)
+        processes = []
+        try:
+            processes.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "src.api:app", "--host", "127.0.0.1", "--port", "8001"], cwd=ROOT, env=env))
+            processes.append(subprocess.Popen([sys.executable, "-m", "src.demo_server"], cwd=ROOT, env=env))
+            command = ["npm.cmd" if os.name == "nt" else "npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", "5173", "--strictPort"]
+            processes.append(subprocess.Popen(command, cwd=ROOT/"frontend", env=env, shell=os.name=="nt"))
+            ready(URL+"/api/health", processes, False)
+            ready(URL+"/demo-api/health", processes, True)
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                for width,height in [(1920,1080),(1366,768),(390,844)]:
+                    context = browser.new_context(viewport={"width":width,"height":height}, reduced_motion="reduce")
+                    page = context.new_page()
+                    page.goto(URL+'/workspace.html')
+                    expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
+                    expect(page.get_by_role("button",name="Fill Viewer credentials")).to_be_visible()
+                    page.get_by_label('Username',exact=True).focus()
+                    page.keyboard.press('Tab')
+                    expect(page.get_by_label('Password',exact=True)).to_be_focused()
+                    page.screenshot(path=str(OUTPUT/f"login-{width}x{height}.png"), full_page=True)
+                    for role in ("Viewer","Analyst","Admin"):
+                        page.get_by_role("button",name=f"Fill {role} credentials").click()
+                        page.get_by_role("button",name="Sign in",exact=True).click()
+                        expect(page.get_by_text("DEMO MODE", exact=False).first).to_be_visible(timeout=30000)
+                        if role == "Viewer":
+                            page.get_by_role("button",name="Simulation Lab",exact=True).click()
+                            writes=[]
+                            def record(request):
+                                if request.method in ("POST","PATCH","PUT","DELETE") and "/api/" in request.url.replace("/demo-api/","/api/"):
+                                    writes.append(request.method)
+                            page.on("request",record)
+                            page.get_by_role("button",name="Launch demo").click()
+                            for _ in range(3):
+                                page.get_by_role("button",name="Next stage").click()
+                            expect(page.get_by_text("Scripted result:",exact=False)).to_be_visible()
+                            assert not writes, "Simulation made an API mutation"
+                            page.remove_listener("request",record)
+                        elif role=="Admin":
+                            expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible()
+                            create=page.get_by_role("button",name="Create account",exact=True)
+                            expect(create).to_be_visible()
+                            create.focus()
+                            page.keyboard.press("Enter")
+                            expect(page.get_by_role("dialog")).to_be_visible()
+                            page.keyboard.press("Escape")
+                            expect(page.get_by_role("dialog")).not_to_be_visible()
+                        else:
+                            expect(page.get_by_text("HONEYNET // BLACKGRID",exact=True).first).to_be_visible()
+                        page.screenshot(path=str(OUTPUT/f"{role.lower()}-{width}x{height}.png"),full_page=True)
+                        if role == "Analyst" and width == 1920:
+                            capture_showcase_candidates(page, ROOT / "docs" / "showcase-candidates")
+                        # The application has distinct accessible sign-out controls per layout.
+                        page.get_by_role("button",name="Sign out",exact=False).first.click()
+                        expect(page.get_by_role("heading",name="Welcome back")).to_be_visible(timeout=30000)
+                    page.get_by_label("Username",exact=True).fill("browser_admin_"+str(width))
+                    page.get_by_label("Password",exact=True).fill(password)
+                    page.get_by_role("button",name="Sign in",exact=True).click()
+                    page.get_by_label("Authenticator code",exact=True).fill(pyotp.TOTP(browser_secrets[str(width)]).now())
+                    page.get_by_role("button",name="Sign in",exact=True).click()
+                    expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
+                    expect(page.get_by_text("DEMO MODE",exact=False)).to_have_count(0)
+                    assert page.evaluate("sessionStorage.getItem('honeynet_token')") is None
+                    assert page.evaluate("sessionStorage.getItem('honeynet_demo_token')") is None
+                    cookie = next(c for c in context.cookies(URL + "/api") if c["name"] == "honeynet_session")
+                    assert cookie["httpOnly"] and cookie["sameSite"] == "Strict"
+                    assert "honeynet_session=" not in page.evaluate("document.cookie")
+                    page.reload()
+                    expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
+                    page.get_by_role("button",name="Account security",exact=True).click()
+                    expect(page.get_by_role("heading",name="Account security",exact=True)).to_be_visible()
+                    expect(page.get_by_role("button",name="Regenerate recovery codes",exact=True)).to_be_visible()
+                    page.get_by_role("button",name="Back to dashboard",exact=True).click()
+                    expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible()
+                    if width == 1920:
+                        page.keyboard.press("Control+k")
+                        palette=page.get_by_role("dialog",name="Workspace commands")
+                        expect(palette).to_be_visible()
+                        field=palette.get_by_label("Search workspace commands")
+                        expect(field).to_be_focused()
+                        field.fill("Behavior Analytics")
+                        page.keyboard.press("Tab")
+                        expect(palette.get_by_role("button",name="Behavior Analytics",exact=True)).to_be_focused()
+                        page.keyboard.press("Enter")
+                        expect(page.get_by_role("heading",name="Attack Behavioral Analytics")).to_be_visible()
+                        expect(palette).to_have_count(0)
+                        page.keyboard.press("Control+k")
+                        expect(palette).to_be_visible()
+                        page.keyboard.press("Escape")
+                        expect(palette).to_have_count(0)
+                        page.get_by_role("button", name="Threat Monitoring", exact=True).click()
+                        expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
+                        expect(page.locator("[data-honeynet-render-probe]")).to_have_count(0)
+                        page.get_by_role("button", name="Security Alerts", exact=True).click()
+                        expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
+                        expect(page.locator("[data-honeynet-render-probe]")).to_have_count(0)
+                        page.get_by_role("button", name="Investigate #1", exact=True).click()
+                        expect(page.get_by_role("heading", name="Investigation #1")).to_be_visible(timeout=30000)
+                        page.get_by_label("Investigation note or reason").fill("Synthetic browser verification")
+                        page.get_by_role("button", name="Update status", exact=True).click()
+                        expect(page.get_by_text("Synthetic browser verification", exact=True)).to_be_visible(timeout=30000)
+                        expect(page.get_by_text("ACKNOWLEDGED ·", exact=False)).to_be_visible()
+                        page.get_by_role("button", name="Detection policy", exact=True).click()
+                        expect(page.get_by_role("heading", name="Detection policy", exact=True)).to_be_visible(timeout=30000)
+                    context.close()
+                # No enrollment screenshot: QR images and recovery codes are private.
+                context = browser.new_context(viewport={"width":390,"height":844}, reduced_motion="reduce")
+                page = context.new_page()
+                page.goto(URL+"/workspace.html")
+                page.get_by_label("Username",exact=True).fill("browser_enroll")
+                page.get_by_label("Password",exact=True).fill(password)
+                page.get_by_role("button",name="Sign in",exact=True).click()
+                expect(page.get_by_role("heading",name="Set up authenticator")).to_be_visible(timeout=30000)
+                page.get_by_label("Confirm your password",exact=True).fill(password)
+                page.get_by_role("button",name="Generate setup key",exact=True).click()
+                qr = page.get_by_role("img",name="Private Honeynet authenticator setup QR code. Manual setup is available below.")
+                expect(qr).to_be_visible(timeout=30000)
+                page.wait_for_function("Array.from(document.images).some(i=>i.alt.startsWith('Private Honeynet') && i.complete && i.naturalWidth>0)")
+                expect(page.get_by_role("timer")).to_be_visible()
+                expect(page.get_by_label("Authenticator code",exact=True)).to_be_focused()
+                expect(page.locator(".security-key")).to_have_count(0)
+                page.get_by_role("button",name="Show setup key").click()
+                key = page.locator(".security-key").inner_text()
+                page.get_by_role("button",name="Hide setup key").click()
+                expect(page.locator(".security-key")).to_have_count(0)
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.get_by_label("Authenticator code",exact=True).fill(pyotp.TOTP(key).now())
+                page.get_by_role("button",name="Verify and enable 2FA").click()
+                expect(page.get_by_role("heading",name="Save your recovery codes")).to_be_visible(timeout=30000)
+                expect(page.locator(".security-recovery-grid code")).to_have_count(8)
+                page.get_by_label("I have stored my recovery codes safely.").check()
+                page.get_by_role("button",name="Continue to sign in").click()
+                expect(page.get_by_role("heading",name="Welcome back")).to_be_visible(timeout=30000)
+                context.close()
+                # Start a fresh API process for the production-preview stage. The
+                # earlier disposable enrollment consumed the real per-IP budget.
+                # Do not weaken or mock production throttling.
+                processes[0].terminate()
+                processes[0].wait(timeout=15)
+                processes.append(subprocess.Popen([sys.executable, '-m', 'uvicorn', 'src.api:app', '--host', '127.0.0.1', '--port', '8001'], cwd=ROOT, env=env))
+                processes = [p for p in processes if p.poll() is None]
+                # Verify the built bundle under the production policy, not dev HMR.
+                preview_command = ["npm.cmd" if os.name == "nt" else "npm", "run", "preview", "--", "--host", "127.0.0.1", "--port", "4173", "--strictPort"]
+                processes.append(subprocess.Popen(preview_command, cwd=ROOT/"frontend", env=env, shell=os.name=="nt"))
+                preview_url = "http://127.0.0.1:4173"
+                ready(preview_url+"/api/health", processes, False)
+                context = browser.new_context(viewport={"width":1366,"height":768}, reduced_motion="reduce")
+                page = context.new_page()
+                response = page.goto(preview_url+'/workspace.html')
+                assert response is not None
+                policy = response.headers.get("content-security-policy", "")
+                assert "script-src 'self';" in policy and "frame-ancestors 'none'" in policy
+                expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
+                # Insert an inert test script; the browser must refuse its execution.
+                page.evaluate("""() => {
+                    window.__honeynetCspProbe = false;
+                    window.__honeynetCspBlocked = false;
+                    document.addEventListener('securitypolicyviolation', e => {
+                        if (e.effectiveDirective === 'script-src-elem' && e.blockedURI === 'inline')
+                            window.__honeynetCspBlocked = true;
+                    });
+                    const probe = document.createElement('script');
+                    probe.textContent = 'window.__honeynetCspProbe = true;';
+                    document.head.appendChild(probe);
+                    probe.remove();
+                }""")
+                page.wait_for_function("window.__honeynetCspBlocked === true")
+                assert page.evaluate("window.__honeynetCspProbe") is False
+                page.get_by_label("Username",exact=True).fill("browser_admin_"+"preview")
+                page.get_by_label("Password",exact=True).fill(password)
+                page.get_by_role("button",name="Sign in",exact=True).click()
+                page.get_by_label("Authenticator code",exact=True).fill(pyotp.TOTP(browser_secrets["preview"]).now())
+                page.get_by_role("button",name="Sign in",exact=True).click()
+                expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
+                page.get_by_role("button", name="Threat Monitoring", exact=True).click()
+                expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)
+                page.get_by_role("button", name="Behavior Analytics", exact=True).click()
+                expect(page.get_by_role("heading", name="Attack Behavioral Analytics")).to_be_visible(timeout=30000)
+                page.get_by_role("button", name="Sign out", exact=False).first.click()
+                expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
+                assert not any(c["name"] == "honeynet_session" for c in context.cookies())
+                page.reload()
+                expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
+                context.close()
+                browser.close()
+            print("Browser smoke and production CSP checks completed; inspect screenshot artifacts for visual acceptance.")
+        finally:
+            for proc in reversed(processes):
+                if proc.poll() is None:
+                    if os.name == "nt":
+                        subprocess.run(["taskkill","/PID",str(proc.pid),"/T","/F"],capture_output=True)
+                    else:
+                        proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+
+if __name__ == "__main__":
+    main()

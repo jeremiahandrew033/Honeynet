@@ -15,9 +15,9 @@ import {
   Search,
   PanelLeftClose,
   PanelLeft,
-  ChevronRight,
   Maximize2,
   Minimize2,
+  Menu,
 } from 'lucide-react';
 import {
   fetchOverview,
@@ -32,13 +32,22 @@ import {
   fetchSystemHealth,
   fetchCurrentUser,
   logout,
-  getExportUrl,
+  downloadExport,
+  discoverDemo,
+  getEnvironment,
+  clearAuthState,
+  accountRestricted,
 } from './api';
-import { LoginView, StartupScreen } from './LoginView';
+import { LoginView, StartupScreen, DemoBanner } from './LoginView';
+import type { DemoAccount } from './LoginView';
+import type { OperatorIdentity } from './api';
+import { AccountSecurity } from './AccountSecurity';
 import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
 import { BlackgridWorkspace } from './BlackgridWorkspace';
 import { ViewerExperience } from './ViewerExperience';
 import { AdminWorkspace } from './AdminWorkspace';
+import { AlertWorkspace } from './AlertWorkspace';
+import { CommandPalette } from './CommandPalette';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { motionTokens, pageVariants } from './motion';
 import type {
@@ -64,18 +73,27 @@ import {
 
 export function App() {
   const prefersReduced = useReducedMotion();
-  const [operator, setOperator] = useState<{ username: string; role: string } | null>(null);
+  const [operator, setOperator] = useState<OperatorIdentity | null>(null);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [startupError, setStartupError] = useState(false);
+  const [startupAttempt, setStartupAttempt] = useState(0);
+  const [sessionMessage, setSessionMessage] = useState('');
+  const [demoMode, setDemoMode] = useState(false);
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+  const [registrationEnabled, setRegistrationEnabled] = useState(false);
   const [activeTab, setActiveTab] = useState<string>('viewer');
   const [lastSync, setLastSync] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [syncError, setSyncError] = useState(false);
   const syncGeneration = useRef(0);
   const syncing = useRef(false);
+  const sessionRequest = useRef(0);
+  const [sessionNotice,setSessionNotice] = useState('');
   const roleRef = useRef('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => window.innerWidth < 1000);
+  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
   const [cmdOpen, setCmdOpen] = useState<boolean>(false);
-  const [cmdSearch, setCmdSearch] = useState<string>('');
   const [commandCenterMode, setCommandCenterMode] = useState<boolean>(false);
   const [isLivePaused, setIsLivePaused] = useState<boolean>(false);
 
@@ -95,7 +113,8 @@ export function App() {
   const [eventFilterType, setEventFilterType] = useState<string>('ALL');
   const [eventSearchIp, setEventSearchIp] = useState<string>('');
   const [sessionLabelFilter, setSessionLabelFilter] = useState<string>('ALL');
-  const [alertSeverityFilter, setAlertSeverityFilter] = useState<string>('ALL');
+  const [sessionSearchIp, setSessionSearchIp] = useState<string>('');
+  const [attackerSearchIp, setAttackerSearchIp] = useState<string>('');
 
   const loadAllData = useCallback(async () => {
     if (syncing.current || !['viewer', 'analyst', 'admin'].includes(roleRef.current)) return;
@@ -149,18 +168,30 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    fetchCurrentUser()
+    let active = true;
+    discoverDemo()
+      .then(health => {
+        if (!active) return null;
+        setDemoMode(getEnvironment() === 'demo');
+        setRegistrationEnabled(health.registration_enabled === true);
+        setDemoAccounts(health.demo_mode === true && Array.isArray(health.demo_accounts) ? health.demo_accounts : []);
+        return fetchCurrentUser();
+      })
       .then((res) => {
-        roleRef.current = res.operator.role;
+        if (!active || !res) return;
+        roleRef.current = accountRestricted(res.operator) ? '' : res.operator.role;
         setOperator(res.operator);
         setActiveTab(res.operator.role === 'admin' ? 'admin' : res.operator.role === 'analyst' ? 'overview' : 'viewer');
         loadAllData();
       })
-      .catch(() => {
+      .catch((err:unknown) => {
+        if (!active) return;
         setOperator(null);
+        // An unauthenticated response is expected; transport failures are not.
+        setStartupError(!(err instanceof Error && err.message.includes('HTTP 401')));
       })
       .finally(() => {
-        setCheckingAuth(false);
+        if (active) setCheckingAuth(false);
       });
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -175,57 +206,62 @@ export function App() {
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [loadAllData]);
+    return () => { active = false; window.removeEventListener('keydown', handleKeyDown); };
+  }, [loadAllData,startupAttempt]);
 
   // Real telemetry polling when live stream is active
   useEffect(() => {
-    if (!operator || isLivePaused) return;
+    if (!operator || accountRestricted(operator) || isLivePaused || securityOpen) return;
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadAllData();
       }
     }, 8000);
     return () => clearInterval(intervalId);
-  }, [operator, isLivePaused, loadAllData]);
+  }, [operator, isLivePaused, securityOpen, loadAllData]);
+
+  const clearSession = useCallback(() => {
+      roleRef.current = '';
+      syncGeneration.current += 1;
+      sessionRequest.current += 1;
+      setSessionNotice('');
+      setEventFilterType('ALL');setEventSearchIp('');setSessionLabelFilter('ALL');setSessionSearchIp('');setAttackerSearchIp('');setIsLivePaused(false);setMobileNavOpen(false);
+      syncing.current = false;
+      setLoading(false); setOperator(null); setDemoMode(false); setSecurityOpen(false);
+      setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
+      setAttackers([]); setDistribution([]); setAlerts([]); setMlData(null); setHealthData(null);
+      setSyncError(false); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
+  }, []);
+  useEffect(() => {
+    const expire = () => { clearSession(); setSessionMessage('Your session has expired or was revoked. Please sign in again.'); };
+    window.addEventListener('honeynet-session-ended', expire);
+    return () => window.removeEventListener('honeynet-session-ended', expire);
+  }, [clearSession]);
 
   const handleLogout = async () => {
-    roleRef.current = '';
-    syncGeneration.current += 1;
-    syncing.current = false;
-    setLoading(false);
-    try { await logout(); } catch (error) {
+    setSessionMessage('');
+    try {
+      await logout();
+      clearSession();
+    } catch (error) {
       console.error('Server sign-out failed:', error);
-    } finally {
-      syncGeneration.current += 1;
-      syncing.current = false;
-      setLoading(false);
-      setOperator(null);
-      setOverview(null);
-      setTimeline([]);
-      setEvents([]);
-      setSessions([]);
-      setSessionDetail(null);
-      setAttackers([]);
-      setDistribution([]);
-      setAlerts([]);
-      setMlData(null);
-      setHealthData(null);
-      setSyncError(false);
-      setLastSync('');
-      setActiveTab('viewer');
-      setCmdOpen(false);
-      setCommandCenterMode(false);
+      // A 401 already clears the UI through honeynet-session-ended.
+      if (!(error instanceof Error && error.message.includes('HTTP 401'))) {
+        window.alert('Sign-out could not be confirmed. Retry when the server is reachable.');
+      }
     }
   };
 
+  const closeSessionDetail = () => { sessionRequest.current++;setSessionDetail(null);setSessionNotice(''); };
   const handleSelectSession = async (sessId: string) => {
     const generation = syncGeneration.current;
+    const requestId = ++sessionRequest.current;
+    setSessionDetail(null);setSessionNotice('Loading recorded session…');
     try {
       const detail = await fetchSessionDetail(sessId);
-      if (generation === syncGeneration.current) setSessionDetail(detail);
-    } catch (err) {
-      console.error('Failed to load session detail', err);
+      if (generation === syncGeneration.current && requestId === sessionRequest.current) {setSessionDetail(detail);setSessionNotice('');}
+    } catch {
+      if (generation === syncGeneration.current && requestId === sessionRequest.current) setSessionNotice('Session could not be loaded. It may no longer be available. Select a session to retry.');
     }
   };
 
@@ -236,12 +272,15 @@ export function App() {
   if (checkingAuth) {
     return <StartupScreen />;
   }
+  if (startupError) return <StartupScreen unavailable onRetry={()=>{setStartupError(false);setCheckingAuth(true);setStartupAttempt(v=>v+1);}}/>;
 
   if (!operator) {
     return (
-      <LoginView
+      <LoginView demoMode={false} demoAccounts={demoAccounts} sessionMessage={sessionMessage} registrationEnabled={registrationEnabled}
         onSuccess={(user) => {
-          roleRef.current = user.role;
+          setSessionMessage('');
+          setDemoMode(getEnvironment() === 'demo');
+          roleRef.current = accountRestricted(user) ? '' : user.role;
           setOperator(user);
           setActiveTab(user.role === 'admin' ? 'admin' : user.role === 'analyst' ? 'overview' : 'viewer');
           loadAllData();
@@ -250,14 +289,20 @@ export function App() {
     );
   }
 
+  if (securityOpen || accountRestricted(operator)) {
+    return <AccountSecurity operator={operator} demoMode={demoMode} onBack={() => setSecurityOpen(false)}
+      onSignOut={() => void handleLogout()} onComplete={() => { clearAuthState(); clearSession(); setSessionMessage('Account security updated. Sign in again.'); }} />;
+  }
+
   if (operator.role !== 'analyst' && operator.role !== 'admin') {
     return (
       <div className="blackgrid-bg viewer-role-shell">
+        {demoMode && <DemoBanner />}
         <header className="viewer-role-header">
           <div className="viewer-role-brand"><HoneynetLogo size={32} animated={!prefersReduced} /><div><strong>HONEYNET</strong><span>Visitor experience</span></div></div>
-          <div className="viewer-role-actions"><span>Signed in as {operator.username} · Viewer</span><button type="button" className="viewer-button" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button></div>
+          <div className="viewer-role-actions"><span>Signed in as {operator.username} · Viewer</span><button type="button" className="viewer-button" onClick={()=>setSecurityOpen(true)}>Account security</button><button type="button" className="viewer-button" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button></div>
         </header>
-        <ViewerExperience overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} />
+        <ViewerExperience demoMode={demoMode} overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} />
       </div>
     );
   }
@@ -272,15 +317,15 @@ export function App() {
       items: [
         { id: 'viewer', label: 'Project Overview', icon: Eye },
         { id: 'overview', label: 'Technical Workspace', icon: BarChart3 },
-        { id: 'live-events', label: 'Live Telemetry', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
-        { id: 'threat-detection', label: 'Session Drill', icon: Radar },
+        { id: 'live-events', label: 'Threat Monitoring', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
+        { id: 'threat-detection', label: 'Investigations', icon: Radar },
       ],
     },
     {
       title: 'INTELLIGENCE',
       items: [
         { id: 'attackers', label: 'Threat Origins', icon: Users },
-        { id: 'analytics', label: 'Behavior Matrix', icon: ShieldAlert },
+        { id: 'analytics', label: 'Behavior Analytics', icon: ShieldAlert },
         {
           id: 'alerts',
           label: 'Security Alerts',
@@ -303,19 +348,17 @@ export function App() {
     items: [{ id: 'admin', label: 'Administration', icon: Users, badge: undefined }],
   });
   const allNavItems = navCategories.flatMap((c) => c.items);
-  const filteredCmdItems = allNavItems.filter(
-    (item) =>
-      item.label.toLowerCase().includes(cmdSearch.toLowerCase()) ||
-      item.id.toLowerCase().includes(cmdSearch.toLowerCase())
-  );
 
   return (
     <div className="app-container blackgrid-bg">
       <div className="fui-scanlines" />
+      {mobileNavOpen && (
+        <div className="soc-mobile-backdrop" onClick={() => setMobileNavOpen(false)} />
+      )}
 
       {/* Compact Collapsible Sidebar (66px collapsed / 224px expanded) */}
       <motion.aside
-        className={`soc-sidebar ${sidebarCollapsed ? 'collapsed' : 'expanded'}`}
+        className={`soc-sidebar ${sidebarCollapsed ? 'collapsed' : 'expanded'} ${mobileNavOpen ? 'mobile-open' : ''}`}
         initial={false}
         animate={{ width: sidebarCollapsed ? 66 : 224 }}
         transition={prefersReduced ? { duration: 0 } : motionTokens.spring.snappy}
@@ -338,6 +381,7 @@ export function App() {
             onClick={() => setSidebarCollapsed((p) => !p)}
             title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!sidebarCollapsed}
           >
             {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
           </button>
@@ -355,7 +399,7 @@ export function App() {
                     type="button"
                     key={item.id}
                     className={`soc-nav-item ${isActive ? 'active' : ''}`}
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => { setActiveTab(item.id); setMobileNavOpen(false); }}
                     whileTap={prefersReduced ? undefined : { scale: 0.98 }}
                     aria-label={item.label}
                     aria-current={isActive ? 'page' : undefined}
@@ -441,6 +485,7 @@ export function App() {
               cursor: 'pointer',
             }}
             title="Sign Out"
+            aria-label="Sign out"
           >
             <LogOut size={12} />
             {!sidebarCollapsed && <span>SIGN OUT</span>}
@@ -450,9 +495,18 @@ export function App() {
 
       {/* Main Content Area */}
       <main className="soc-main">
+        {demoMode && <DemoBanner />}
         {/* Slim Technical HUD Header */}
         <header className="soc-header">
           <div className="soc-header-left">
+            <button
+              type="button"
+              className="soc-toggle-btn soc-mobile-menu-btn"
+              onClick={() => setMobileNavOpen((p) => !p)}
+              aria-label="Toggle navigation menu"
+            >
+              <Menu size={15} />
+            </button>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span className="mono" style={{ fontSize: '12px', fontWeight: 800, color: '#fff', letterSpacing: '0.1em' }}>
                 HONEYNET // BLACKGRID
@@ -477,6 +531,7 @@ export function App() {
           </div>
 
           <div className="soc-header-right">
+            <button type="button" className="viewer-button" onClick={()=>setSecurityOpen(true)}>Account security</button>
             <UtcClock />
             <span className="soc-tag soc-tag-primary" style={{ textTransform: 'uppercase' }}>
               {operator.username} [{operator.role}]
@@ -498,87 +553,13 @@ export function App() {
           </div>
         </header>
 
-        {/* Global Command Palette Modal (Ctrl+K) */}
-        <AnimatePresence>
-          {cmdOpen && (
-            <motion.div
-              className="cmd-modal-backdrop"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setCmdOpen(false)}
-            >
-              <motion.div
-                className="cmd-modal"
-                initial={{ scale: 0.97, opacity: 0, y: -8 }}
-                animate={{ scale: 1, opacity: 1, y: 0 }}
-                exit={{ scale: 0.97, opacity: 0, y: -8 }}
-                transition={{ duration: 0.16 }}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <span className="hud-corner-bracket hud-top-left" />
-                <span className="hud-corner-bracket hud-top-right" />
-                <span className="hud-corner-bracket hud-bottom-left" />
-                <span className="hud-corner-bracket hud-bottom-right" />
-                <input
-                  type="text"
-                  className="cmd-search-input"
-                  placeholder="Jump to module or execute workspace action..."
-                  autoFocus
-                  value={cmdSearch}
-                  onChange={(e) => setCmdSearch(e.target.value)}
-                />
-                <div className="cmd-list">
-                  {filteredCmdItems.map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <div
-                        key={item.id}
-                        className={`cmd-item ${activeTab === item.id ? 'selected' : ''}`}
-                        onClick={() => {
-                          setActiveTab(item.id);
-                          setCmdOpen(false);
-                          setCmdSearch('');
-                        }}
-                      >
-                        <Icon size={14} style={{ color: '#00D9FF' }} />
-                        <span style={{ flex: 1 }}>{item.label}</span>
-                        <ChevronRight size={13} style={{ color: '#526B7D' }} />
-                      </div>
-                    );
-                  })}
-                  <div
-                    className="cmd-item"
-                    onClick={() => {
-                      setCmdOpen(false);
-                      setCommandCenterMode((p) => !p);
-                    }}
-                  >
-                    <Maximize2 size={14} style={{ color: '#00FF9C' }} />
-                    <span style={{ flex: 1 }}>Toggle Fullscreen Command Center</span>
-                    <span className="soc-kbd">FUI</span>
-                  </div>
-                  <div
-                    className="cmd-item"
-                    onClick={() => {
-                      setCmdOpen(false);
-                      loadAllData();
-                    }}
-                  >
-                    <RefreshCw size={14} style={{ color: '#00D9FF' }} />
-                    <span style={{ flex: 1 }}>Force Telemetry Resync</span>
-                    <span className="soc-kbd">API</span>
-                  </div>
-                  {filteredCmdItems.length === 0 && (
-                    <div className="mono" style={{ padding: '20px', textAlign: 'center', color: '#526B7D', fontSize: '11px' }}>
-                      NO MATCHING COMMANDS
-                    </div>
-                  )}
-                </div>
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {cmdOpen && <CommandPalette items={allNavItems} activeTab={activeTab}
+          onClose={()=>setCmdOpen(false)} onNavigate={id=>setActiveTab(id)}
+          onFullscreen={()=>setCommandCenterMode(p=>!p)} onSync={()=>void loadAllData()}/>}
+        {(syncError || sessionNotice || (!lastSync && loading)) && <div className="workspace-notices">
+          {syncError ? <div className="workspace-notice" role="status"><span>{lastSync?'Connection interrupted. Showing the last successful snapshot ('+lastSync+').':'Telemetry is unavailable. No snapshot has been loaded.'}</span><button type="button" className="viewer-button" disabled={loading} onClick={()=>void loadAllData()}>Retry connection</button></div> : !lastSync&&loading ? <div className="workspace-notice" role="status">Loading telemetry…</div>:null}
+          {sessionNotice&&<div className="workspace-notice" role="status">{sessionNotice}<button className="viewer-button" type="button" onClick={closeSessionDetail}>Dismiss</button></div>}
+        </div>}
 
         {/* Fullscreen Command Center Mode */}
         <AnimatePresence>
@@ -652,7 +633,7 @@ export function App() {
                   healthData={healthData}
                   sessionDetail={sessionDetail}
                   onSelectSession={handleSelectSession}
-                  onCloseSessionDetail={() => setSessionDetail(null)}
+                  onCloseSessionDetail={closeSessionDetail}
                   isLivePaused={isLivePaused}
                   onToggleLivePause={() => setIsLivePaused((p) => !p)}
                 />
@@ -677,7 +658,7 @@ export function App() {
               }}
             >
               {activeTab === 'viewer' && (
-                <ViewerExperience
+                <ViewerExperience demoMode={demoMode}
                   overview={overview}
                   sessions={sessions}
                   alerts={alerts}
@@ -689,7 +670,7 @@ export function App() {
                 />
               )}
 
-              {operator.role === 'admin' && activeTab === 'admin' && <AdminWorkspace />}
+              {operator.role === 'admin' && activeTab === 'admin' && <AdminWorkspace username={operator.username} />}
 
               {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
               {activeTab === 'overview' && (
@@ -702,7 +683,7 @@ export function App() {
                   healthData={healthData}
                   sessionDetail={sessionDetail}
                   onSelectSession={handleSelectSession}
-                  onCloseSessionDetail={() => setSessionDetail(null)}
+                  onCloseSessionDetail={closeSessionDetail}
                   onNavigateTab={setActiveTab}
                   isLivePaused={isLivePaused}
                   onToggleLivePause={() => setIsLivePaused((p) => !p)}
@@ -721,6 +702,7 @@ export function App() {
               <div className="soc-filter-bar">
                 <select
                   className="soc-select"
+                  aria-label="Filter event type"
                   value={eventFilterType}
                   onChange={(e) => setEventFilterType(e.target.value)}
                 >
@@ -733,9 +715,21 @@ export function App() {
                 <input
                   type="text"
                   className="soc-input"
+                  aria-label="Filter source IP"
                   placeholder="Filter by Source IP..."
                   value={eventSearchIp}
                   onChange={(e) => setEventSearchIp(e.target.value)}
+                />
+              </div>
+
+              <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
                 />
               </div>
 
@@ -758,21 +752,49 @@ export function App() {
                       </tr>
                     </thead>
                     <tbody>
+                      {lastSync&&!events.some(e=>(eventFilterType==='ALL'||e.event_type===eventFilterType)&&(!eventSearchIp||(e.source_ip||'').includes(eventSearchIp)))&&<tr><td colSpan={7}>No recorded events match these filters in the fetched snapshot.</td></tr>}
                       {events
                         .filter((e) => eventFilterType === 'ALL' || e.event_type === eventFilterType)
-                        .filter((e) => !eventSearchIp || e.source_ip.includes(eventSearchIp))
+                        .filter((e) => !eventSearchIp || (e.source_ip || '').includes(eventSearchIp))
                         .map((ev) => (
                           <tr key={ev.id}>
                             <td className="mono">{ev.id}</td>
-                            <td className="mono" style={{ color: '#94a3b8' }}>{ev.timestamp}</td>
+                            <td className="mono" style={{ color: '#8CA6B8' }}>{ev.timestamp}</td>
                             <td>
-                              <span className="badge" style={{ background: 'rgba(14, 165, 233, 0.1)', color: '#38bdf8' }}>
+                              <span
+                                className="badge"
+                                style={{
+                                  background: ev.event_type.includes('download') || ev.event_type.includes('command')
+                                    ? 'rgba(255, 49, 88, 0.12)'
+                                    : ev.event_type.includes('login.failed')
+                                      ? 'rgba(255, 176, 32, 0.12)'
+                                      : 'rgba(0, 217, 255, 0.10)',
+                                  color: ev.event_type.includes('download') || ev.event_type.includes('command')
+                                    ? '#FF3158'
+                                    : ev.event_type.includes('login.failed')
+                                      ? '#FFB020'
+                                      : '#00D9FF',
+                                  borderColor: 'rgba(0, 217, 255, 0.28)',
+                                }}
+                              >
                                 {ev.event_type}
                               </span>
                             </td>
-                            <td className="mono">{ev.source_ip}</td>
+                            <td className="mono" style={{ color: '#00FF9C' }}>{ev.source_ip}</td>
                             <td className="mono">{ev.source_port}</td>
-                            <td className="mono" style={{ color: '#38bdf8' }}>{ev.session_id.substring(0, 12)}...</td>
+                            <td className="mono">
+                              <button
+                                type="button"
+                                className="session-link"
+                                onClick={() => {
+                                  setActiveTab('threat-detection');
+                                  void handleSelectSession(ev.session_id);
+                                }}
+                                title="Inspect session details"
+                              >
+                                {ev.session_id.substring(0, 12)}...
+                              </button>
+                            </td>
                             <td className="mono">{ev.sensor}</td>
                           </tr>
                         ))}
@@ -796,7 +818,7 @@ export function App() {
                   <div className="soc-banner-title">Model Decision Notice</div>
                   <div className="soc-banner-desc">
                     Machine learning scores represent Random Forest tree vote ratios (uncalibrated decision scores),
-                    NOT calibrated real-world probabilities. Alert thresholds: Suspicious &ge; 0.40, Malicious &ge; 0.75.
+                    NOT calibrated real-world probabilities. Current detection thresholds are available in Security Alerts.
                     Rule severity labels (CRITICAL / HIGH / WARNING) operate independently from ML class labels.
                   </div>
                 </div>
@@ -806,6 +828,7 @@ export function App() {
               <div className="soc-filter-bar">
                 <select
                   className="soc-select"
+                  aria-label="Filter suggested session label"
                   value={sessionLabelFilter}
                   onChange={(e) => setSessionLabelFilter(e.target.value)}
                 >
@@ -814,11 +837,30 @@ export function App() {
                   <option value="SUSPICIOUS">SUSPICIOUS</option>
                   <option value="MALICIOUS">MALICIOUS</option>
                 </select>
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter sessions by source IP"
+                  placeholder="Filter by Source IP..."
+                  value={sessionSearchIp}
+                  onChange={(e) => setSessionSearchIp(e.target.value)}
+                />
+              </div>
+
+              <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
               </div>
 
               <div className="soc-panel">
                 <div className="soc-panel-header">
-                  <span className="soc-panel-title">Session Records (Click to Inspect)</span>
+                  <span className="soc-panel-title">Session Records (Select a session to inspect)</span>
                   <span className="soc-panel-meta">8 BEHAVIORAL FEATURES</span>
                 </div>
                 <div className="soc-table-wrapper">
@@ -838,15 +880,15 @@ export function App() {
                       </tr>
                     </thead>
                     <tbody>
+                      {lastSync&&!sessions.some(s=>(sessionLabelFilter==='ALL'||s.predicted_label===sessionLabelFilter)&&(!sessionSearchIp||(s.source_ip||'').includes(sessionSearchIp)))&&<tr><td colSpan={10}>No recorded sessions match this filter in the fetched snapshot.</td></tr>}
                       {sessions
                         .filter((s) => sessionLabelFilter === 'ALL' || s.predicted_label === sessionLabelFilter)
+                        .filter((s) => !sessionSearchIp || (s.source_ip || '').includes(sessionSearchIp))
                         .map((s) => (
                           <tr
                             key={s.session_id}
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => handleSelectSession(s.session_id)}
                           >
-                            <td className="mono" style={{ color: '#38bdf8' }}>{s.session_id}</td>
+                            <td className="mono"><button type="button" className="session-link" onClick={()=>void handleSelectSession(s.session_id)} aria-label={'Inspect session '+s.session_id}>{s.session_id}</button></td>
                             <td className="mono">{s.source_ip}</td>
                             <td><span className="badge">{s.status}</span></td>
                             <td className="mono">{s.duration_sec.toFixed(1)}s</td>
@@ -856,7 +898,7 @@ export function App() {
                             <td>{s.has_root_attempt ? 'TRUE' : 'FALSE'}</td>
                             <td>
                               <span className={`badge badge-${(s.predicted_label || 'benign').toLowerCase()}`}>
-                                {s.predicted_label || 'UNCLASSIFIED'}
+                                {s.predicted_label || 'UNCLASSIFIED'}{s.ml_review_required === 1 ? ' · REVIEW' : ''}
                               </span>
                             </td>
                             <td className="mono" style={{ fontWeight: 700 }}>
@@ -874,22 +916,23 @@ export function App() {
                 <div className="soc-panel" style={{ border: '1px solid rgba(14, 165, 233, 0.4)' }}>
                   <div className="soc-panel-header">
                     <span className="soc-panel-title">Deep Session Inspector: {sessionDetail.session.session_id}</span>
-                    <span className="soc-panel-meta">SESSION DRILL-DOWN</span>
+                    <button type="button" className="viewer-button" onClick={closeSessionDetail}>Close inspector</button>
                   </div>
 
                   <div className="soc-grid-equal" style={{ marginBottom: 12 }}>
                     <div>
                       <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: 4 }}>CLASSIFICATION TELEMETRY</div>
                       <div>
-                        Predicted Label:{' '}
+                        Suggested label:{' '}
                         <span className={`badge badge-${(sessionDetail.session.predicted_label || 'benign').toLowerCase()}`}>
-                          {sessionDetail.session.predicted_label || 'UNCLASSIFIED'}
+                          {sessionDetail.session.predicted_label || 'UNCLASSIFIED'}{sessionDetail.session.ml_review_required === 1 ? ' · REVIEW REQUIRED' : ''}
                         </span>
                       </div>
+                      {sessionDetail.session.ml_review_required === 1 && <p style={{color:'#fbbf24'}}>Heuristic review flag: {sessionDetail.session.ml_review_reasons || 'Review evidence manually'}. Rule-based alerts remain independent.</p>}
                       <div style={{ marginTop: 4 }}>
                         Uncalibrated ML Score:{' '}
                         <strong className="mono" style={{ color: '#38bdf8' }}>
-                          {sessionDetail.session.ml_score?.toFixed(4) ?? '0.0000'}
+                          {sessionDetail.session.ml_score?.toFixed(4) ?? 'Not classified'}
                         </strong>
                       </div>
                     </div>
@@ -942,15 +985,25 @@ export function App() {
                 <p className="soc-subtitle">Aggregated threat activity grouped by verified origin IP address</p>
               </div>
 
+              <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
+              </div>
+
               <div className="soc-panel">
                 <div className="soc-panel-header">
                   <span className="soc-panel-title">Attacker Profiles</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     {(operator.role === 'analyst' || operator.role === 'admin') && (
-                      <a
-                        href={getExportUrl('attackers', 'csv')}
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
+                        onClick={() => { void downloadExport('attackers', 'csv').then(result => { if (result.truncated) window.alert(`Export limited to ${result.rowCount ?? '1000'} rows. The file contains a subset of the records.`); }).catch(error => window.alert(error instanceof Error && error.message.includes('HTTP 413') ? 'Export exceeds the size limit. Use the API with a smaller row limit.' : 'Export failed. Check your connection and permissions.')); }}
                         style={{
                           display: 'flex',
                           alignItems: 'center',
@@ -967,7 +1020,7 @@ export function App() {
                       >
                         <Download size={11} />
                         <span>Export CSV</span>
-                      </a>
+                      </button>
                     )}
                     <span className="soc-panel-meta">ORIGIN IP AGGREGATION</span>
                   </div>
@@ -988,9 +1041,23 @@ export function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {attackers.map((att) => (
+                      {attackers
+                        .filter((att) => !attackerSearchIp || att.source_ip.includes(attackerSearchIp.trim()))
+                        .map((att) => (
                         <tr key={att.source_ip}>
-                          <td className="mono" style={{ color: '#38bdf8', fontWeight: 600 }}>{att.source_ip}</td>
+                          <td className="mono" style={{ fontWeight: 600 }}>
+                            <button
+                              type="button"
+                              className="session-link"
+                              onClick={() => {
+                                setEventSearchIp(att.source_ip);
+                                setActiveTab('live-events');
+                              }}
+                              title="View live events from this origin IP"
+                            >
+                              {att.source_ip}
+                            </button>
+                          </td>
                           <td className="mono">{att.session_count}</td>
                           <td className="mono">{att.total_login_attempts}</td>
                           <td className="mono">{att.total_commands}</td>
@@ -1023,7 +1090,18 @@ export function App() {
               </div>
 
               <div className="soc-grid-equal">
-                <div className="soc-panel">
+                <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
+              </div>
+
+              <div className="soc-panel">
                   <div className="soc-panel-header">
                     <span className="soc-panel-title">High-Risk Behavioral Flags</span>
                     <span className="soc-panel-meta">INDICATOR TOTALS</span>
@@ -1036,19 +1114,19 @@ export function App() {
                       const downloads = sessions.filter((s) => s.downloads_count > 0).length;
 
                       const flags = [
-                        { label: 'Suspicious Tool Invocation', count: suspTools, color: '#ef4444' },
-                        { label: 'Root Priv-Esc Attempt', count: rootAttempts, color: '#f97316' },
-                        { label: 'Reconnaissance Command', count: reconCmds, color: '#f59e0b' },
-                        { label: 'File Download Execution', count: downloads, color: '#06b6d4' },
+                        { label: 'Suspicious Tool Invocation', count: suspTools, color: '#FF3158' },
+                        { label: 'Root Priv-Esc Attempt', count: rootAttempts, color: '#FF6B2C' },
+                        { label: 'Reconnaissance Command', count: reconCmds, color: '#FFB020' },
+                        { label: 'File Download Execution', count: downloads, color: '#00D9FF' },
                       ];
 
                       return flags.map((f) => (
                         <div key={f.label}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: '11.5px' }}>
                             <span style={{ color: 'var(--text-muted)' }}>{f.label}</span>
-                            <span className="mono" style={{ fontWeight: 700 }}>{f.count}</span>
+                            <span className="mono" style={{ fontWeight: 700, color: f.color }}>{f.count}</span>
                           </div>
-                          <div style={{ height: 6, background: '#1e293b', borderRadius: 3, overflow: 'hidden' }}>
+                          <div style={{ height: 6, background: 'rgba(0, 217, 255, 0.08)', borderRadius: 2, overflow: 'hidden' }}>
                             <div style={{ height: '100%', width: `${Math.min(f.count * 20, 100)}%`, background: f.color }}></div>
                           </div>
                         </div>
@@ -1057,7 +1135,18 @@ export function App() {
                   </div>
                 </div>
 
-                <div className="soc-panel">
+                <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
+              </div>
+
+              <div className="soc-panel">
                   <div className="soc-panel-header">
                     <span className="soc-panel-title">Duration vs Login Attempts</span>
                     <span className="soc-panel-meta">SCATTER PLOT</span>
@@ -1069,11 +1158,11 @@ export function App() {
                         <YAxis type="number" dataKey="login_attempts" name="Logins" stroke="#64748b" fontSize={10} />
                         <ZAxis type="number" dataKey="commands_count" range={[40, 200]} />
                         <Tooltip
-                          cursor={{ strokeDasharray: '3 3' }}
-                          contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: 4, fontSize: 11 }}
-                          itemStyle={{ color: '#f8fafc' }}
+                          cursor={{ strokeDasharray: '3 3', stroke: '#00D9FF' }}
+                          contentStyle={{ backgroundColor: '#03070B', borderColor: '#00D9FF', borderRadius: 2, fontSize: 11, fontFamily: 'var(--font-mono)' }}
+                          itemStyle={{ color: '#00D9FF' }}
                         />
-                        <Scatter name="Sessions" data={sessions} fill="#0ea5e9" />
+                        <Scatter name="Sessions" data={sessions} fill="#00D9FF" />
                       </ScatterChart>
                     </ResponsiveContainer>
                   </div>
@@ -1081,6 +1170,17 @@ export function App() {
               </div>
 
               {/* Event Type Breakdown */}
+              <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
+              </div>
+
               <div className="soc-panel">
                 <div className="soc-panel-header">
                   <span className="soc-panel-title">Cowrie Event Stream Distribution</span>
@@ -1109,65 +1209,8 @@ export function App() {
           )}
 
           {/* TAB 6: SECURITY ALERTS */}
-          {activeTab === 'alerts' && (
-            <div>
-              <div className="soc-page-header">
-                <h1 className="soc-title">Security Alerts Log</h1>
-                <p className="soc-subtitle">Deduplicated alerts generated by heuristic rules and ML classifications</p>
-              </div>
-
-              <div className="soc-filter-bar">
-                <select
-                  className="soc-select"
-                  value={alertSeverityFilter}
-                  onChange={(e) => setAlertSeverityFilter(e.target.value)}
-                >
-                  <option value="ALL">All Severities</option>
-                  <option value="CRITICAL">CRITICAL</option>
-                  <option value="HIGH">HIGH</option>
-                  <option value="WARNING">WARNING</option>
-                </select>
-              </div>
-
-              <div className="soc-panel">
-                <div className="soc-panel-header">
-                  <span className="soc-panel-title">Alerts Feed</span>
-                  <span className="soc-panel-meta">TOTAL ALERTS ({alerts.length})</span>
-                </div>
-                <div className="soc-table-wrapper">
-                  <table className="soc-table">
-                    <thead>
-                      <tr>
-                        <th>ID</th>
-                        <th>Severity</th>
-                        <th>Rule Type</th>
-                        <th>Session ID</th>
-                        <th>Source IP</th>
-                        <th>Details</th>
-                        <th>Timestamp</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {alerts
-                        .filter((a) => alertSeverityFilter === 'ALL' || a.severity === alertSeverityFilter)
-                        .map((a) => (
-                          <tr key={a.id}>
-                            <td className="mono">{a.id}</td>
-                            <td>
-                              <span className={`badge badge-${a.severity.toLowerCase()}`}>{a.severity}</span>
-                            </td>
-                            <td style={{ fontWeight: 600 }}>{a.alert_type}</td>
-                            <td className="mono" style={{ color: '#38bdf8' }}>{a.session_id.substring(0, 12)}...</td>
-                            <td className="mono">{a.source_ip}</td>
-                            <td>{a.details}</td>
-                            <td className="mono" style={{ color: '#94a3b8' }}>{a.timestamp}</td>
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
+          {activeTab === 'alerts' && operator && (
+            <AlertWorkspace key={operator.username} operator={operator} onChanged={() => void loadAllData()} onInspectSession={id=>{setSessionDetail(null);setActiveTab("threat-detection");void handleSelectSession(id);}} />
           )}
 
           {/* TAB 7: ML PERFORMANCE */}
@@ -1192,17 +1235,39 @@ export function App() {
               {mlData?.available ? (
                 <>
                   <div className="soc-grid-equal">
-                    <div className="soc-panel">
+                    <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
+              </div>
+
+              <div className="soc-panel">
                       <div className="soc-panel-header">
                         <span className="soc-panel-title">Model Hyperparameters</span>
                         <span className="soc-panel-meta">CONFIGURED SPECS</span>
                       </div>
-                      <pre className="mono" style={{ fontSize: '11px', color: '#94a3b8', background: '#090e16', padding: 10, borderRadius: 4 }}>
+                      <pre className="mono" style={{ fontSize: '11px', color: '#00D9FF', background: '#03070B', border: '1px solid rgba(0, 217, 255, 0.16)', padding: 12, borderRadius: 2 }}>
                         {JSON.stringify(mlData.hyperparameters, null, 2)}
                       </pre>
                     </div>
 
-                    <div className="soc-panel">
+                    <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
+              </div>
+
+              <div className="soc-panel">
                       <div className="soc-panel-header">
                         <span className="soc-panel-title">Exact Feature Sequence (8 Features)</span>
                         <span className="soc-panel-meta">FEATURE VECTOR ORDER</span>
@@ -1228,12 +1293,23 @@ export function App() {
                     </div>
                   </div>
 
-                  <div className="soc-panel">
+                  <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
+              </div>
+
+              <div className="soc-panel">
                     <div className="soc-panel-header">
                       <span className="soc-panel-title">Synthetic Benchmark Classification Report</span>
                       <span className="soc-panel-meta">SIMULATED EVALUATION ONLY</span>
                     </div>
-                    {mlData.classification_report ? (
+                    {mlData.classification_report && Object.keys(mlData.classification_report).length > 0 ? (
                       <div className="soc-table-wrapper">
                         <table className="soc-table">
                           <thead>
@@ -1266,11 +1342,22 @@ export function App() {
                       <div className="soc-empty">Report data not recorded</div>
                     )}
                   </div>
+                  <div className="soc-panel" style={{padding:16}}>
+                    <h2>Independent synthetic scenario check</h2>
+                    <p className="soc-subtitle">Hand-authored scenario families, not independently verified real-world labels. Model scores are uncalibrated.</p>
+                    {mlData.scenario_benchmark ? <div className="soc-table-wrapper"><table className="soc-table"><thead><tr><th>Method</th><th>Macro F1</th><th>Balanced accuracy</th></tr></thead><tbody><tr><td>Random Forest</td><td>{mlData.scenario_benchmark.model.macro_f1.toFixed(3)}</td><td>{mlData.scenario_benchmark.model.balanced_accuracy.toFixed(3)}</td></tr><tr><td>Fixed rule baseline</td><td>{mlData.scenario_benchmark.rule_baseline.macro_f1.toFixed(3)}</td><td>{mlData.scenario_benchmark.rule_baseline.balanced_accuracy.toFixed(3)}</td></tr></tbody></table><p>{mlData.scenario_benchmark.review_required} of {mlData.scenario_benchmark.samples} synthetic examples require review. This small stress set is not an accuracy estimate.</p></div> : <p>Retrain a signed V2 model to generate the scenario report.</p>}
+                  </div>
+                  <div className="soc-panel" style={{padding:16}}>
+                    <h2>Feature distribution monitoring</h2>
+                    <p className="soc-subtitle">Recent closed sessions compared with signed synthetic training distributions. Shift is not proof of model accuracy loss or malicious activity.</p>
+                    {mlData.drift && <p>{mlData.drift.status.replaceAll('_',' ')} · {mlData.drift.samples} sessions</p>}
+                    {!!mlData.drift?.features.length && <div className="soc-table-wrapper"><table className="soc-table"><thead><tr><th>Feature</th><th>Total variation distance</th><th>Review</th></tr></thead><tbody>{mlData.drift.features.map(f=><tr key={f.feature}><td>{f.feature}</td><td>{f.distance.toFixed(3)}</td><td>{f.shift?'Shift observed':'Below threshold'}</td></tr>)}</tbody></table></div>}
+                  </div>
                 </>
               ) : (
                 <div className="soc-empty">
                   <div className="soc-empty-title">Model Metadata Unavailable</div>
-                  <div className="soc-empty-sub">Model metadata json not found.</div>
+                  <div className="soc-empty-sub">No verified model report is available. Check System Health or train a signed model.</div>
                 </div>
               )}
             </div>
@@ -1288,30 +1375,30 @@ export function App() {
                 <>
                   <div className="soc-kpi-grid">
                     <div className="soc-kpi-card">
-                      <div className="soc-kpi-bar" style={{ background: healthData.database.status === 'Available' ? '#10b981' : '#ef4444' }}></div>
+                      <div className="soc-kpi-bar" style={{ background: healthData.database.status === 'Available' ? '#00FF9C' : '#FF3158' }}></div>
                       <div className="soc-kpi-label">Database Store</div>
-                      <div className="soc-kpi-val" style={{ fontSize: '15px' }}>{healthData.database.status.toUpperCase()}</div>
+                      <div className="soc-kpi-val" style={{ fontSize: '15px', color: healthData.database.status === 'Available' ? '#00FF9C' : '#FF3158' }}>{healthData.database.status.toUpperCase()}</div>
                       <div className="soc-kpi-sub">SQLite storage</div>
                     </div>
 
                     <div className="soc-kpi-card">
-                      <div className="soc-kpi-bar" style={{ background: healthData.hmac_key.status === 'Available' ? '#10b981' : '#ef4444' }}></div>
+                      <div className="soc-kpi-bar" style={{ background: healthData.hmac_key.status === 'Available' ? '#00FF9C' : '#FF3158' }}></div>
                       <div className="soc-kpi-label">Security Key</div>
-                      <div className="soc-kpi-val" style={{ fontSize: '15px' }}>{healthData.hmac_key.status.toUpperCase()}</div>
+                      <div className="soc-kpi-val" style={{ fontSize: '15px', color: healthData.hmac_key.status === 'Available' ? '#00FF9C' : '#FF3158' }}>{healthData.hmac_key.status.toUpperCase()}</div>
                       <div className="soc-kpi-sub">HMAC secret key status</div>
                     </div>
 
                     <div className="soc-kpi-card">
-                      <div className="soc-kpi-bar" style={{ background: healthData.ml_model.status === 'Available' ? '#10b981' : '#f59e0b' }}></div>
+                      <div className="soc-kpi-bar" style={{ background: healthData.ml_model.status === 'Available' ? '#00FF9C' : '#FFB020' }}></div>
                       <div className="soc-kpi-label">Classifier Artifact</div>
-                      <div className="soc-kpi-val" style={{ fontSize: '15px' }}>{healthData.ml_model.status.toUpperCase()}</div>
+                      <div className="soc-kpi-val" style={{ fontSize: '15px', color: healthData.ml_model.status === 'Available' ? '#00FF9C' : '#FFB020' }}>{healthData.ml_model.status.toUpperCase()}</div>
                       <div className="soc-kpi-sub">Random Forest model file</div>
                     </div>
 
                     <div className="soc-kpi-card">
-                      <div className="soc-kpi-bar" style={{ background: healthData.ingestion.status === 'Available' ? '#10b981' : '#f59e0b' }}></div>
+                      <div className="soc-kpi-bar" style={{ background: healthData.ingestion.status === 'Available' ? '#00FF9C' : '#FFB020' }}></div>
                       <div className="soc-kpi-label">Log Ingestion Source</div>
-                      <div className="soc-kpi-val" style={{ fontSize: '15px' }}>
+                      <div className="soc-kpi-val" style={{ fontSize: '15px', color: healthData.ingestion.status === 'Available' ? '#00FF9C' : '#FFB020' }}>
                         {healthData.ingestion.status === 'Available' ? 'ONLINE' : 'OFFLINE'}
                       </div>
                       <div className="soc-kpi-sub">Cowrie JSON event log</div>
@@ -1319,7 +1406,18 @@ export function App() {
                   </div>
 
                   <div className="soc-grid-equal">
-                    <div className="soc-panel">
+                    <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
+              </div>
+
+              <div className="soc-panel">
                       <div className="soc-panel-header">
                         <span className="soc-panel-title">Database Table Row Counts</span>
                         <span className="soc-panel-meta">VERIFIED RECORDS</span>
@@ -1354,17 +1452,28 @@ export function App() {
                       </div>
                     </div>
 
-                    <div className="soc-panel">
+                    <div className="soc-filter-bar">
+                <input
+                  type="text"
+                  className="soc-input"
+                  aria-label="Filter attackers by source IP"
+                  placeholder="Filter origin IP..."
+                  value={attackerSearchIp}
+                  onChange={(e) => setAttackerSearchIp(e.target.value)}
+                />
+              </div>
+
+              <div className="soc-panel">
                       <div className="soc-panel-header">
                         <span className="soc-panel-title">Ingestion & Container Status</span>
                         <span className="soc-panel-meta">READ-ONLY AUDIT</span>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: '12px' }}>
-                        <div>Log Source Status: <strong style={{ color: '#10b981' }}>{healthData.ingestion.status}</strong></div>
+                        <div>Log Source Status: <strong style={{ color: healthData.ingestion.status === 'Available' ? '#10b981' : '#f59e0b' }}>{healthData.ingestion.status}</strong></div>
                         <div>Watermark Offset: <span className="mono">{healthData.ingestion.watermark_offset ?? 'None'} bytes</span></div>
                         <div>Last Synced: <span className="mono">{healthData.ingestion.last_synced ?? 'N/A'}</span></div>
                         <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.06)', color: '#64748b' }}>
-                          Sensor Container: {healthData.container.note}
+                          Sensor heartbeat: {healthData.container.status} · {healthData.container.note}
                         </div>
                       </div>
                     </div>

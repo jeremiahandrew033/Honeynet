@@ -56,6 +56,8 @@ from src.dashboard_data import (
     get_system_health,
 )
 from src.ml.classifier import get_model_metadata_path
+from src.ml.artifact_security import verified_model_bytes
+from src.render_security import html_text, chart_text
 
 # ---------------------------------------------------------------------------
 # Streamlit Page Configuration
@@ -500,8 +502,8 @@ def render_empty_state(title: str, message: str) -> None:
     st.markdown(
         f"""
         <div class="soc-empty-box">
-            <div class="soc-empty-title">{title}</div>
-            <div class="soc-empty-text">{message}</div>
+            <div class="soc-empty-title">{html_text(title)}</div>
+            <div class="soc-empty-text">{html_text(message)}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -778,9 +780,9 @@ def render_live_monitoring() -> None:
     if selected_type != "ALL":
         filtered_df = filtered_df[filtered_df["event_type"] == selected_type]
     if search_ip:
-        filtered_df = filtered_df[filtered_df["source_ip"].astype(str).str.contains(search_ip, na=False)]
+        filtered_df = filtered_df[filtered_df["source_ip"].astype(str).str.contains(search_ip, na=False, regex=False)]
     if search_session:
-        filtered_df = filtered_df[filtered_df["session_id"].astype(str).str.contains(search_session, na=False)]
+        filtered_df = filtered_df[filtered_df["session_id"].astype(str).str.contains(search_session, na=False, regex=False)]
 
     display_cols = ["id", "event_id", "session_id", "timestamp", "event_type", "source_ip", "source_port", "sensor"]
     existing_cols = [c for c in display_cols if c in filtered_df.columns]
@@ -887,7 +889,7 @@ def render_threat_detection() -> None:
                         <div class="soc-card-header">Classification Telemetry</div>
                         <div style="font-size: 0.8rem; margin-bottom: 6px;">
                             <strong>Predicted Class:</strong>
-                            <span class="soc-pill {'soc-pill-red' if label=='MALICIOUS' else ('soc-pill-amber' if label=='SUSPICIOUS' else 'soc-pill-green')}">{label}</span>
+                            <span class="soc-pill {'soc-pill-red' if label=='MALICIOUS' else ('soc-pill-amber' if label=='SUSPICIOUS' else 'soc-pill-green')}">{html_text(label)}</span>
                         </div>
                         <div style="font-size: 0.8rem; margin-bottom: 4px;">
                             <strong>Uncalibrated ML Score:</strong>
@@ -913,10 +915,10 @@ def render_threat_detection() -> None:
                     <div class="soc-card">
                         <div class="soc-card-header">Session Metadata</div>
                         <div style="font-size: 0.78rem; color: #94A3B8; line-height: 1.6;">
-                            <div><strong>Source IP:</strong> <span style="font-family: monospace; color: #F8FAFC;">{sess_data.get('source_ip')}</span></div>
+                            <div><strong>Source IP:</strong> <span style="font-family: monospace; color: #F8FAFC;">{html_text(sess_data.get('source_ip'))}</span></div>
                             <div><strong>Duration:</strong> <span style="font-family: monospace; color: #F8FAFC;">{sess_data.get('duration_sec', 0.0):.2f}s</span></div>
-                            <div><strong>State:</strong> <span style="font-family: monospace; color: #F8FAFC;">{sess_data.get('status')}</span></div>
-                            <div><strong>Sensor:</strong> <span style="font-family: monospace; color: #F8FAFC;">{sess_data.get('sensor')}</span></div>
+                            <div><strong>State:</strong> <span style="font-family: monospace; color: #F8FAFC;">{html_text(sess_data.get('status'))}</span></div>
+                            <div><strong>Sensor:</strong> <span style="font-family: monospace; color: #F8FAFC;">{html_text(sess_data.get('sensor'))}</span></div>
                         </div>
                     </div>
                     """,
@@ -975,7 +977,8 @@ def render_attacker_analysis() -> None:
 
     with col_chart:
         st.markdown('<div class="soc-card"><div class="soc-card-header">Top Attackers by Session Count</div>', unsafe_allow_html=True)
-        top10 = df.head(10)
+        top10 = df.head(10).copy()
+        top10["source_ip"] = top10["source_ip"].map(chart_text)
         fig_att = px.bar(
             top10,
             x="session_count",
@@ -1016,7 +1019,7 @@ def render_attacker_analysis() -> None:
         all_s = get_sessions(limit=200, db_path=DB_PATH)
         ip_sessions = [s for s in all_s if s.get("source_ip") == sel_ip]
         if ip_sessions:
-            st.markdown(f'<div style="font-size: 0.85rem; font-weight: 600; color: #94A3B8; margin: 10px 0;">Sessions from {sel_ip}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div style="font-size: 0.85rem; font-weight: 600; color: #94A3B8; margin: 10px 0;">Sessions from {html_text(sel_ip)}</div>', unsafe_allow_html=True)
             df_ip_s = pd.DataFrame(ip_sessions)[["session_id", "status", "duration_sec", "commands_count", "downloads_count", "predicted_label", "ml_score"]]
             st.dataframe(df_ip_s, use_container_width=True, hide_index=True)
 
@@ -1064,8 +1067,11 @@ def render_attack_analytics() -> None:
 
     with c2:
         st.markdown('<div class="soc-card"><div class="soc-card-header">Session Duration vs Login Attempts</div>', unsafe_allow_html=True)
+        chart_df = df.copy()
+        for column in ("session_id", "source_ip", "predicted_label"):
+            chart_df[column] = chart_df[column].map(chart_text)
         fig_scatter = px.scatter(
-            df,
+            chart_df,
             x="duration_sec",
             y="login_attempts",
             color="predicted_label",
@@ -1116,6 +1122,7 @@ def render_security_alerts() -> None:
         st.markdown('<div class="soc-card"><div class="soc-card-header">Severity Breakdown</div>', unsafe_allow_html=True)
         sev_counts = df["severity"].value_counts().reset_index()
         sev_counts.columns = ["Severity", "Count"]
+        sev_counts["Severity"] = sev_counts["Severity"].map(chart_text)
         fig_sev = px.bar(
             sev_counts,
             x="Severity",
@@ -1198,10 +1205,10 @@ def render_ml_performance() -> None:
         return
 
     try:
-        with open(meta_path, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-    except Exception as exc:
-        st.error(f"Error loading model metadata: {exc}")
+        _, metadata = verified_model_bytes(MODEL_PATH)
+        meta = json.loads(metadata)
+    except Exception:
+        st.error("Model or metadata is unverified. Retrain in a trusted environment.")
         return
 
     c1, c2 = st.columns(2)
@@ -1267,7 +1274,7 @@ def render_system_health() -> None:
             f"""
             <div class="soc-kpi-card {'soc-kpi-green' if db_stat=='Available' else 'soc-kpi-red'}">
                 <div class="soc-kpi-label">Database Store</div>
-                <div class="soc-kpi-number" style="font-size: 1.3rem;">{db_stat.upper()}</div>
+                <div class="soc-kpi-number" style="font-size: 1.3rem;">{html_text(db_stat.upper())}</div>
                 <div class="soc-kpi-foot">SQLite relational storage</div>
             </div>
             """,
@@ -1281,7 +1288,7 @@ def render_system_health() -> None:
             f"""
             <div class="soc-kpi-card {'soc-kpi-green' if key_stat=='Available' else 'soc-kpi-red'}">
                 <div class="soc-kpi-label">Security Key</div>
-                <div class="soc-kpi-number" style="font-size: 1.3rem;">{key_stat.upper()}</div>
+                <div class="soc-kpi-number" style="font-size: 1.3rem;">{html_text(key_stat.upper())}</div>
                 <div class="soc-kpi-foot">HMAC secret key status</div>
             </div>
             """,
@@ -1295,7 +1302,7 @@ def render_system_health() -> None:
             f"""
             <div class="soc-kpi-card {'soc-kpi-green' if model_stat=='Available' else 'soc-kpi-amber'}">
                 <div class="soc-kpi-label">Classifier Artifact</div>
-                <div class="soc-kpi-number" style="font-size: 1.3rem;">{model_stat.upper()}</div>
+                <div class="soc-kpi-number" style="font-size: 1.3rem;">{html_text(model_stat.upper())}</div>
                 <div class="soc-kpi-foot">Random Forest model file</div>
             </div>
             """,
@@ -1333,7 +1340,8 @@ def render_system_health() -> None:
             ]
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
         else:
-            st.warning(f"Database unavailable: {db_details.get('error', 'Unknown error')}")
+            st.warning("Database unavailable.")
+            st.text(str(db_details.get("error", "Unknown error")))
         st.markdown("</div>", unsafe_allow_html=True)
 
     with c_right:
@@ -1341,11 +1349,11 @@ def render_system_health() -> None:
         st.markdown(
             f"""
             <div style="font-size: 0.8rem; line-height: 1.8; color: #94A3B8;">
-                <div><strong>Log Source Status:</strong> <span style="font-family: monospace; color: {'#34D399' if ing_stat=='Available' else '#FBBF24'};">{ing_stat}</span></div>
-                <div><strong>Ingestion Watermark Offset:</strong> <span style="font-family: monospace; color: #F8FAFC;">{health['ingestion'].get('watermark_offset', 'None')} bytes</span></div>
-                <div><strong>Last Synced Timestamp:</strong> <span style="font-family: monospace; color: #F8FAFC;">{health['ingestion'].get('last_synced', 'N/A')}</span></div>
+                <div><strong>Log Source Status:</strong> <span style="font-family: monospace; color: {'#34D399' if ing_stat=='Available' else '#FBBF24'};">{html_text(ing_stat)}</span></div>
+                <div><strong>Ingestion Watermark Offset:</strong> <span style="font-family: monospace; color: #F8FAFC;">{html_text(health['ingestion'].get('watermark_offset', 'None'))} bytes</span></div>
+                <div><strong>Last Synced Timestamp:</strong> <span style="font-family: monospace; color: #F8FAFC;">{html_text(health['ingestion'].get('last_synced', 'N/A'))}</span></div>
                 <div style="margin-top: 8px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 8px;">
-                    <strong>Sensor Container:</strong> <span style="color: #64748B;">{health['container']['note']}</span>
+                    <strong>Sensor Container:</strong> <span style="color: #64748B;">{html_text(health['container']['note'])}</span>
                 </div>
             </div>
             """,

@@ -1,479 +1,160 @@
-import React, { useState } from 'react';
-import {
-  ShieldAlert,
-  Lock,
-  User,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  ShieldCheck,
-  Activity,
-  Terminal,
-  ArrowRight,
-} from 'lucide-react';
-import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'motion/react';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Eye, EyeOff, ArrowRight, ArrowUpRight, Loader2, ShieldCheck } from 'lucide-react';
+import { motion, MotionConfig, useReducedMotion } from 'motion/react';
 import './LoginExperience.css';
-import { login, setAuthToken } from './api';
-import { motionTokens } from './motion';
-import { HoneycombCanvas, HoneynetLogo } from './MotionPrimitives';
+import { login, registerViewer } from './api';
+import type { OperatorIdentity } from './api';
+import { HoneycombCanvas } from './MotionPrimitives';
 
-interface LoginProps {
-  onSuccess: (operator: { username: string; role: string }) => void;
+export type DemoAccount = { label: string; username: string; password: string };
+type LoginProps = {
+  onSuccess: (operator: OperatorIdentity) => void;
+  demoMode: boolean;
+  demoAccounts: DemoAccount[];
+  sessionMessage?: string;
+  registrationEnabled: boolean;
+};
+
+export function DemoBanner() {
+  return <div className="demo-mode-banner" role="status">DEMO MODE · Synthetic data only · No operational access</div>;
 }
 
-export const LoginView: React.FC<LoginProps> = ({ onSuccess }) => {
+function RegistrationForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: (username: string) => void }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (loading) return;
+    setError('');
+    if (password !== confirm) { setError('Passwords do not match.'); return; }
+    setLoading(true);
+    try {
+      const name = username.trim();
+      await registerViewer({ username: name, password });
+      setPassword(''); setConfirm('');
+      onCreated(name);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create your account.');
+    } finally { setLoading(false); }
+  };
+  return <>
+    <h1>Create your account</h1>
+    <p>Explore Honeynet with a restricted Viewer account.</p>
+    <div className="login-register-role"><ShieldCheck size={18} /><div><strong>Viewer access</strong><span>Project overview and aggregate statistics. Analyst and administrator access require approval.</span></div></div>
+    {error && <div className="login-v2-error" role="alert">{error}</div>}
+    <form onSubmit={submit}>
+      <label htmlFor="register-username">Username</label>
+      <input id="register-username" autoComplete="username" required minLength={3} maxLength={64} pattern="[A-Za-z0-9][A-Za-z0-9_.\\-]{2,63}" placeholder="Choose a username" value={username} disabled={loading} onChange={e => setUsername(e.target.value)} aria-describedby="register-username-hint" />
+      <small id="register-username-hint" className="login-register-hint">3–64 characters; letters, numbers, dots, underscores and hyphens. Start with a letter or number.</small>
+      <label htmlFor="register-password">Password</label>
+      <div className="login-v2-password"><input id="register-password" autoComplete="new-password" required minLength={12} maxLength={128} type={visible ? 'text' : 'password'} placeholder="At least 12 characters" value={password} disabled={loading} onChange={e => setPassword(e.target.value)} /><button type="button" disabled={loading} aria-label={visible ? 'Hide passwords' : 'Show passwords'} aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}</button></div>
+      <label htmlFor="register-confirm">Confirm password</label>
+      <input id="register-confirm" autoComplete="new-password" required minLength={12} maxLength={128} type={visible ? 'text' : 'password'} placeholder="Repeat your password" value={confirm} disabled={loading} onChange={e => setConfirm(e.target.value)} />
+      <button type="submit" className="login-v2-submit" disabled={loading}>{loading ? <><Loader2 size={16} className="spin" /> Creating account...</> : <>Create account <ArrowRight size={16} /></>}</button>
+    </form>
+    <div className="login-register-switch">Already have an account? <button type="button" disabled={loading} onClick={onCancel}>Sign in</button></div>
+  </>;
+}
+
+export function LoginView({ onSuccess, demoMode, demoAccounts, sessionMessage, registrationEnabled }: LoginProps) {
   const reduced = useReducedMotion();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [visible, setVisible] = useState(false);
   const [requiresTotp, setRequiresTotp] = useState(false);
+  const [useRecovery, setUseRecovery] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const [useDemo, setUseDemo] = useState(false);
+  const [registering, setRegistering] = useState(false);
+  const [registrationNotice, setRegistrationNotice] = useState('');
+  const [error, setError] = useState('');
+  const factorInput = useRef<HTMLInputElement>(null);
+  useEffect(()=>{if(requiresTotp&&!loading)factorInput.current?.focus();},[requiresTotp,useRecovery,loading]);
+  const clearChallenge = () => { setRequiresTotp(false); setUseRecovery(false); setTotpCode(''); setError(''); };
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setError(null);
-    setLoading(true);
-
+    if (loading) return;
+    setLoading(true); setError('');
     try {
-      const data = await login({
-        username: username.trim(),
-        password,
-        totp_code: totpCode.trim() || undefined,
-      });
-
-      setAuthToken(data.token);
-      onSuccess(data.operator);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Authentication failed.';
-      if (msg.includes('TOTP 2FA code required')) {
-        setRequiresTotp(true);
-        setError('Please enter your 6-digit TOTP code.');
-      } else {
-        setError(msg);
-      }
-    } finally {
-      setLoading(false);
-    }
+      const result = await login({ username: username.trim(), password, totp_code: totpCode.trim() || undefined }, useDemo);
+      onSuccess(result.operator);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (message.includes('TOTP 2FA code required')) { setRequiresTotp(true); setError('Enter a fresh authenticator code, or use a saved recovery code.'); }
+      else if (message.includes('Too many login attempts')) setError('Too many attempts. Please try again later.');
+      else if (message === 'Invalid username or password.' || message === 'Invalid credentials.') setError('Invalid credentials or code. If you just used an authenticator code, wait for a new one.');
+      else setError('Unable to sign in. Check your connection and try again.');
+    } finally { setLoading(false); }
   };
-
-  return (
-    <MotionConfig reducedMotion="user" transition={reduced ? { duration: 0 } : undefined}>
-    <div
-      className="blackgrid-bg login-experience"
-      style={{
-        display: 'flex',
-        minHeight: '100vh',
-        width: '100vw',
-        color: '#E6F4FA',
-        fontFamily: 'var(--font-sans)',
-        overflow: 'hidden',
-        position: 'relative',
-      }}
-    >
-      {/* LEFT PANEL: Blackgrid Deception Topology & Military FUI */}
-      <div
-        style={{
-          flex: '1 1 56%',
-          position: 'relative',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'space-between',
-          padding: '48px 56px',
-          backgroundColor: 'rgba(3, 7, 11, 0.85)',
-          borderRight: '1px solid rgba(0, 217, 255, 0.18)',
-          overflow: 'hidden',
-        }}
-        className="login-left-panel"
-      >
-        <HoneycombCanvas interactive={!reduced} />
-        <div className="login-orbital" aria-hidden="true"><svg viewBox="0 0 300 300" fill="none"><circle cx="150" cy="150" r="140" stroke="#00d9ff" opacity=".15" /><circle className="login-ring" cx="150" cy="150" r="125" stroke="#00d9ff" strokeDasharray="24 18 4 14" opacity=".5" /><circle className="login-ring reverse" cx="150" cy="150" r="105" stroke="#00ff9c" strokeDasharray="5 11" opacity=".35" /><path d="M150 66 223 108 223 192 150 234 77 192 77 108Z" stroke="#00d9ff" strokeWidth="1.5" opacity=".6" /></svg></div>
-
-        {/* Brand Identity */}
-        <motion.div
-          initial={{ opacity: 0, y: -12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.55, ease: motionTokens.ease.standard }}
-          style={{ position: 'relative', zIndex: 10, display: 'flex', alignItems: 'center', gap: '14px' }}
-        >
-          <HoneynetLogo size={42} animated={true} />
-          <div>
-            <div
-              className="mono"
-              style={{
-                fontSize: '18px',
-                fontWeight: 800,
-                letterSpacing: '0.1em',
-                color: '#fff',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-              }}
-            >
-              HONEYNET
-              <span className="soc-tag soc-tag-primary">BLACKGRID</span>
-            </div>
-            <div
-              className="mono"
-              style={{
-                fontSize: '10px',
-                color: '#00D9FF',
-                letterSpacing: '0.1em',
-                textTransform: 'uppercase',
-              }}
-            >
-              Intelligent Security Operations Center
-            </div>
+  return <MotionConfig reducedMotion="user">
+    <div className="blackgrid-bg login-experience login-v2">
+      {demoMode && <DemoBanner />}
+      <div className="login-v2-grid">
+        <section className="login-v2-brand">
+          <HoneycombCanvas interactive={!reduced} />
+          <div className="login-v2-brand-content">
+            <div className="login-v2-logo"><img src="/favicon.svg?v=hn3" className="login-brand-mark" alt="" width={46} height={46}/><div><strong>HONEYNET</strong><span>Intelligent cybersecurity platform</span></div></div>
+            <div className="login-v2-hero"><span>See suspicious activity. Understand the story.</span><p>Explore how decoy systems help detect suspicious activity, analyze behavior and support security investigations.</p></div>
+            <div className="login-orbital login-v2-orbit" aria-hidden="true"><svg viewBox="0 0 300 300" fill="none"><circle cx="150" cy="150" r="140" stroke="#00d9ff" opacity=".15" /><circle className="login-ring" cx="150" cy="150" r="125" stroke="#00d9ff" strokeDasharray="24 18 4 14" opacity=".5" /><circle className="login-ring reverse" cx="150" cy="150" r="105" stroke="#00ff9c" strokeDasharray="5 11" opacity=".35" /><path d="M150 66 223 108 223 192 150 234 77 192 77 108Z" stroke="#00d9ff" strokeWidth="1.5" opacity=".6" /></svg></div>
+            <small>Honeynet · BLACKGRID</small>
           </div>
-        </motion.div>
-
-        {/* Hero Narrative */}
-        <motion.div
-          initial={{ opacity: 0, y: 18 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.65, delay: 0.12, ease: motionTokens.ease.standard }}
-          style={{ position: 'relative', zIndex: 10, margin: 'auto 0', maxWidth: '610px' }}
-        >
-          <div className="soc-tag soc-tag-success" style={{ marginBottom: '20px', padding: '4px 10px' }}>
-            <span style={{ width: '6px', height: '6px', backgroundColor: '#00FF9C', display: 'inline-block' }} />
-            <span>MONITORING · ANALYSIS · INVESTIGATION</span>
-          </div>
-
-          <h1
-            style={{
-              fontSize: '38px',
-              fontWeight: 700,
-              lineHeight: 1.15,
-              letterSpacing: '-0.02em',
-              marginBottom: '16px',
-              color: '#FFFFFF',
-            }}
-          >
-            See suspicious activity. Understand the story.
-          </h1>
-
-          <p style={{ fontSize: '14px', color: '#8CA6B8', lineHeight: 1.6, marginBottom: '32px' }}>
-            Honeynet observes activity on a decoy server, analyzes recorded behavior with machine learning, and helps security analysts investigate potential threats.
-          </p>
-
-          {/* Angular FUI Protocol Matrix */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, 1fr)',
-              gap: '10px',
-              padding: '14px',
-              background: 'rgba(6, 13, 20, 0.88)',
-              border: '1px solid rgba(0, 217, 255, 0.24)',
-              position: 'relative',
-            }}
-          >
-            <span className="hud-corner-bracket hud-top-left" />
-            <span className="hud-corner-bracket hud-bottom-right" />
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <Terminal size={16} style={{ color: '#00D9FF', flexShrink: 0 }} />
-              <div className="mono">
-                <div style={{ fontSize: '11px', fontWeight: 700, color: '#fff' }}>COWRIE SSH</div>
-                <div style={{ fontSize: '9.5px', color: '#00FF9C' }}>TELEMETRY SOURCE</div>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <Activity size={16} style={{ color: '#00D9FF', flexShrink: 0 }} />
-              <div className="mono">
-                <div style={{ fontSize: '11px', fontWeight: 700, color: '#fff' }}>RANDOM FOREST</div>
-                <div style={{ fontSize: '9.5px', color: '#00D9FF' }}>SUPERVISED ML</div>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <ShieldCheck size={16} style={{ color: '#00FF9C', flexShrink: 0 }} />
-              <div className="mono">
-                <div style={{ fontSize: '11px', fontWeight: 700, color: '#fff' }}>RBAC VAULT</div>
-                <div style={{ fontSize: '9.5px', color: '#8CA6B8' }}>ARGON2ID + TOTP</div>
-              </div>
-            </div>
-          </div>
-        </motion.div>
-
-        <div
-          className="mono"
-          style={{
-            position: 'relative',
-            zIndex: 10,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: '10.5px',
-            color: '#526B7D',
-          }}
-        >
-          <span>HONEYNET // SECURITY MONITORING</span>
-          <span>AUTHORIZED ACCESS</span>
-        </div>
-      </div>
-
-      {/* RIGHT PANEL: Angular HUD Authentication Panel */}
-      <div className="login-right-panel"
-        style={{
-          flex: '1 1 44%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '40px 32px',
-          position: 'relative',
-        }}
-      >
-        <motion.div
-          initial={{ opacity: 0, scale: 0.98, y: 12 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          transition={{ duration: 0.4, ease: motionTokens.ease.standard }}
-          className="hud-panel"
-          style={{
-            width: '100%',
-            maxWidth: '420px',
-            padding: '32px 28px',
-            borderColor: 'rgba(0, 217, 255, 0.3)',
-            background: 'rgba(6, 13, 20, 0.94)',
-          }}
-        >
-          <span className="hud-corner-bracket hud-top-left" />
-          <span className="hud-corner-bracket hud-top-right" />
-          <span className="hud-corner-bracket hud-bottom-left" />
-          <span className="hud-corner-bracket hud-bottom-right" />
-
-          <div style={{ marginBottom: '24px' }}>
-            <div className="mono" style={{ fontSize: '10px', color: '#00D9FF', letterSpacing: '0.1em', marginBottom: '4px' }}>
-              // SECURE ACCESS
-            </div>
-            <h2 style={{ fontSize: '21px', fontWeight: 700, color: '#fff', marginBottom: '6px' }}>
-              Sign in to Honeynet
-            </h2>
-            <p style={{ fontSize: '12.5px', color: '#8CA6B8' }}>
-              Use the account provided by your administrator.
-            </p>
-          </div>
-
-          <AnimatePresence>
-            {error && (
-              <motion.div
-                initial={{ opacity: 0, height: 0, marginBottom: 0 }}
-                animate={{ opacity: 1, height: 'auto', marginBottom: 16 }}
-                exit={{ opacity: 0, height: 0, marginBottom: 0 }}
-                className="mono"
-                style={{
-                  padding: '10px 12px',
-                  backgroundColor: 'rgba(255, 49, 88, 0.12)',
-                  border: '1px solid rgba(255, 49, 88, 0.45)',
-                  color: '#FF3158',
-                  fontSize: '11px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                }}
-              >
-                <ShieldAlert size={15} style={{ flexShrink: 0 }} />
-                <span>{error}</span>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div>
-              <label
-                htmlFor="login-username"
-                className="mono"
-                style={{
-                  display: 'block',
-                  fontSize: '10.5px',
-                  fontWeight: 700,
-                  color: '#8CA6B8',
-                  marginBottom: '6px',
-                  letterSpacing: '0.08em',
-                }}
-              >
-                USERNAME
-              </label>
-              <div style={{ position: 'relative' }}>
-                <div style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#526B7D' }}>
-                  <User size={15} />
-                </div>
-                <input
-                  id="login-username"
-                  autoComplete="username"
-                  type="text"
-                  required
-                  placeholder="Your username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  disabled={loading}
-                  className="soc-input"
-                  style={{ width: '100%', padding: '10px 12px 10px 38px', fontSize: '12.5px' }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="login-password"
-                className="mono"
-                style={{
-                  display: 'block',
-                  fontSize: '10.5px',
-                  fontWeight: 700,
-                  color: '#8CA6B8',
-                  marginBottom: '6px',
-                  letterSpacing: '0.08em',
-                }}
-              >
-                PASSWORD
-              </label>
-              <div style={{ position: 'relative' }}>
-                <div style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#526B7D' }}>
-                  <Lock size={15} />
-                </div>
-                <input
-                  id="login-password"
-                  autoComplete="current-password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  placeholder="••••••••••••"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  disabled={loading}
-                  className="soc-input"
-                  style={{ width: '100%', padding: '10px 38px 10px 38px', fontSize: '12.5px' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  style={{
-                    position: 'absolute',
-                    right: '12px',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    background: 'none',
-                    border: 'none',
-                    color: '#526B7D',
-                    cursor: 'pointer',
-                  }}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-                </button>
-              </div>
-            </div>
-
-            <AnimatePresence>
-              {requiresTotp && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                >
-                  <label
-                    htmlFor="login-totp"
-                    className="mono"
-                    style={{
-                      display: 'block',
-                      fontSize: '10.5px',
-                      fontWeight: 700,
-                      color: '#00D9FF',
-                      marginBottom: '6px',
-                      letterSpacing: '0.08em',
-                    }}
-                  >
-                    AUTHENTICATOR CODE
-                  </label>
-                  <div style={{ position: 'relative' }}>
-                    <div style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#00D9FF' }}>
-                      <KeyRound size={15} />
-                    </div>
-                    <input
-                      type="text"
-                      id="login-totp"
-                      autoComplete="one-time-code"
-                      inputMode="numeric"
-                      required
-                      pattern="[0-9]{6}"
-                      maxLength={6}
-                      placeholder="000000"
-                      value={totpCode}
-                      onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
-                      disabled={loading}
-                      className="soc-input"
-                      style={{
-                        width: '100%',
-                        padding: '10px 12px 10px 38px',
-                        color: '#00D9FF',
-                        fontSize: '15px',
-                        letterSpacing: '0.25em',
-                        borderColor: 'rgba(0, 217, 255, 0.5)',
-                      }}
-                    />
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            <motion.button
-              type="submit"
-              disabled={loading}
-              whileHover={{ scale: 1.01 }}
-              whileTap={{ scale: 0.99 }}
-              className="mono"
-              style={{
-                marginTop: '6px',
-                padding: '11px 16px',
-                borderRadius: '2px',
-                border: '1px solid #00D9FF',
-                background: 'rgba(0, 217, 255, 0.14)',
-                color: '#00D9FF',
-                fontWeight: 700,
-                fontSize: '12px',
-                letterSpacing: '0.08em',
-                textTransform: 'uppercase',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                cursor: loading ? 'not-allowed' : 'pointer',
-              }}
-            >
-              {loading ? (
-                <>
-                  <Loader2 size={15} className="spin" />
-                  <span>VERIFYING CREDENTIALS...</span>
-                </>
-              ) : (
-                <>
-                  <span>SIGN IN</span>
-                  <ArrowRight size={14} />
-                </>
-              )}
-            </motion.button>
-          </form>
-
-          <div className="login-help"><strong>Three account experiences</strong><p>Viewer: interactive demo and overview.</p><p>Analyst: BLACKGRID threat investigation.</p><p>Administrator: account management and audit logs.</p><p>Your account role is assigned by the server. Ask your administrator for access; never share your password or authenticator code.</p></div>
-        </motion.div>
+        </section>
+        <main className="login-v2-main">
+          <motion.section className="login-v2-card" aria-label={registering && registrationEnabled ? "Create account" : "Sign in"} initial={reduced ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .3 }}>
+            {registering && registrationEnabled ? <RegistrationForm
+              onCancel={() => setRegistering(false)}
+              onCreated={name => { setUsername(name); setPassword(''); setUseDemo(false); clearChallenge(); setRegistering(false); setRegistrationNotice('Account created. Sign in with your new username and password.'); }}
+            /> : <>
+            {!demoMode&&<a href="/" className="login-home-link">← Product website</a>}
+            <h1>Welcome back</h1>
+            <p>Sign in to your Honeynet account.</p>
+            <div className="login-environment" role="status">{useDemo||demoMode?'DEMO · Synthetic environment':'OPERATIONAL · Protected workspace'}</div>
+            {sessionMessage && <p role="status">{sessionMessage}</p>}
+            {registrationNotice && <div className="login-register-notice" role="status">{registrationNotice}</div>}
+            {error && <div className="login-v2-error" role="alert">{error}</div>}
+            <form onSubmit={submit}>
+              <label htmlFor="login-username">Username</label>
+              <input id="login-username" autoComplete="username" required maxLength={64} placeholder="Enter your username" value={username} disabled={loading} onChange={e => { setUsername(e.target.value); clearChallenge(); }} />
+              <label htmlFor="login-password">Password</label>
+              <div className="login-v2-password"><input id="login-password" autoComplete="current-password" type={visible ? 'text' : 'password'} required placeholder="Enter your password" value={password} disabled={loading} onChange={e => { setPassword(e.target.value); clearChallenge(); }} /><button type="button" disabled={loading} aria-label={visible ? 'Hide password' : 'Show password'} aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}</button></div>
+              {requiresTotp && <>
+                <label htmlFor="login-totp">{useRecovery ? 'Recovery code' : 'Authenticator code'}</label>
+                <input ref={factorInput} id="login-totp" required autoComplete={useRecovery ? 'off' : 'one-time-code'} inputMode={useRecovery ? 'text' : 'numeric'} pattern={useRecovery ? '[0-9a-fA-F]{32}' : '[0-9]{6}'} maxLength={useRecovery ? 32 : 6} value={totpCode} disabled={loading} onChange={e => setTotpCode(useRecovery ? e.target.value.replace(/[^0-9a-fA-F]/g, '') : e.target.value.replace(/\D/g, ''))} />
+                <div className="login-register-switch"><button type="button" disabled={loading} onClick={() => { setUseRecovery(!useRecovery); setTotpCode(''); setError(''); }}>{useRecovery ? 'Use authenticator instead' : 'Use a recovery code'}</button></div>
+                {useRecovery && <p>Recovery requires your password, revokes existing sessions and requires a new authenticator. All old recovery codes become invalid.</p>}
+              </>}
+              {demoAccounts.length > 0 && <label className="login-demo-choice"><input type="checkbox" checked={useDemo} disabled={loading} onChange={e=>{setUseDemo(e.target.checked);clearChallenge();}} /> Sign in to demo environment</label>}
+              <button type="submit" className="login-v2-submit" disabled={loading}>{loading ? <><Loader2 size={16} className="spin" /> Signing in...</> : <>Sign in <ArrowRight size={16} /></>}</button>
+            </form>
+            {registrationEnabled && <div className="login-register-switch">New to Honeynet? <button type="button" disabled={loading} onClick={() => { setPassword(''); setVisible(false); setUseDemo(false); clearChallenge(); setRegistrationNotice(''); setRegistering(true); }}>Create an account</button></div>}
+            {demoAccounts.length > 0 && <section className="login-demo-access" aria-label="Demo access"><div className="login-demo-heading">Demo access <span>Synthetic only · Click to autofill</span></div>
+              <table><thead><tr><th>Role</th><th>Username</th><th>Password</th><th><span className="login-sr-only">Autofill</span></th></tr></thead><tbody>
+                {demoAccounts.map(account => <tr key={account.username}><td>{account.label}</td><td>{account.username}</td><td>{account.password}</td><td><button type="button" disabled={loading} aria-label={'Fill ' + account.label + ' credentials'} onClick={() => { setUsername(account.username); setPassword(account.password); setUseDemo(true); setVisible(false); clearChallenge(); }}><ArrowUpRight size={14} /></button></td></tr>)}
+              </tbody></table>
+            </section>}
+            <div className="login-v2-footer"><ShieldCheck size={15} /><span>{demoMode ? 'Public demonstration accounts only.' : registrationEnabled ? 'Contact your administrator for elevated access.' : 'Contact your administrator for access.'}</span></div>
+            </>}
+          </motion.section>
+        </main>
       </div>
     </div>
-    </MotionConfig>
-  );
-};
+  </MotionConfig>;
+}
 
-export function StartupScreen() {
-  const reduced = useReducedMotion();
+export function StartupScreen({unavailable=false,onRetry}:{unavailable?:boolean;onRetry?:()=>void}={}) {
+
   return (
     <div className="blackgrid-bg honeynet-startup">
-      <div className="startup-core" aria-hidden="true"><HoneynetLogo size={94} animated={!reduced} /></div>
+      <div className="startup-core" aria-hidden="true"><img src="/favicon.svg?v=hn3" className="login-brand-mark" alt="" width={94} height={94}/></div>
       <h1>HONEYNET</h1>
       <p>Cyber intelligence system</p>
-      <div className="startup-track" aria-hidden="true"><span /></div>
-      <p role="status">Checking your sign-in session…</p>
+      {unavailable?<><p role="alert">Unable to reach the workspace. Check that Honeynet is running.</p><button className="viewer-button" type="button" onClick={onRetry}>Retry connection</button><a className="login-home-link" href="/">Product website</a></>:<><div className="startup-track" aria-hidden="true"><span /></div><p role="status">Checking your sign-in session…</p></>}
     </div>
   );
 }

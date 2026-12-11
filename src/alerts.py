@@ -29,6 +29,7 @@ from config import (
 )
 from database import get_connection, init_db
 from src.ml.classifier import load_model, predict_session
+from src.soc_operations import policy
 
 logger = logging.getLogger("honeynet.alerts")
 
@@ -68,7 +69,7 @@ def evaluate_session_alerts(
     timestamp = session.get("end_time") or session.get("start_time") or ""
 
     # Rule 1 & Rule 2: Machine Learning Alerts
-    if ml_result:
+    if ml_result and not ml_result.get('review_required', False):
         pred_label = ml_result.get("predicted_label")
         ml_score = float(ml_result.get("model_score", 0.0))
 
@@ -199,14 +200,20 @@ def process_alerts_for_sessions(
         sessions_classified = 0
         alerts_created = 0
 
-        cursor.execute("BEGIN TRANSACTION;")
+        cursor.execute("BEGIN IMMEDIATE;")
         try:
+            active_policy = policy(conn)
+            effective_thresholds = {**active_policy['settings'], **(thresholds or {})}
             for s in sessions:
                 session_id = s["session_id"]
                 ml_result = None
 
                 if model is not None:
-                    ml_result = predict_session(s, model=model)
+                    try:
+                        ml_result = predict_session(s, model=model)
+                    except (ValueError, TypeError, OverflowError):
+                        logger.warning('Skipping invalid ML input; deterministic rules remain active')
+                if ml_result is not None:
                     pred_label = ml_result["predicted_label"]
                     score = ml_result["model_score"]
 
@@ -214,16 +221,20 @@ def process_alerts_for_sessions(
                     cursor.execute(
                         """
                         UPDATE sessions
-                        SET predicted_label = ?, ml_score = ?, updated_at = datetime('now', 'utc')
+                        SET predicted_label = ?, ml_score = ?, ml_review_required=?, ml_review_reasons=?, updated_at = datetime('now', 'utc')
                         WHERE session_id = ?;
                         """,
-                        (pred_label, score, session_id),
+                        (pred_label, score, int(ml_result['review_required']), json.dumps(ml_result['review_reasons']), session_id),
                     )
                     sessions_classified += 1
 
-                candidate_alerts = evaluate_session_alerts(s, ml_result=ml_result, thresholds=thresholds)
+                candidate_alerts = evaluate_session_alerts(s, ml_result=ml_result, thresholds=effective_thresholds)
 
                 for alt in candidate_alerts:
+                    evidence = json.loads(alt['details'])
+                    evidence['policy_revision'] = active_policy['revision']
+                    evidence['explicit_threshold_override'] = bool(thresholds)
+                    alt['details'] = json.dumps(evidence)
                     cursor.execute(
                         """
                         INSERT INTO alerts (

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH, MODEL_PATH
 from database import get_connection
+from src.sensor_health import read_sensor_heartbeat
 
 
 def check_database_status(db_path: Optional[Union[str, Path]] = None) -> Tuple[bool, str]:
@@ -157,7 +158,7 @@ def get_sessions(
                    source_port, protocol, status, duration_sec, login_attempts,
                    login_successes, commands_count, downloads_count,
                    has_suspicious_tool, has_root_attempt, has_recon_command,
-                   predicted_label, ml_score, updated_at
+                   predicted_label, ml_score, ml_review_required, ml_review_reasons, updated_at
             FROM sessions
             WHERE 1=1
             """
@@ -183,7 +184,9 @@ def get_sessions(
         conn.close()
 
 
-def get_attacker_summary(db_path: Optional[Union[str, Path]] = None) -> List[Dict[str, Any]]:
+def get_attacker_summary(
+    db_path: Optional[Union[str, Path]] = None, limit: Optional[int] = None,
+) -> List[Dict[str, Any]]:
     """Aggregate threat activity by source IP."""
     target_path = Path(db_path) if db_path is not None else DB_PATH
     online, _ = check_database_status(target_path)
@@ -207,8 +210,10 @@ def get_attacker_summary(db_path: Optional[Union[str, Path]] = None) -> List[Dic
             FROM sessions
             WHERE source_ip IS NOT NULL AND source_ip != ''
             GROUP BY source_ip
-            ORDER BY session_count DESC, total_login_attempts DESC;
-            """
+            ORDER BY session_count DESC, total_login_attempts DESC, source_ip ASC
+            LIMIT ?;
+            """,
+            (limit if limit is not None else -1,),
         )
         return [dict(row) for row in cursor.fetchall()]
     finally:
@@ -218,6 +223,8 @@ def get_attacker_summary(db_path: Optional[Union[str, Path]] = None) -> List[Dic
 def get_alerts(
     limit: int = 100,
     db_path: Optional[Union[str, Path]] = None,
+    severity: Optional[str] = None,
+    alert_type: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Fetch security alerts with severity, rule type, and timestamp."""
     target_path = Path(db_path) if db_path is not None else DB_PATH
@@ -233,10 +240,12 @@ def get_alerts(
             SELECT id, alert_type, severity, session_id, source_ip,
                    fingerprint, details, timestamp, created_at
             FROM alerts
+            WHERE (? IS NULL OR ?='ALL' OR severity=?)
+              AND (? IS NULL OR ?='ALL' OR alert_type=?)
             ORDER BY timestamp DESC, id DESC
             LIMIT ?;
             """,
-            (limit,),
+            (severity,severity,severity,alert_type,alert_type,alert_type,limit),
         )
         return [dict(row) for row in cursor.fetchall()]
     finally:
@@ -262,7 +271,7 @@ def get_session_detail(
                    source_port, protocol, status, duration_sec, login_attempts,
                    login_successes, commands_count, downloads_count,
                    has_suspicious_tool, has_root_attempt, has_recon_command,
-                   predicted_label, ml_score, updated_at
+                   predicted_label, ml_score, ml_review_required, ml_review_reasons, updated_at
             FROM sessions
             WHERE session_id = ?;
             """,
@@ -403,7 +412,7 @@ def get_system_health(
         "hmac_key": {"status": "Unavailable", "component": "HMAC Security Key"},
         "ml_model": {"status": "Unavailable", "component": "Classifier Artifact", "metadata_status": "Unavailable"},
         "ingestion": {"status": "Unavailable", "component": "Cowrie Log Source", "watermark_offset": None},
-        "container": {"status": "Unavailable", "component": "Sensor Container", "note": "Not checked (Docker socket access restricted by design)"},
+        "container": read_sensor_heartbeat(target_log),
     }
 
     # 1. Database Health
@@ -454,12 +463,12 @@ def get_system_health(
     # 3. Model Health
     try:
         if target_model.exists() and target_model.is_file():
+            from src.ml.artifact_security import verified_model_bytes
+            verified_model_bytes(target_model)
             health["ml_model"]["status"] = "Available"
-        meta_p = target_model.with_suffix(".json")
-        if meta_p.exists() and meta_p.is_file():
             health["ml_model"]["metadata_status"] = "Available"
     except Exception:
-        pass
+        health["ml_model"]["status"] = "Unverified / Rejected"
 
     # 4. Ingestion Log Source Health (Check existence and readability without dumping contents)
     try:

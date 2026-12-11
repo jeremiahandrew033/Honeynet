@@ -1,46 +1,84 @@
+x-backend-security: &backend-security
+  user: "10001:10001"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 256
+  mem_limit: 1g
+  cpus: 2.0
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=128m,uid=10001,gid=10001,mode=0700
+
 services:
   # 1. Background Pipeline Daemon (Ingestion + Session Building + Classification + Alerts)
   monitor:
+    <<: *backend-security
     build: .
     restart: unless-stopped
     command: ["python", "-m", "src.monitor", "--daemon", "--interval", "3.0"]
     volumes:
       - honeypot_data:/app/data
       - ./logs:/app/logs:ro
+      - ./models:/app/models:ro
+      - ./model-trust-public:/app/model-trust:ro
     environment:
       HONEYPOT_DATA_DIR: /app/data
       HONEYPOT_DB_PATH: /app/data/honeypot.db
       COWRIE_LOG_PATH: /app/logs/cowrie.json
       HONEYPOT_HMAC_KEY_PATH: /app/data/.hmac_key
-      HONEYPOT_MODEL_PATH: /app/data/model.joblib
+      HONEYPOT_MODEL_PATH: /app/models/model.joblib
+      HONEYNET_MODEL_VERIFY_KEY_PATH: /app/model-trust/model.joblib.pub
 
-  # 2. Read-Only FastAPI Service
+  # 2. FastAPI Service (separate identity volume; no signing key)
   api:
+    <<: *backend-security
     build: .
     restart: unless-stopped
-    command: ["python", "-m", "uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["sh", "-c", "python -c 'from database import init_runtime; init_runtime()' && exec python -m uvicorn src.api:app --host 0.0.0.0 --port 8000"]
     volumes:
-      - honeypot_data:/app/data:ro
+      - honeypot_data:/app/data
+      - honeypot_auth:/app/auth
+      - ./logs:/app/logs:ro
+      - ./models:/app/models:ro
+      - ./model-trust-public:/app/model-trust:ro
     environment:
       HONEYPOT_DATA_DIR: /app/data
       HONEYPOT_DB_PATH: /app/data/honeypot.db
-      HONEYPOT_MODEL_PATH: /app/data/model.joblib
+      HONEYNET_AUTH_DB_PATH: /app/auth/auth.db
+      HONEYNET_WEB_ORIGIN: http://127.0.0.1:5173
+      COWRIE_LOG_PATH: /app/logs/cowrie.json
+      HONEYPOT_MODEL_PATH: /app/models/model.joblib
+      HONEYNET_MODEL_VERIFY_KEY_PATH: /app/model-trust/model.joblib.pub
     ports:
       - "127.0.0.1:8000:8000"
 
   # 3. Production Honeynet React Web UI (Nginx)
   frontend:
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
     build:
       context: ./frontend
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:
-      - "127.0.0.1:5173:80"
+      - "127.0.0.1:5173:8080"
     depends_on:
       - api
 
   # 4. Streamlit SOC Console (Fallback / Secondary Interface)
   dashboard:
+    <<: *backend-security
+    profiles: ["legacy-local"]
     build: .
     restart: unless-stopped
     command:
@@ -53,22 +91,28 @@ services:
       - --browser.gatherUsageStats=false
     volumes:
       - honeypot_data:/app/data:ro
+      - ./logs:/app/logs:ro
+      - ./models:/app/models:ro
+      - ./model-trust-public:/app/model-trust:ro
     environment:
       HONEYPOT_DATA_DIR: /app/data
       HONEYPOT_DB_PATH: /app/data/honeypot.db
-      HONEYPOT_MODEL_PATH: /app/data/model.joblib
+      COWRIE_LOG_PATH: /app/logs/cowrie.json
+      HONEYPOT_MODEL_PATH: /app/models/model.joblib
+      HONEYNET_MODEL_VERIFY_KEY_PATH: /app/model-trust/model.joblib.pub
     ports:
       - "127.0.0.1:8501:8501"
 
   # 5. Automated Test Runner Profile
   test:
+    <<: *backend-security
     build: .
     profiles: ["test"]
     command: ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
     network_mode: none
-    read_only: true
+    mem_limit: 2g
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700
     environment:
       HOME: /tmp
       HONEYPOT_DATA_DIR: /tmp/honeypot
@@ -80,3 +124,4 @@ services:
 
 volumes:
   honeypot_data:
+  honeypot_auth:

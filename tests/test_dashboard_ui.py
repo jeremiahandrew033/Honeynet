@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
@@ -28,6 +29,34 @@ class TestDashboardUIRendering(unittest.TestCase):
     def tearDown(self) -> None:
         """Clean up temporary directory."""
         self.temp_dir.cleanup()
+
+    def test_untrusted_session_metadata_is_encoded_in_html(self) -> None:
+        """Verify the actual Streamlit HTML sink receives encoded telemetry."""
+        init_db(self.db_path)
+        payload = '<img data-honeynet-test="literal" src="invalid">'
+        conn = get_connection(self.db_path)
+        try:
+            conn.execute(
+                "INSERT INTO sessions(session_id, start_time, source_ip, sensor, status, predicted_label) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("markup-session", "2026-11-08T12:00:00Z", payload, payload, "closed", payload),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        from src.render_security import html_text
+
+        app_path = str(Path(__file__).resolve().parent.parent / "app.py")
+        with patch("config.DB_PATH", self.db_path):
+            app = AppTest.from_file(app_path, default_timeout=30)
+            app.run(timeout=30)
+            for page_name in ("Threat Detection", "Attacker Analysis"):
+                with self.subTest(page=page_name):
+                    app.sidebar.radio[0].set_value(page_name).run(timeout=30)
+                    self.assertFalse(app.exception)
+                    rendered = "\n".join(str(node.value) for node in app.markdown)
+                    self.assertIn(html_text(payload), rendered)
+                    self.assertNotIn(payload, rendered)
 
     def test_pages_render_with_empty_database(self) -> None:
         """Verify all 7 pages render cleanly with empty states when database has no rows."""

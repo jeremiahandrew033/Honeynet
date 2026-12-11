@@ -354,7 +354,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
                   <div className="hud-kv-row">
                     <span style={{ color: '#8CA6B8' }}>CLASSIFICATION</span>
                     <span className={`badge badge-${(sessionDetail.session.predicted_label || 'benign').toLowerCase()}`}>
-                      {sessionDetail.session.predicted_label || 'UNCLASSIFIED'}
+                      {sessionDetail.session.predicted_label || 'UNCLASSIFIED'}{sessionDetail.session.ml_review_required === 1 ? ' · REVIEW' : ''}
                     </span>
                   </div>
                   <div className="hud-kv-row">
@@ -518,7 +518,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px' }}>
                           <span className={`badge ${isActive ? 'badge-info' : ''}`}>{s.status}</span>
                           <span className={`badge badge-${(s.predicted_label || 'benign').toLowerCase()}`}>
-                            {s.predicted_label || 'UNCLASS'}
+                            {s.predicted_label || 'UNCLASS'}{s.ml_review_required === 1 ? ' · REVIEW' : ''}
                           </span>
                         </div>
                       </div>

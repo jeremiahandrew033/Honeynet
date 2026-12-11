@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import stat
 from typing import Any, Dict, Optional, Tuple, Union
 
 from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH
@@ -14,7 +15,28 @@ from database import get_connection, init_db
 
 logger = logging.getLogger("honeynet.ingestion")
 
-SENSITIVE_KEYS = {"password", "pass", "pin", "secret", "token", "auth_token"}
+MAX_RECORD_BYTES = 256 * 1024  # Includes newline.
+MAX_BATCH_BYTES = 8 * 1024 * 1024
+MAX_BATCH_RECORDS = 1000  # Includes rejected records.
+MAX_JSON_DEPTH = 32
+
+# Exact aliases after normalization, not substring matches: preserve fields
+# such as event_type, session_id, public_key and token_count.
+SENSITIVE_KEYS = frozenset({
+    "password", "pass", "passwd", "pwd", "pin", "secret", "token",
+    "authtoken", "accesstoken", "refreshtoken", "idtoken", "bearertoken",
+    "apikey", "clientsecret", "clienttoken", "authorization",
+    "proxyauthorization", "privatekey", "sshprivatekey", "cookie",
+    "setcookie", "sessioncookie", "sessiontoken", "sessionkey",
+    "credential", "credentials", "secretkey", "accesskey",
+    "secretaccesskey", "awssecretaccesskey", "awsaccesskeyid",
+    "totpsecret", "totpcode", "otp", "otpcode", "recoverycode",
+    "recoverycodes", "passwordhash", "tokenhash", "sessiontokenhash",
+})
+
+def _sensitive_key(key: Any) -> bool:
+    normalized = "".join(ch for ch in str(key).casefold() if ch.isalnum())
+    return normalized in SENSITIVE_KEYS
 
 
 class HmacKeyError(RuntimeError):
@@ -22,50 +44,66 @@ class HmacKeyError(RuntimeError):
     pass
 
 
+def _validate_key_file(metadata: os.stat_result) -> None:
+    if not stat.S_ISREG(metadata.st_mode):
+        raise HmacKeyError("HMAC key must be a regular file.")
+    # On Windows POSIX mode bits do not represent NTFS ACLs.
+    if os.name == "posix":
+        if metadata.st_uid != os.geteuid():
+            raise HmacKeyError("HMAC key must be owned by the runtime user.")
+        if metadata.st_mode & 0o077:
+            raise HmacKeyError("HMAC key permissions must be private; restrict access without replacing the key.")
+
+
+def _read_hmac_key(path: Path) -> bytes:
+    metadata = path.lstat()
+    if stat.S_ISLNK(metadata.st_mode) or (
+        getattr(metadata, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    ):
+        raise HmacKeyError("HMAC key must not be a symbolic link or reparse point.")
+    _validate_key_file(metadata)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        _validate_key_file(opened)
+        if (metadata.st_dev, metadata.st_ino) != (opened.st_dev, opened.st_ino):
+            raise HmacKeyError("HMAC key file changed during opening.")
+        key = handle.read(33)
+    if len(key) != 32:
+        raise HmacKeyError("Invalid HMAC key length; ingestion halted.")
+    return key
+
+
 def load_or_create_hmac_key(key_path: Optional[Union[str, Path]] = None) -> bytes:
-    """Load or exclusively create a 32-byte HMAC secret key.
+    """Read or exclusively create a 32-byte key; never rotate or overwrite it.
 
-    Guarantees:
-      - Uses atomic, exclusive file creation (os.O_CREAT | os.O_EXCL) to prevent races.
-      - Never overwrites an existing valid key if processes run concurrently.
-      - Never uses an ephemeral or guessable in-memory fallback key.
-      - Fails closed with HmacKeyError if unreadable, uncreatable, or invalid.
+    Existing unsafe files fail closed. POSIX requires owner-only permissions;
+    Windows deployments must separately restrict the key directory using ACLs.
     """
-    target_path = Path(key_path) if key_path is not None else HMAC_KEY_PATH
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if not target_path.exists():
-        new_key = secrets.token_bytes(32)
-        try:
-            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-            if hasattr(os, "O_BINARY"):
-                flags |= os.O_BINARY
-
-            fd = os.open(str(target_path), flags)
-            with os.fdopen(fd, "wb") as f:
-                f.write(new_key)
-                f.flush()
-                os.fsync(f.fileno())
-            return new_key
-        except FileExistsError:
-            # Another process created the key concurrently; proceed to read and validate
-            pass
-        except OSError as exc:
-            raise HmacKeyError(f"Failed to create HMAC key file at {target_path}: {exc}") from exc
-
+    path = Path(key_path) if key_path is not None else HMAC_KEY_PATH
     try:
-        with open(target_path, "rb") as f:
-            key_data = f.read()
-    except OSError as exc:
-        raise HmacKeyError(f"Failed to read HMAC key at {target_path}: {exc}") from exc
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            return _read_hmac_key(path)
+        except FileNotFoundError:
+            pass
 
-    if len(key_data) != 32:
-        raise HmacKeyError(
-            f"Invalid HMAC key at {target_path}: expected exactly 32 bytes, found {len(key_data)} bytes. "
-            "Ingestion halted to prevent invalid hashing."
-        )
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileExistsError:
+            # Another process may have created the key; validate, never overwrite.
+            return _read_hmac_key(path)
 
-    return key_data
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(secrets.token_bytes(32))
+            handle.flush()
+            os.fsync(handle.fileno())
+        return _read_hmac_key(path)
+    except OSError:
+        raise HmacKeyError("HMAC key could not be safely loaded or created.") from None
 
 
 def redact_sensitive_data(obj: Any) -> Any:
@@ -73,7 +111,7 @@ def redact_sensitive_data(obj: Any) -> Any:
     if isinstance(obj, dict):
         sanitized = {}
         for key, value in obj.items():
-            if str(key).strip().lower() in SENSITIVE_KEYS:
+            if _sensitive_key(key):
                 sanitized[key] = "[REDACTED]"
             else:
                 sanitized[key] = redact_sensitive_data(value)
@@ -140,6 +178,31 @@ def generate_event_id(raw_line_bytes: bytes, parsed: Dict, hmac_key: bytes) -> s
     return hmac.new(hmac_key, raw_line_bytes.strip(), hashlib.sha256).hexdigest()
 
 
+def _within_json_depth(record: Any) -> bool:
+    stack = [(record, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, (dict, list)):
+            if depth > MAX_JSON_DEPTH:
+                return False
+            children = value.values() if isinstance(value, dict) else value
+            stack.extend((child, depth + 1) for child in children
+                         if isinstance(child, (dict, list)))
+    return True
+
+
+def _safe_source_port(value: Any) -> Optional[int]:
+    # Reject non-ASCII digits, huge integers and non-port values before SQLite.
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value <= 65535 else None
+    if isinstance(value, str) and 1 <= len(value) <= 5 and value.isascii() and value.isdigit():
+        port = int(value)
+        return port if port <= 65535 else None
+    return None
+
+
 def ingest_cowrie_logs(
     log_path: Optional[Union[str, Path]] = None,
     db_path: Optional[Union[str, Path]] = None,
@@ -163,11 +226,14 @@ def ingest_cowrie_logs(
 
     init_db(target_db)
     offset_key = _get_offset_key(target_log)
+    discard_key = "cowrie_oversized_record:" + str(target_log.resolve())
 
     conn = get_connection(target_db)
     try:
         # Step 1: Read current offset
         current_offset = get_current_offset(conn, offset_key)
+        discarding = bool(get_current_offset(conn, discard_key))
+        truncated = False
 
         # Step 2: Check current file size and handle truncation
         file_size = os.path.getsize(target_log)
@@ -179,9 +245,11 @@ def ingest_cowrie_logs(
                 current_offset,
             )
             current_offset = 0
+            discarding = False
+            truncated = True
 
-        # If no new bytes to read, return immediately
-        if file_size == current_offset:
+        # Persist a reset even when the truncated file is empty.
+        if file_size == current_offset and not truncated:
             return 0, 0, current_offset
 
         events_processed = 0
@@ -196,15 +264,33 @@ def ingest_cowrie_logs(
             cursor.execute("BEGIN TRANSACTION;")
 
             try:
-                while True:
+                scanned_bytes = 0
+                scanned_records = 0
+                while scanned_records < MAX_BATCH_RECORDS:
+                    remaining = MAX_BATCH_BYTES - scanned_bytes
+                    # Reserve a full record read, except when draining oversized data.
+                    if remaining <= 0 or (not discarding and remaining < MAX_RECORD_BYTES + 1):
+                        break
                     line_start_offset = f.tell()
-                    raw_bytes = f.readline()
+                    raw_bytes = f.readline(min(remaining, MAX_RECORD_BYTES + 1))
 
                     if not raw_bytes:
                         break
+                    scanned_bytes += len(raw_bytes)
+                    complete = raw_bytes.endswith(b"\n")
 
-                    # Check for incomplete final line (must end with newline)
-                    if not raw_bytes.endswith(b"\n") and not raw_bytes.endswith(b"\r\n"):
+                    if discarding or len(raw_bytes) > MAX_RECORD_BYTES:
+                        if not discarding:
+                            logger.warning("Oversized telemetry record at byte %d; raw log retained.",
+                                           line_start_offset)
+                        discarding = not complete
+                        processed_offset = f.tell()
+                        if complete:
+                            scanned_records += 1
+                        continue
+
+                    # Defer an ordinary incomplete line without advancing its offset.
+                    if not complete:
                         logger.debug(
                             "Incomplete line detected at offset %d (length %d bytes); deferring.",
                             line_start_offset,
@@ -214,6 +300,7 @@ def ingest_cowrie_logs(
                         break
 
                     processed_offset = f.tell()
+                    scanned_records += 1
 
                     line_str = raw_bytes.decode("utf-8", errors="replace").strip()
                     if not line_str:
@@ -221,17 +308,17 @@ def ingest_cowrie_logs(
 
                     try:
                         record = json.loads(line_str)
-                    except json.JSONDecodeError as exc:
-                        logger.warning(
-                            "Malformed JSON at byte %d in %s: %s; skipping record.",
-                            line_start_offset,
-                            target_log,
-                            exc,
-                        )
+                    except (ValueError, RecursionError):
+                        logger.warning("Malformed or deeply nested JSON at byte %d; skipping record.",
+                                       line_start_offset)
                         continue
 
                     if not isinstance(record, dict):
                         logger.warning("Record at byte %d is not a JSON object; skipping.", line_start_offset)
+                        continue
+
+                    if not _within_json_depth(record):
+                        logger.warning("Telemetry nesting limit exceeded at byte %d; skipping record.", line_start_offset)
                         continue
 
                     # Generate secure event ID using keyed HMAC over original bytes
@@ -247,7 +334,14 @@ def ingest_cowrie_logs(
 
                     # Recursively redact credentials before persisting raw_payload
                     redacted_record = redact_sensitive_data(record)
-                    sanitized_payload = json.dumps(redacted_record, sort_keys=True)
+                    try:
+                        sanitized_payload = json.dumps(redacted_record, sort_keys=True, allow_nan=False)
+                        for value in (event_id, session_id, timestamp, event_type, source_ip, sensor):
+                            if value is not None:
+                                str(value).encode("utf-8")
+                    except (ValueError, UnicodeError):
+                        logger.warning("Invalid telemetry value at byte %d; skipping record.", line_start_offset)
+                        continue
 
                     events_processed += 1
 
@@ -267,7 +361,7 @@ def ingest_cowrie_logs(
                             timestamp,
                             event_type,
                             str(source_ip) if source_ip is not None else None,
-                            int(source_port) if source_port is not None and str(source_port).isdigit() else None,
+                            _safe_source_port(source_port),
                             str(sensor) if sensor is not None else None,
                             sanitized_payload,
                         ),
@@ -277,6 +371,7 @@ def ingest_cowrie_logs(
 
                 # Update the persistent offset atomically within the same transaction
                 set_current_offset(conn, offset_key, processed_offset)
+                set_current_offset(conn, discard_key, int(discarding))
                 conn.commit()
 
             except Exception:

@@ -9,3 +9,15 @@ htmlcov
 .env
 data
 logs
+
+**/.secrets
+**/.model-trust
+**/backups
+*.key
+*.db
+*.db-wal
+*.db-shm
+.env.*
+
+models
+model-trust-public

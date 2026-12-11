@@ -1,6 +1,7 @@
 """Tests for FastAPI Read-Only Backend and Security Constraints."""
 
 import unittest
+import pyotp
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -25,8 +26,14 @@ class TestFastAPIBackend(unittest.TestCase):
         mock_db.start()
         cls.addClassCleanup(mock_db.stop)
         cls.tokens = {}
+        cls.passwords = {}
+        cls.ids = {}
+        cls.secrets = {}
         for role in ("viewer", "analyst", "admin"):
-            op = create_operator("api_test_" + role, token_urlsafe(24), role=role, db_path=cls.db_path)
+            cls.passwords[role] = token_urlsafe(24)
+            cls.secrets[role] = pyotp.random_base32() if role != "viewer" else None
+            op = create_operator("api_test_" + role, cls.passwords[role], role=role, totp_secret=cls.secrets[role], db_path=cls.db_path)
+            cls.ids[role] = op["id"]
             cls.tokens[role] = create_session(op["id"], db_path=cls.db_path)
         cls.token = cls.tokens["analyst"]
 
@@ -36,7 +43,7 @@ class TestFastAPIBackend(unittest.TestCase):
 
     def test_role_access_matrix(self):
         detailed = ["/api/timeline", "/api/events", "/api/sessions", "/api/sessions/missing", "/api/attackers", "/api/distribution", "/api/alerts", "/api/ml-performance", "/api/system-health", "/api/export/sessions"]
-        admin_only = ["/api/admin/operators", "/api/admin/audit-logs"]
+        admin_only = ["/api/admin/operators", "/api/admin/audit-logs", "/api/admin/stats"]
         for role, token in self.tokens.items():
             headers = {"Authorization": f"Bearer {token}"}
             with self.subTest(role=role, path="/api/overview"):
@@ -53,6 +60,87 @@ class TestFastAPIBackend(unittest.TestCase):
         for role in ("viewer", "analyst"):
             response = self.client.post("/api/admin/operators", headers={"Authorization": f"Bearer {self.tokens[role]}"}, json={"username": "forbidden_test", "password": token_urlsafe(24), "role": "admin"})
             self.assertEqual(response.status_code, 403)
+
+    def test_all_protected_endpoints_require_authentication(self):
+        requests = [
+            ("GET", "/api/auth/me", None),
+            ("POST", "/api/auth/logout", None),
+            ("POST", "/api/auth/password/change", {"password": "example-only", "new_password": token_urlsafe(24)}),
+            ("POST", "/api/auth/totp/begin", {"password": "example-only"}),
+            ("POST", "/api/auth/totp/confirm", {"code": "123456"}),
+            ("POST", "/api/auth/recovery-codes/regenerate", {"password": "example-only", "totp_code": "123456"}),
+            ("GET", "/api/overview", None),
+            ("GET", "/api/timeline", None),
+            ("GET", "/api/events", None),
+            ("GET", "/api/sessions", None),
+            ("GET", "/api/sessions/missing", None),
+            ("GET", "/api/attackers", None),
+            ("GET", "/api/distribution", None),
+            ("GET", "/api/alerts", None),
+            ("GET", "/api/soc/alerts", None),
+            ("GET", "/api/soc/assignees", None),
+            ("GET", "/api/soc/alerts/1", None),
+            ("POST", "/api/soc/alerts/1/actions", {"version":0,"action":"note","note":"test"}),
+            ("GET", "/api/soc/policy", None),
+            ("GET", "/api/soc/policy/history", None),
+            ("GET", "/api/ml-performance", None),
+            ("GET", "/api/system-health", None),
+            ("GET", "/api/export/sessions", None),
+            ("GET", "/api/admin/operators", None),
+            ("POST", "/api/admin/operators", {
+                "username": "unauthorized_test",
+                "password": token_urlsafe(24),
+                "role": "viewer",
+            }),
+            ("PATCH", "/api/admin/operators/99999999", {"unlock": True}),
+            ("GET", "/api/admin/audit-logs", None),
+            ("GET", "/api/admin/stats", None),
+            ("POST", "/api/admin/reauth", {"password": "not-a-real-password"}),
+        ]
+        for method, path, payload in requests:
+            with self.subTest(method=method, path=path):
+                options = {"json": payload} if payload is not None else {}
+                response = self.client.request(method, path, **options)
+                self.assertEqual(response.status_code, 401)
+
+    def test_only_admin_can_reach_operator_update(self):
+        path = "/api/admin/operators/99999999"
+        for role, token in self.tokens.items():
+            with self.subTest(role=role):
+                response = self.client.patch(
+                    path,
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"unlock": True},
+                )
+                self.assertEqual(response.status_code, 403)
+
+    def test_admin_step_up_and_self_guard(self):
+        headers = {"Authorization": f"Bearer {self.tokens['admin']}"}
+        path = f"/api/admin/operators/{self.ids['admin']}"
+        self.assertEqual(self.client.patch(path, headers=headers, json={"role": "viewer"}).status_code, 403)
+        proof = self.client.post("/api/admin/reauth", headers=headers, json={"password": self.passwords["admin"], "totp_code": pyotp.TOTP(self.secrets["admin"]).now()})
+        self.assertEqual(proof.status_code, 200)
+        fresh = {**headers, "X-Step-Up": proof.json()["proof"]}
+        self.assertEqual(self.client.patch(path, headers=fresh, json={"role": "viewer"}).status_code, 409)
+        self.assertEqual(self.client.patch(path, headers=fresh, json={"unlock": True}).status_code, 403)
+
+    def test_viewer_aggregate_privacy(self):
+        response = self.client.get("/api/overview", headers={"Authorization": f"Bearer {self.tokens['viewer']}"})
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["bucket_size"], 5)
+        self.assertNotIn("unique_attackers", payload)
+        self.assertEqual(set(payload["metrics"]), {"total_events", "total_sessions", "total_alerts", "flagged_sessions"})
+        self.assertTrue(all(v is None or (v >= 5 and v % 5 == 0) for v in payload["metrics"].values()))
+
+    def test_admin_reauth_requires_role(self):
+        for role in ("viewer", "analyst"):
+            response = self.client.post("/api/admin/reauth", headers={"Authorization": f"Bearer {self.tokens[role]}"}, json={"password": self.passwords[role]})
+            self.assertEqual(response.status_code, 403)
+
+    def test_cookie_only_authentication_denied(self):
+        response = self.client.get("/api/auth/me", headers={"Cookie": "soc_session=" + self.tokens["admin"]})
+        self.assertEqual(response.status_code, 401)
 
     def test_health_endpoint(self):
         response = self.client.get("/api/health")

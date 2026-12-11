@@ -12,8 +12,9 @@ NOT calibrated real-world probabilities of maliciousness.
 """
 
 import json
+import io
 import logging
-import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
@@ -26,6 +27,9 @@ from sklearn.model_selection import train_test_split
 from config import MODEL_PATH
 from src.ml.features import FEATURE_NAMES, extract_features
 from src.ml.synthetic_data import VALID_LABELS, generate_synthetic_sessions
+from src.ml.artifact_security import publish_model, verified_model_bytes
+from src.ml.evaluation import review_required, scenario_benchmark
+from src.ml.drift import distribution
 
 logger = logging.getLogger("honeynet.ml")
 
@@ -54,29 +58,27 @@ def train_model(
     clf = build_classifier()
     clf.fit(X_train, y_train)
 
+    clf.honeynet_training_bounds_ = np.column_stack((np.min(X_train,axis=0),np.max(X_train,axis=0))).tolist()
+    clf.honeynet_training_reference_ = distribution(X_train)
     if save_path is not None:
-        target_path = Path(save_path)
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        joblib.dump(clf, str(target_path))
-
-        meta_path = get_model_metadata_path(target_path)
-        metadata = {
-            "model_type": "RandomForestClassifier",
-            "hyperparameters": {
-                "n_estimators": 100,
-                "max_depth": 8,
-                "class_weight": "balanced",
-                "random_state": 42,
-            },
-            "feature_names": list(FEATURE_NAMES),
-            "classes": [str(c) for c in clf.classes_],
-            "dataset_origin": "SYNTHETIC_BENCHMARK_ONLY",
-            "calibration_note": "Scores from predict_proba are uncalibrated model decision scores, not true probabilities.",
-        }
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump(metadata, f, indent=2)
+        save_classifier(clf, Path(save_path))
 
     return clf
+
+
+def save_classifier(clf, target_path, benchmark=None):
+    buffer = io.BytesIO()
+    joblib.dump(clf, buffer)
+    metadata = {
+        'model_type':'RandomForestClassifier', 'hyperparameters':{'n_estimators':100,'max_depth':8,'class_weight':'balanced','random_state':42},
+        'feature_names':list(FEATURE_NAMES), 'classes':[str(v) for v in clf.classes_],
+        'dataset_origin':'SYNTHETIC_BENCHMARK_ONLY',
+        'calibration_note':'Scores are uncalibrated model decision scores, not true probabilities.',
+        'trained_at':datetime.now(timezone.utc).isoformat(),
+        'training_reference':clf.honeynet_training_reference_, 'evaluation_version':2,
+        **(benchmark or {}),
+    }
+    publish_model(target_path,buffer.getvalue(),json.dumps(metadata,separators=(',',':'),allow_nan=False).encode('utf-8'))
 
 
 def evaluate_model(
@@ -123,7 +125,8 @@ def load_model(model_path: Optional[Union[str, Path]] = None) -> RandomForestCla
     if not target_path.exists():
         raise FileNotFoundError(f"Model file does not exist at {target_path}")
 
-    clf = joblib.load(str(target_path))
+    artifact, _ = verified_model_bytes(target_path)
+    clf = joblib.load(io.BytesIO(artifact))
     if not isinstance(clf, RandomForestClassifier):
         raise TypeError(f"Loaded object from {target_path} is not a RandomForestClassifier")
     return clf
@@ -159,7 +162,10 @@ def predict_session(
     best_label = str(classes[best_idx])
     best_score = float(probas[best_idx])
 
+    reasons = review_required(probas, features, getattr(clf, 'honeynet_training_bounds_', None))
     return {
+        "review_required": bool(reasons),
+        "review_reasons": reasons,
         "predicted_label": best_label,
         "model_score": best_score,
         "class_scores": score_dict,
@@ -193,13 +199,15 @@ def run_training_pipeline(
     )
 
     # 3. Train and persist model
-    clf = train_model(X_train, y_train, save_path=target_save)
+    clf = train_model(X_train, y_train)
 
     # 4. Evaluate on un-leaked test set
     benchmark_results = evaluate_model(clf, X_test, y_test)
-    benchmark_results["saved_model_path"] = str(target_save)
     benchmark_results["train_samples"] = len(X_train)
     benchmark_results["test_samples"] = len(X_test)
+    benchmark_results["scenario_benchmark"] = scenario_benchmark(clf)
+    save_classifier(clf, target_save, benchmark_results)
+    benchmark_results["saved_model_path"] = str(target_save)
 
     return benchmark_results
 

@@ -11,6 +11,7 @@ export interface OverviewMetrics {
 export interface OverviewData {
   metrics: OverviewMetrics;
   unique_attackers: number;
+  bucket_size?: number;
 }
 
 export interface TimelineBucket {
@@ -52,6 +53,8 @@ export interface SessionRecord {
   has_recon_command: number;
   predicted_label: 'BENIGN' | 'SUSPICIOUS' | 'MALICIOUS' | null;
   ml_score: number | null;
+  ml_review_required?: number | null;
+  ml_review_reasons?: string | null;
   updated_at: string;
 }
 
@@ -98,6 +101,9 @@ export interface MLPerformanceData {
     support: number;
   }>;
   trained_at?: string;
+  evaluation_version?: number;
+  scenario_benchmark?: { samples:number; model:{macro_f1:number;balanced_accuracy:number}; rule_baseline:{macro_f1:number;balanced_accuracy:number}; review_required:number; coverage:number; accepted_accuracy:number|null } | null;
+  drift?: {status:string;samples:number;minimum_samples?:number;threshold?:number;features:{feature:string;distance:number;shift:boolean}[]};
 }
 
 export interface SystemHealthData {

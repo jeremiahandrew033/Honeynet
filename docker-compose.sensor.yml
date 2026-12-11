@@ -1,0 +1,48 @@
+# Opt-in, isolated LAB sensor only. No public or host port publishing.
+# Set COWRIE_IMAGE to an independently verified cowrie/cowrie image digest.
+services:
+  cowrie:
+    image: ${COWRIE_IMAGE:?Set a reviewed Cowrie image digest}
+    user: "999:999"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    restart: "no"
+    environment:
+      COWRIE_HONEYPOT_BACKEND: shell
+      COWRIE_TELNET_ENABLED: "no"
+      COWRIE_SSH_ENABLED: "yes"
+      PYTHONDONTWRITEBYTECODE: "1"
+    networks:
+      - isolated-sensor
+    volumes:
+      - sensor-state:/cowrie/cowrie-git/var
+      - sensor-config:/cowrie/cowrie-git/etc
+      - ./logs:/cowrie/cowrie-git/var/log/cowrie
+      - ./scripts/sensor_probe.py:/opt/honeynet/sensor_probe.py:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,uid=999,gid=999,mode=0700
+      - /cowrie/cowrie-git/var/lib/cowrie/downloads:rw,noexec,nosuid,nodev,size=64m,uid=999,gid=999,mode=0700
+      - /cowrie/cowrie-git/var/lib/cowrie/tty:rw,noexec,nosuid,nodev,size=64m,uid=999,gid=999,mode=0700
+    healthcheck:
+      test: ["CMD", "/cowrie/cowrie-env/bin/python3", "/opt/honeynet/sensor_probe.py"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  isolated-sensor:
+    internal: true
+volumes:
+  sensor-state:
+  sensor-config:

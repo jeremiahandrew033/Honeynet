@@ -1,0 +1,16 @@
+node_modules
+dist
+dist-public
+dist-ssr
+.git
+.env
+.env.*
+*.local
+*.key
+*.pem
+*.db
+*.sqlite*
+*.log
+**/backups
+**/.secrets
+**/.model-trust
