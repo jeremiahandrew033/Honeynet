@@ -25,7 +25,10 @@ function PolicyPanel({operator}:{operator:OperatorIdentity}){
     try{setData(await fetchDetectionPolicy());if(admin){const r=await fetchPolicyHistory();setHistory(r.items);setNext(r.next_before);}setError('');}
     catch{setError('Unable to load detection policy.');}
   },[admin]);
-  useEffect(()=>{void refresh();},[refresh]);
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void refresh();},0);
+    return ()=>window.clearTimeout(timer);
+  },[refresh]);
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(!data||busy)return;setBusy(true);setError('');setMessage('');
     try{const {proof}=await adminReauth(password,code||undefined);setData(await updateDetectionPolicy(data,reason,proof));setReason('');setMessage('Policy saved. The next monitor pass uses this revision.');const r=await fetchPolicyHistory();setHistory(r.items);setNext(r.next_before);}
@@ -73,7 +76,11 @@ export function AlertWorkspace({operator,onChanged,onInspectSession}:{operator:O
     if(severity)q.set('severity',severity);if(status)q.set('state',status);if(applied)q.set('search',applied);if(mine)q.set('mine','true');if(cursor)q.set('before',String(cursor));
     try{const r=await fetchSocAlerts(q);if(generation===listGeneration.current){setItems(r.items);setNext(r.next_before);}}catch{if(generation===listGeneration.current)setError('Unable to load alerts.');}finally{if(generation===listGeneration.current)setLoading(false);}
   },[severity,status,applied,mine,cursor]);
-  useEffect(()=>{void refresh();return ()=>{listGeneration.current++;};},[refresh]);
+  const invalidateList = useCallback(()=>{listGeneration.current++;},[]);
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void refresh();},0);
+    return ()=>{window.clearTimeout(timer);invalidateList();};
+  },[refresh,invalidateList]);
   async function open(id:number){
     setBusy(true);setError('');
     try{const [d,a]=await Promise.all([fetchSocCase(id),fetchSocAssignees()]);setDetail(d);setAssignees(a);setAssignee(d.case.assignee_id===null?'':String(d.case.assignee_id));setNextStatus(transitions[d.case.status][0]);setNextSeverity(severities[Math.min(severities.indexOf(d.case.severity)+1,3)]);setNote('');}
