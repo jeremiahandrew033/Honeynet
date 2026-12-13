@@ -55,7 +55,17 @@ class RecoveryTests(TestCase):
         new=secrets.token_urlsafe(24)
         self.assertEqual(self.client.post("/api/auth/password/change",headers=limited,json={"password":temporary,"new_password":new}).status_code,200)
         self.assertEqual(self.client.get("/api/auth/me",headers=limited).status_code,401)
-        self.assertEqual(self.client.get("/api/overview",headers=self.csrf_headers(self.login(new))).status_code,200)
+        response=self.login(new)
+        limited=self.csrf_headers(response)
+        self.assertTrue(response.json()["operator"]["must_enroll_totp"])
+        self.assertEqual(self.client.get("/api/overview",headers=limited).status_code,403)
+        begin=self.client.post("/api/auth/totp/begin",headers=limited,json={"password":new})
+        self.assertEqual(begin.status_code,200)
+        secret=begin.json()["secret"]
+        with patch("src.mfa.time",return_value=1800000000):
+            self.assertEqual(self.client.post("/api/auth/totp/confirm",headers=limited,json={"code":pyotp.TOTP(secret).at(1800000000)}).status_code,200)
+        with patch("src.mfa.time",return_value=1800000030):
+            self.assertEqual(self.client.get("/api/overview",headers=self.csrf_headers(self.login(new,pyotp.TOTP(secret).at(1800000030)))).status_code,200)
     def test_totp_recovery_requires_verified_enrollment(self):
         old=self.csrf_headers(self.login(self.user_password))
         self.assertEqual(self.client.patch(f"/api/admin/operators/{self.user['id']}",headers=self.proof(),json={"reset_totp":True}).status_code,200)
