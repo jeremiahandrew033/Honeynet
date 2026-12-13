@@ -698,7 +698,7 @@ def render_overview() -> None:
             df_rec = pd.DataFrame(recent_sessions)[
                 ["session_id", "source_ip", "status", "commands_count", "predicted_label", "ml_score"]
             ].copy()
-            df_rec.rename(
+            df_rec = df_rec.rename(
                 columns={
                     "session_id": "Session",
                     "source_ip": "Source IP",
@@ -707,7 +707,6 @@ def render_overview() -> None:
                     "predicted_label": "Label",
                     "ml_score": "Score (Uncalibrated)",
                 },
-                inplace=True,
             )
             st.dataframe(df_rec, use_container_width=True, hide_index=True)
         else:
