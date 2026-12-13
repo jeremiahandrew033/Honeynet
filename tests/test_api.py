@@ -31,7 +31,7 @@ class TestFastAPIBackend(unittest.TestCase):
         cls.secrets = {}
         for role in ("viewer", "analyst", "admin"):
             cls.passwords[role] = token_urlsafe(24)
-            cls.secrets[role] = pyotp.random_base32() if role != "viewer" else None
+            cls.secrets[role] = pyotp.random_base32()
             op = create_operator("api_test_" + role, cls.passwords[role], role=role, totp_secret=cls.secrets[role], db_path=cls.db_path)
             cls.ids[role] = op["id"]
             cls.tokens[role] = create_session(op["id"], db_path=cls.db_path)
