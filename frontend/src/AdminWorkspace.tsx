@@ -45,7 +45,10 @@ export function AdminWorkspace({ username }: { username: string }) {
     } catch { setError('Unable to load administration data. Retry the connection.'); }
     finally { setLoading(false); }
   }, []);
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void refresh(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [refresh]);
   const filtered = useMemo(() => accounts.filter(a => a.username.toLowerCase().includes(query.toLowerCase()) && (roleFilter === 'all' || a.role === roleFilter) && (statusFilter === 'all' || accountStatus(a) === statusFilter)).sort((a,b) => sort === 'name' ? a.username.localeCompare(b.username) : b.created_at.localeCompare(a.created_at)), [accounts, query, roleFilter, statusFilter, sort]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / 10));
   const currentPage = Math.min(page, pageCount - 1);
