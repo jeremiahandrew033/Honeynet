@@ -146,8 +146,8 @@ def create_operator(
 
 
 def enrollment_required(role, totp_enabled, required=False):
-    """Normal privileged accounts require a verified factor; demo roles remain isolated."""
-    return bool(required or (not DEMO_MODE and role in ('admin', 'analyst') and not totp_enabled))
+    """All normal accounts require a verified factor; demo roles remain isolated."""
+    return bool(required or (not DEMO_MODE and not totp_enabled))
 
 
 def authenticate_operator(
