@@ -729,7 +729,7 @@ def render_overview() -> None:
             df_alt = pd.DataFrame(recent_alerts)[
                 ["alert_type", "severity", "session_id", "source_ip", "timestamp"]
             ].copy()
-            df_alt.rename(
+            df_alt = df_alt.rename(
                 columns={
                     "alert_type": "Rule Type",
                     "severity": "Severity",
@@ -737,7 +737,6 @@ def render_overview() -> None:
                     "source_ip": "Source IP",
                     "timestamp": "Timestamp",
                 },
-                inplace=True,
             )
             st.dataframe(df_alt, use_container_width=True, hide_index=True)
         else:
