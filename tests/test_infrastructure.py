@@ -73,12 +73,15 @@ class TestInfrastructure(unittest.TestCase):
             split_database(self.source,self.dest)
             init_runtime()
             self.assertEqual(auth_db_path(),self.dest)
-            create_operator("runtime_viewer","test-only-password",role="viewer",db_path=self.source)
-            self.assertTrue(authenticate_operator("runtime_viewer","test-only-password",db_path=self.source)[0])
+            secret = pyotp.random_base32()
+            create_operator("runtime_viewer","test-only-password",role="viewer",totp_secret=secret,db_path=self.source)
+            with patch("src.mfa.time", return_value=1800000000):
+                self.assertTrue(authenticate_operator("runtime_viewer","test-only-password",totp_code=pyotp.TOTP(secret).at(1800000000),db_path=self.source)[0])
             from src import api
             from fastapi.testclient import TestClient
             with patch.object(api,"DB_PATH",self.source), TestClient(api.app) as client:
-                response = client.post("/api/auth/login",json={"username":"runtime_viewer","password":"test-only-password"})
+                with patch("src.mfa.time", return_value=1800000030):
+                    response = client.post("/api/auth/login",json={"username":"runtime_viewer","password":"test-only-password","totp_code":pyotp.TOTP(secret).at(1800000030)})
                 self.assertEqual(response.status_code,200,response.text)
                 self.assertEqual(client.get("/api/overview",headers={"X-CSRF-Token":response.json()["csrf_token"]}).status_code,200)
             with closing(get_connection(self.source)) as conn:
