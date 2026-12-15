@@ -106,7 +106,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   const mlAvailable = healthData?.ml_model.status === 'Available';
   const logAvailable = healthData?.ingestion.status === 'Available';
   const hmacAvailable = healthData?.hmac_key.status === 'Available';
-  const systemHealthy = Boolean(dbOnline && mlAvailable);
+  const systemHealthy = Boolean(dbOnline && mlAvailable && logAvailable && hmacAvailable);
 
   const uniqueSensors = Array.from(
     new Set([
@@ -129,7 +129,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   // Chronological events (filtered)
   const filteredEvents = events
     .filter((e) => terminalFilterType === 'ALL' || e.event_type === terminalFilterType)
-    .filter((e) => !terminalSearchIp || e.source_ip.includes(terminalSearchIp.trim()));
+    .filter((e) => !terminalSearchIp || (e.source_ip ?? '').includes(terminalSearchIp.trim()));
 
   return (
     <div className="blackgrid-shell">
@@ -154,7 +154,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
                   <div className="hud-stat-value" style={{ color: '#00D9FF' }}>
                     <AnimatedCounter value={overview?.metrics.total_events ?? 0} />
                   </div>
-                  <div className="hud-stat-sub">Verified Cowrie</div>
+                  <div className="hud-stat-sub">Recorded Cowrie events</div>
                 </div>
                 <div className="hud-stat-cell">
                   <div className="hud-stat-label">SESSIONS</div>
@@ -353,7 +353,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
                   </div>
                   <div className="hud-kv-row">
                     <span style={{ color: '#8CA6B8' }}>CLASSIFICATION</span>
-                    <span className={`badge badge-${(sessionDetail.session.predicted_label || 'benign').toLowerCase()}`}>
+                    <span className={`badge badge-${(sessionDetail.session.predicted_label || 'unclassified').toLowerCase()}`}>
                       {sessionDetail.session.predicted_label || 'UNCLASSIFIED'}{sessionDetail.session.ml_review_required === 1 ? ' · REVIEW' : ''}
                     </span>
                   </div>
@@ -371,10 +371,10 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
                   </div>
 
                   <div className="mono" style={{ marginTop: '10px', marginBottom: '5px', color: '#8CA6B8', fontSize: '9.5px' }}>
-                    SESSION EVENTS ({sessionDetail.events.length})
+                    LOADED SESSION EVENTS ({sessionDetail.events.length})
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', maxHeight: '150px', overflowY: 'auto' }}>
-                    {sessionDetail.events.map((ev) => (
+                    {[...sessionDetail.events].sort((a, b) => (a.timestamp ?? '').localeCompare(b.timestamp ?? '') || a.id - b.id).map((ev) => (
                       <div
                         key={ev.id}
                         className="mono"
@@ -413,7 +413,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
                 unclassified={unclassifiedCount}
               />
               <div className="mono" style={{ fontSize: '9px', color: '#526B7D', marginTop: '8px', borderTop: '1px solid rgba(0, 217, 255, 0.1)', paddingTop: '5px' }}>
-                NOTE: Random Forest tree vote ratio (uncalibrated heuristic score).
+                NOTE: Random Forest decision scores are uncalibrated, not attack probabilities.
               </div>
             </HudPanel>
 
