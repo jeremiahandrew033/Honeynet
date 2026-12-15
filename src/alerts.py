@@ -174,6 +174,7 @@ def process_alerts_for_sessions(
     thresholds: Optional[Dict[str, Any]] = None,
     *,
     target_session_ids: Optional[Iterable[str]] = None,
+    require_model: bool = False,
 ) -> Dict[str, int]:
     """Classify unclassified/updated sessions and insert alerts with deduplication.
 
@@ -190,7 +191,12 @@ def process_alerts_for_sessions(
         try:
             model = load_model(target_model)
         except Exception as exc:
+            if require_model:
+                raise
             logger.warning("Could not load ML model from %s: %s; ML rules skipped", target_model, exc)
+
+    if require_model and model is None:
+        raise RuntimeError('Verified model unavailable during detection pass')
 
     conn = get_connection(target_db)
     try:
