@@ -51,6 +51,12 @@ services:
       COWRIE_LOG_PATH: /app/logs/cowrie.json
       HONEYPOT_MODEL_PATH: /app/models/model.joblib
       HONEYNET_MODEL_VERIFY_KEY_PATH: /app/model-trust/model.joblib.pub
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3))['database_online'] is True"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     ports:
       - "127.0.0.1:8000:8000"
 
@@ -73,7 +79,8 @@ services:
     ports:
       - "127.0.0.1:5173:8080"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
   # 4. Streamlit SOC Console (Fallback / Secondary Interface)
   dashboard:
