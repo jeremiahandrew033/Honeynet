@@ -227,6 +227,11 @@ def process_alerts_for_sessions(
                         ml_result = predict_session(s, model=model)
                     except (ValueError, TypeError, OverflowError):
                         logger.warning('Skipping invalid ML input; deterministic rules remain active')
+                if ml_result is None:
+                    cursor.execute(
+                        "UPDATE sessions SET predicted_label=NULL, ml_score=NULL, ml_review_required=1, ml_review_reasons=? WHERE session_id=?",
+                        (json.dumps(["Model unavailable or input rejected"]), session_id),
+                    )
                 if ml_result is not None:
                     pred_label = ml_result["predicted_label"]
                     score = ml_result["model_score"]

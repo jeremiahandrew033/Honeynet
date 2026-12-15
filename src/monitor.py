@@ -5,6 +5,9 @@ import hashlib
 import json
 from contextlib import closing
 import logging
+import math
+import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 import time
 from typing import Any, Dict, Optional, Union
@@ -59,7 +62,31 @@ def save_detection_checkpoint(db_path, watermark, token):
         conn.commit()
 
 
+@contextmanager
+def pipeline_lock(db_path):
+    # Separate SQLite lock database: OS releases the transaction on process exit.
+    lock_path = str(Path(db_path).resolve()) + '.monitor-lock.sqlite3'
+    with closing(sqlite3.connect(lock_path, timeout=0)) as lock:
+        try:
+            lock.execute('BEGIN EXCLUSIVE')
+        except sqlite3.OperationalError as exc:
+            raise RuntimeError('Cannot acquire monitor lock; another pass may be active') from exc
+        try:
+            yield
+        finally:
+            lock.rollback()
+
+
 def run_pipeline_pass(
+    log_path=None, db_path=None, hmac_key_path=None, model_path=None, *, incremental=False,
+):
+    target_db = Path(db_path) if db_path is not None else DB_PATH
+    target_db.parent.mkdir(parents=True, exist_ok=True)
+    with pipeline_lock(target_db):
+        return _run_pipeline_pass(log_path, db_path, hmac_key_path, model_path, incremental=incremental)
+
+
+def _run_pipeline_pass(
     log_path: Optional[Union[str, Path]] = None,
     db_path: Optional[Union[str, Path]] = None,
     hmac_key_path: Optional[Union[str, Path]] = None,
@@ -146,6 +173,10 @@ def run_continuous_daemon(
     or periodically at interval_sec. Can be bounded by max_passes for unit testing.
     Returns total passes completed.
     """
+    if not math.isfinite(interval_sec) or interval_sec <= 0:
+        raise ValueError('Monitor interval must be finite and positive')
+    if max_passes is not None and max_passes <= 0:
+        return 0
     logger.info("Starting continuous monitor daemon (interval=%.1fs)", interval_sec)
     passes_completed = 0
     try:
@@ -187,6 +218,8 @@ def main() -> None:
     parser.add_argument("--model-path", type=str, default=None, help="Path to ML model file")
     parser.add_argument("--key-path", type=str, default=None, help="Path to HMAC key file")
     args = parser.parse_args()
+    if not math.isfinite(args.interval) or args.interval <= 0:
+        parser.error('--interval must be finite and positive')
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -205,6 +238,7 @@ def main() -> None:
             db_path=args.db_path,
             hmac_key_path=args.key_path,
             model_path=args.model_path,
+            incremental=args.incremental,
         )
         print("\n--- Pipeline Pass Summary ---")
         for k, v in summary.items():
