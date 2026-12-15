@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import json
 import logging
+import math
 from pathlib import Path
 import re
 from typing import Dict, List, Optional, Union
@@ -34,8 +35,9 @@ def _parse_iso_timestamp(ts_str: Optional[str]) -> Optional[datetime]:
     try:
         # Normalize trailing Z to +00:00 for fromisoformat compatibility
         clean_ts = ts_str.replace("Z", "+00:00")
-        return datetime.fromisoformat(clean_ts)
-    except (ValueError, TypeError):
+        parsed = datetime.fromisoformat(clean_ts)
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+    except (ValueError, TypeError, AttributeError):
         return None
 
 
@@ -82,6 +84,9 @@ def calculate_session_features(events: List[Dict]) -> Dict:
         except (json.JSONDecodeError, TypeError):
             payload = {}
 
+        if not isinstance(payload, dict):
+            payload = {}
+
         if protocol == "ssh" and payload.get("protocol"):
             protocol = str(payload.get("protocol"))
 
@@ -96,7 +101,7 @@ def calculate_session_features(events: List[Dict]) -> Dict:
             if raw_duration is not None:
                 try:
                     dur_val = float(raw_duration)
-                    if dur_val >= 0:
+                    if math.isfinite(dur_val) and dur_val >= 0:
                         explicit_duration = dur_val
                 except (ValueError, TypeError):
                     pass
@@ -115,7 +120,7 @@ def calculate_session_features(events: List[Dict]) -> Dict:
         elif event_type in ("cowrie.command.input", "cowrie.command.failed"):
             commands_count += 1
             cmd_input = payload.get("input") or ""
-            if cmd_input:
+            if isinstance(cmd_input, str) and cmd_input:
                 if SUSPICIOUS_TOOLS_PATTERN.search(cmd_input):
                     has_suspicious_tool = 1
                 if RECON_COMMANDS_PATTERN.search(cmd_input):
