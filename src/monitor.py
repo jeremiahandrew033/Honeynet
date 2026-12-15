@@ -109,9 +109,12 @@ def run_pipeline_pass(
         db_path=target_db,
         model_path=target_model,
         **({"target_session_ids": selected} if selected is not None else {}),
+        **({"require_model": True} if incremental and checkpoint_safe and json.loads(token)["model"] != "missing" else {}),
     )
     if incremental and checkpoint_safe:
-        save_detection_checkpoint(target_db, watermark, token)
+        _, _, current_token, current_safe = detection_plan(target_db, target_model)
+        if current_safe and current_token == token:
+            save_detection_checkpoint(target_db, watermark, token)
     logger.info(
         "Alert processing completed: %d sessions classified, %d alerts generated",
         alert_summary["sessions_classified"],
