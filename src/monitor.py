@@ -5,6 +5,7 @@ import hashlib
 import json
 from contextlib import closing
 import logging
+import math
 from pathlib import Path
 import time
 from typing import Any, Dict, Optional, Union
@@ -146,6 +147,10 @@ def run_continuous_daemon(
     or periodically at interval_sec. Can be bounded by max_passes for unit testing.
     Returns total passes completed.
     """
+    if not math.isfinite(interval_sec) or interval_sec <= 0:
+        raise ValueError('Monitor interval must be finite and positive')
+    if max_passes is not None and max_passes <= 0:
+        return 0
     logger.info("Starting continuous monitor daemon (interval=%.1fs)", interval_sec)
     passes_completed = 0
     try:
@@ -187,6 +192,8 @@ def main() -> None:
     parser.add_argument("--model-path", type=str, default=None, help="Path to ML model file")
     parser.add_argument("--key-path", type=str, default=None, help="Path to HMAC key file")
     args = parser.parse_args()
+    if not math.isfinite(args.interval) or args.interval <= 0:
+        parser.error('--interval must be finite and positive')
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -205,6 +212,7 @@ def main() -> None:
             db_path=args.db_path,
             hmac_key_path=args.key_path,
             model_path=args.model_path,
+            incremental=args.incremental,
         )
         print("\n--- Pipeline Pass Summary ---")
         for k, v in summary.items():
