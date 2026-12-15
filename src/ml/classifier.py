@@ -13,6 +13,7 @@ NOT calibrated real-world probabilities of maliciousness.
 
 import json
 import io
+from functools import lru_cache
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
@@ -126,9 +127,15 @@ def load_model(model_path: Optional[Union[str, Path]] = None) -> RandomForestCla
         raise FileNotFoundError(f"Model file does not exist at {target_path}")
 
     artifact, _ = verified_model_bytes(target_path)
+    return _deserialize_verified_model(artifact)
+
+
+@lru_cache(maxsize=1)
+def _deserialize_verified_model(artifact: bytes) -> RandomForestClassifier:
+    """Reuse deserialization only after the caller verifies the exact bytes."""
     clf = joblib.load(io.BytesIO(artifact))
     if not isinstance(clf, RandomForestClassifier):
-        raise TypeError(f"Loaded object from {target_path} is not a RandomForestClassifier")
+        raise TypeError("Verified artifact is not a RandomForestClassifier")
     return clf
 
 
