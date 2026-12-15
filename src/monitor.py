@@ -6,6 +6,8 @@ import json
 from contextlib import closing
 import logging
 import math
+import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 import time
 from typing import Any, Dict, Optional, Union
@@ -60,7 +62,31 @@ def save_detection_checkpoint(db_path, watermark, token):
         conn.commit()
 
 
+@contextmanager
+def pipeline_lock(db_path):
+    # Separate SQLite lock database: OS releases the transaction on process exit.
+    lock_path = str(Path(db_path).resolve()) + '.monitor-lock.sqlite3'
+    with closing(sqlite3.connect(lock_path, timeout=0)) as lock:
+        try:
+            lock.execute('BEGIN EXCLUSIVE')
+        except sqlite3.OperationalError as exc:
+            raise RuntimeError('Cannot acquire monitor lock; another pass may be active') from exc
+        try:
+            yield
+        finally:
+            lock.rollback()
+
+
 def run_pipeline_pass(
+    log_path=None, db_path=None, hmac_key_path=None, model_path=None, *, incremental=False,
+):
+    target_db = Path(db_path) if db_path is not None else DB_PATH
+    target_db.parent.mkdir(parents=True, exist_ok=True)
+    with pipeline_lock(target_db):
+        return _run_pipeline_pass(log_path, db_path, hmac_key_path, model_path, incremental=incremental)
+
+
+def _run_pipeline_pass(
     log_path: Optional[Union[str, Path]] = None,
     db_path: Optional[Union[str, Path]] = None,
     hmac_key_path: Optional[Union[str, Path]] = None,
