@@ -1,6 +1,7 @@
 """Local opt-in viewer registration and privilege-boundary regressions."""
 
 import os
+import pyotp
 import tempfile
 import unittest
 from pathlib import Path
@@ -60,6 +61,17 @@ class TestViewerRegistration(unittest.TestCase):
         self.assertEqual(login.status_code, 200)
         self.assertEqual(login.json()["operator"]["role"], "viewer")
         self.assertNotIn("token", login.json())
+        headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+        self.assertTrue(login.json()["operator"]["must_enroll_totp"])
+        self.assertEqual(self.client.get("/api/overview", headers=headers).status_code, 403)
+        begin = self.client.post("/api/auth/totp/begin", headers=headers, json={"password": self.payload["password"]})
+        self.assertEqual(begin.status_code, 200)
+        secret = begin.json()["secret"]
+        with patch("src.mfa.time", return_value=1800000000):
+            self.assertEqual(self.client.post("/api/auth/totp/confirm", headers=headers, json={"code": pyotp.TOTP(secret).at(1800000000)}).status_code, 200)
+        with patch("src.mfa.time", return_value=1800000030):
+            login = self.client.post("/api/auth/login", json={**self.payload, "totp_code": pyotp.TOTP(secret).at(1800000030)})
+        self.assertEqual(login.status_code, 200)
         headers = {"X-CSRF-Token": login.json()["csrf_token"]}
         self.assertEqual(self.client.get("/api/overview", headers=headers).status_code, 200)
         for path in ("/api/events", "/api/admin/operators"):

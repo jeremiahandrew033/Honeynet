@@ -230,7 +230,10 @@ class TestAuthenticationAndRBAC(unittest.TestCase):
     def test_role_enforcement_on_admin_endpoint(self) -> None:
         """Verify non-admin roles receive 403 Forbidden on administrative endpoints."""
         # 1. Login as viewer
-        viewer_token = create_session(self.viewer["id"], db_path=self.db_path)
+        import pyotp
+        enrolled_viewer = create_operator("enrolled_viewer", "test-password-only", role="viewer",
+                                          totp_secret=pyotp.random_base32(), db_path=self.db_path)
+        viewer_token = create_session(enrolled_viewer["id"], db_path=self.db_path)
 
         # Mock DB_PATH in api module for test database
         import src.api

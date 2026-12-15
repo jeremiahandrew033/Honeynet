@@ -35,6 +35,7 @@ from src.demo_data import demo_accounts
 from database import get_connection, init_db, auth_db_path, init_auth_db
 from src.auth import (
     authenticate_operator,
+    enrollment_required,
     create_operator,
     hash_password,
     create_session,
@@ -956,9 +957,7 @@ def api_admin_list_operators(_admin: Dict[str, Any] = Depends(require_role("admi
         )
         rows = [dict(row) for row in cur.fetchall()]
         for row in rows:
-            row["must_enroll_totp"] = bool(row["must_enroll_totp"] or (
-                not DEMO_MODE and row["role"] in ("admin", "analyst") and not row["totp_enabled"]
-            ))
+            row["must_enroll_totp"] = enrollment_required(row["role"], row["totp_enabled"], row["must_enroll_totp"])
         return rows
     finally:
         conn.close()

@@ -3,9 +3,10 @@
 from datetime import datetime, timezone
 import json
 import logging
+import math
 from pathlib import Path
 import re
-from typing import Dict, List, Optional, Union
+from typing import Dict, Iterable, List, Optional, Union
 
 from config import DB_PATH
 from database import get_connection, init_db
@@ -34,8 +35,9 @@ def _parse_iso_timestamp(ts_str: Optional[str]) -> Optional[datetime]:
     try:
         # Normalize trailing Z to +00:00 for fromisoformat compatibility
         clean_ts = ts_str.replace("Z", "+00:00")
-        return datetime.fromisoformat(clean_ts)
-    except (ValueError, TypeError):
+        parsed = datetime.fromisoformat(clean_ts)
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+    except (ValueError, TypeError, AttributeError):
         return None
 
 
@@ -82,6 +84,9 @@ def calculate_session_features(events: List[Dict]) -> Dict:
         except (json.JSONDecodeError, TypeError):
             payload = {}
 
+        if not isinstance(payload, dict):
+            payload = {}
+
         if protocol == "ssh" and payload.get("protocol"):
             protocol = str(payload.get("protocol"))
 
@@ -96,7 +101,7 @@ def calculate_session_features(events: List[Dict]) -> Dict:
             if raw_duration is not None:
                 try:
                     dur_val = float(raw_duration)
-                    if dur_val >= 0:
+                    if math.isfinite(dur_val) and dur_val >= 0:
                         explicit_duration = dur_val
                 except (ValueError, TypeError):
                     pass
@@ -115,7 +120,7 @@ def calculate_session_features(events: List[Dict]) -> Dict:
         elif event_type in ("cowrie.command.input", "cowrie.command.failed"):
             commands_count += 1
             cmd_input = payload.get("input") or ""
-            if cmd_input:
+            if isinstance(cmd_input, str) and cmd_input:
                 if SUSPICIOUS_TOOLS_PATTERN.search(cmd_input):
                     has_suspicious_tool = 1
                 if RECON_COMMANDS_PATTERN.search(cmd_input):
@@ -172,6 +177,8 @@ def calculate_session_features(events: List[Dict]) -> Dict:
 def reconstruct_sessions(
     db_path: Optional[Union[str, Path]] = None,
     target_session_id: Optional[str] = None,
+    *,
+    target_session_ids: Optional[Iterable[str]] = None,
 ) -> int:
     """Reconstruct sessions deterministically from deduplicated raw_events.
 
@@ -181,6 +188,8 @@ def reconstruct_sessions(
     Returns:
         int: Number of sessions reconstructed and updated.
     """
+    if target_session_id is not None and target_session_ids is not None:
+        raise ValueError('Specify one session selection method')
     target_db = Path(db_path) if db_path is not None else DB_PATH
     init_db(target_db)
 
@@ -189,7 +198,9 @@ def reconstruct_sessions(
         cursor = conn.cursor()
 
         # Step 1: Identify all distinct session IDs to process (ignoring 'unknown')
-        if target_session_id:
+        if target_session_ids is not None:
+            session_ids = list(dict.fromkeys(s for s in target_session_ids if s and s != 'unknown'))
+        elif target_session_id:
             if target_session_id == "unknown":
                 return 0
             session_ids = [target_session_id]

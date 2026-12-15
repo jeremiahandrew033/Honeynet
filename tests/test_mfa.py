@@ -59,8 +59,8 @@ class TestMFA(unittest.TestCase):
         self.assertEqual(len(set(codes)), 8)
         return secret, codes
 
-    def test_privileged_accounts_restricted_until_verified_enrollment(self):
-        for role in ("admin", "analyst"):
+    def test_operational_accounts_restricted_until_verified_enrollment(self):
+        for role in ("admin", "analyst", "viewer"):
             with self.subTest(role=role):
                 name = "required_" + role
                 account = self.provision(name, role)
@@ -129,8 +129,8 @@ class TestMFA(unittest.TestCase):
         self.assertEqual(self.login("rotate_factor", old_codes[0]).status_code,401)
         self.assertTrue(self.login("rotate_factor", codes[0]).json()["operator"]["must_enroll_totp"])
 
-    def test_viewer_password_only_remains_allowed(self):
+    def test_viewer_password_only_requires_enrollment(self):
         self.provision("optional_viewer", "viewer")
         response = self.login("optional_viewer")
-        self.assertFalse(response.json()["operator"]["must_enroll_totp"])
-        self.assertEqual(self.client.get("/api/overview", headers=self.headers(response)).status_code,200)
+        self.assertTrue(response.json()["operator"]["must_enroll_totp"])
+        self.assertEqual(self.client.get("/api/overview", headers=self.headers(response)).status_code,403)

@@ -2,7 +2,7 @@
 
 Evaluates security rules against reconstructed sessions:
   - ML Malicious: Score >= ALERT_ML_MALICIOUS_THRESHOLD -> CRITICAL
-  - ML Suspicious: ALERT_ML_SUSPICIOUS_MIN_THRESHOLD <= Score < ALERT_ML_MALICIOUS_THRESHOLD -> WARNING
+  - ML Suspicious: Score >= ALERT_ML_SUSPICIOUS_MIN_THRESHOLD -> WARNING
   - Brute Force: login_attempts >= ALERT_LOGIN_ATTEMPTS_THRESHOLD -> HIGH
   - Unauthorized Command: commands_count > ALERT_COMMANDS_THRESHOLD -> HIGH
   - Download Attempt: downloads_count > ALERT_DOWNLOADS_THRESHOLD -> CRITICAL
@@ -16,7 +16,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Union
 
 from config import (
     ALERT_COMMANDS_THRESHOLD,
@@ -92,8 +92,8 @@ def evaluate_session_alerts(
                 "timestamp": timestamp,
             })
 
-        # ML Suspicious Alert: predicted SUSPICIOUS and score in [40%, 75%)
-        elif pred_label == "SUSPICIOUS" and cfg["ml_suspicious_min"] <= ml_score < cfg["ml_malicious"]:
+        # ML Suspicious Alert: predicted SUSPICIOUS and score meets suspicious threshold
+        elif pred_label == "SUSPICIOUS" and ml_score >= cfg["ml_suspicious_min"]:
             fingerprint = generate_alert_fingerprint(session_id, "ml_suspicious_session")
             alerts.append({
                 "alert_type": "ml_suspicious_session",
@@ -107,7 +107,6 @@ def evaluate_session_alerts(
                     "uncalibrated_model_score": round(ml_score, 4),
                     "score_type": "uncalibrated_decision_score",
                     "threshold_min": cfg["ml_suspicious_min"],
-                    "threshold_max": cfg["ml_malicious"],
                 }),
                 "timestamp": timestamp,
             })
@@ -173,6 +172,9 @@ def process_alerts_for_sessions(
     db_path: Optional[Union[str, Path]] = None,
     model_path: Optional[Union[str, Path]] = None,
     thresholds: Optional[Dict[str, Any]] = None,
+    *,
+    target_session_ids: Optional[Iterable[str]] = None,
+    require_model: bool = False,
 ) -> Dict[str, int]:
     """Classify unclassified/updated sessions and insert alerts with deduplication.
 
@@ -189,13 +191,25 @@ def process_alerts_for_sessions(
         try:
             model = load_model(target_model)
         except Exception as exc:
+            if require_model:
+                raise
             logger.warning("Could not load ML model from %s: %s; ML rules skipped", target_model, exc)
+
+    if require_model and model is None:
+        raise RuntimeError('Verified model unavailable during detection pass')
 
     conn = get_connection(target_db)
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM sessions;")
-        sessions = [dict(row) for row in cursor.fetchall()]
+        if target_session_ids is None:
+            cursor.execute("SELECT * FROM sessions;")
+            sessions = [dict(row) for row in cursor.fetchall()]
+        else:
+            sessions = []
+            for session_id in dict.fromkeys(target_session_ids):
+                row = cursor.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+                if row is not None:
+                    sessions.append(dict(row))
 
         sessions_classified = 0
         alerts_created = 0
@@ -213,6 +227,11 @@ def process_alerts_for_sessions(
                         ml_result = predict_session(s, model=model)
                     except (ValueError, TypeError, OverflowError):
                         logger.warning('Skipping invalid ML input; deterministic rules remain active')
+                if ml_result is None:
+                    cursor.execute(
+                        "UPDATE sessions SET predicted_label=NULL, ml_score=NULL, ml_review_required=1, ml_review_reasons=? WHERE session_id=?",
+                        (json.dumps(["Model unavailable or input rejected"]), session_id),
+                    )
                 if ml_result is not None:
                     pred_label = ml_result["predicted_label"]
                     score = ml_result["model_score"]
@@ -232,6 +251,7 @@ def process_alerts_for_sessions(
 
                 for alt in candidate_alerts:
                     evidence = json.loads(alt['details'])
+                    evidence["evidence_type"] = "model_decision" if alt["alert_type"].startswith("ml_") else "observed_behavior"
                     evidence['policy_revision'] = active_policy['revision']
                     evidence['explicit_threshold_override'] = bool(thresholds)
                     alt['details'] = json.dumps(evidence)

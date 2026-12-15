@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { lazy, Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import {
   ShieldAlert,
   Eye,
@@ -41,13 +41,13 @@ import {
 import { LoginView, StartupScreen, DemoBanner } from './LoginView';
 import type { DemoAccount } from './LoginView';
 import type { OperatorIdentity } from './api';
-import { AccountSecurity } from './AccountSecurity';
+
 import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
-import { BlackgridWorkspace } from './BlackgridWorkspace';
-import { ViewerExperience } from './ViewerExperience';
-import { AdminWorkspace } from './AdminWorkspace';
-import { AlertWorkspace } from './AlertWorkspace';
-import { CommandPalette } from './CommandPalette';
+
+
+
+
+
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { motionTokens, pageVariants } from './motion';
 import type {
@@ -71,7 +71,18 @@ import {
   ZAxis,
 } from 'recharts';
 
+const BlackgridWorkspace = lazy(() => import('./BlackgridWorkspace').then(module => ({ default: module.BlackgridWorkspace })));
+const ViewerExperience = lazy(() => import('./ViewerExperience').then(module => ({ default: module.ViewerExperience })));
+const AdminWorkspace = lazy(() => import('./AdminWorkspace').then(module => ({ default: module.AdminWorkspace })));
+const AlertWorkspace = lazy(() => import('./AlertWorkspace').then(module => ({ default: module.AlertWorkspace })));
+const CommandPalette = lazy(() => import('./CommandPalette').then(module => ({ default: module.CommandPalette })));
+const AccountSecurity = lazy(() => import('./AccountSecurity').then(module => ({ default: module.AccountSecurity })));
+
 export function App() {
+  return <Suspense fallback={<StartupScreen />}><WorkspaceApp /></Suspense>;
+}
+
+function WorkspaceApp() {
   const prefersReduced = useReducedMotion();
   const [operator, setOperator] = useState<OperatorIdentity | null>(null);
   const [securityOpen, setSecurityOpen] = useState(false);

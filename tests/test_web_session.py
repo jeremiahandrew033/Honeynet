@@ -1,4 +1,5 @@
 """Operational cookie transport, CSRF and demo separation regression tests."""
+import pyotp
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,12 +23,16 @@ class TestWebSession(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
         self.payload = {"username": "cookie_viewer", "password": "sample-only-password"}
-        create_operator(**self.payload, role="viewer", db_path=self.path)
+        self.secret = pyotp.random_base32()
+        self.login_time = 1800000000
+        create_operator(**self.payload, role="viewer", totp_secret=self.secret, db_path=self.path)
         self.client = TestClient(api.app, base_url="http://127.0.0.1:5173")
         self.addCleanup(self.client.close)
 
     def login(self):
-        result = self.client.post("/api/auth/login", json=self.payload)
+        self.login_time += 30
+        with patch("src.mfa.time", return_value=self.login_time):
+            result = self.client.post("/api/auth/login", json={**self.payload, "totp_code": pyotp.TOTP(self.secret).at(self.login_time)})
         self.assertEqual(result.status_code, 200)
         self.assertNotIn("token", result.json())
         return result
