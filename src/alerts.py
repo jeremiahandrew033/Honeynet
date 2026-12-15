@@ -2,7 +2,7 @@
 
 Evaluates security rules against reconstructed sessions:
   - ML Malicious: Score >= ALERT_ML_MALICIOUS_THRESHOLD -> CRITICAL
-  - ML Suspicious: ALERT_ML_SUSPICIOUS_MIN_THRESHOLD <= Score < ALERT_ML_MALICIOUS_THRESHOLD -> WARNING
+  - ML Suspicious: Score >= ALERT_ML_SUSPICIOUS_MIN_THRESHOLD -> WARNING
   - Brute Force: login_attempts >= ALERT_LOGIN_ATTEMPTS_THRESHOLD -> HIGH
   - Unauthorized Command: commands_count > ALERT_COMMANDS_THRESHOLD -> HIGH
   - Download Attempt: downloads_count > ALERT_DOWNLOADS_THRESHOLD -> CRITICAL
@@ -92,8 +92,8 @@ def evaluate_session_alerts(
                 "timestamp": timestamp,
             })
 
-        # ML Suspicious Alert: predicted SUSPICIOUS and score in [40%, 75%)
-        elif pred_label == "SUSPICIOUS" and cfg["ml_suspicious_min"] <= ml_score < cfg["ml_malicious"]:
+        # ML Suspicious Alert: predicted SUSPICIOUS and score meets suspicious threshold
+        elif pred_label == "SUSPICIOUS" and ml_score >= cfg["ml_suspicious_min"]:
             fingerprint = generate_alert_fingerprint(session_id, "ml_suspicious_session")
             alerts.append({
                 "alert_type": "ml_suspicious_session",
@@ -107,7 +107,6 @@ def evaluate_session_alerts(
                     "uncalibrated_model_score": round(ml_score, 4),
                     "score_type": "uncalibrated_decision_score",
                     "threshold_min": cfg["ml_suspicious_min"],
-                    "threshold_max": cfg["ml_malicious"],
                 }),
                 "timestamp": timestamp,
             })
@@ -241,6 +240,7 @@ def process_alerts_for_sessions(
 
                 for alt in candidate_alerts:
                     evidence = json.loads(alt['details'])
+                    evidence["evidence_type"] = "model_decision" if alt["alert_type"].startswith("ml_") else "observed_behavior"
                     evidence['policy_revision'] = active_policy['revision']
                     evidence['explicit_threshold_override'] = bool(thresholds)
                     alt['details'] = json.dumps(evidence)
