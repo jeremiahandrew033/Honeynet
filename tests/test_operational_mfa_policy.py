@@ -19,3 +19,19 @@ class OperationalMfaPolicyTests(unittest.TestCase):
                 with self.subTest(role=role):
                     self.assertFalse(enrollment_required(role, False))
                     self.assertTrue(enrollment_required(role, False, True))
+
+    def test_enrollment_policy_matrix(self):
+        for demo in (False, True):
+            with patch('src.auth.DEMO_MODE', demo):
+                for role in ('viewer', 'analyst', 'admin'):
+                    for enrolled in (False, True):
+                        for recovery_required in (False, True):
+                            with self.subTest(demo=demo, role=role, enrolled=enrolled,
+                                              recovery_required=recovery_required):
+                                if recovery_required:
+                                    expected = True
+                                elif demo:
+                                    expected = False
+                                else:
+                                    expected = not enrolled
+                                self.assertIs(enrollment_required(role, enrolled, recovery_required), expected)
