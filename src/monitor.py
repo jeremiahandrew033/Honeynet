@@ -1,13 +1,18 @@
 """Safe, single-pass monitor connecting ingestion, reconstruction, ML, and alerting."""
 
 import argparse
+import hashlib
+import json
+from contextlib import closing
 import logging
 from pathlib import Path
 import time
 from typing import Any, Dict, Optional, Union
 
 from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH, MODEL_PATH
-from database import init_db
+from database import init_db, get_connection
+from src.soc_operations import policy
+from src.ml.artifact_security import verified_model_bytes, ModelIntegrityError
 from src.alerts import process_alerts_for_sessions
 from src.ingestion import ingest_cowrie_logs
 from src.session_builder import reconstruct_sessions
@@ -15,11 +20,51 @@ from src.session_builder import reconstruct_sessions
 logger = logging.getLogger("honeynet.monitor")
 
 
+CHECKPOINT_KEY = "detection_checkpoint_v1"
+
+
+def detection_plan(db_path, model_path):
+    """Snapshot the event watermark and detection inputs before processing."""
+    model_token = "missing"
+    if model_path.exists():
+        try:
+            artifact, metadata = verified_model_bytes(model_path)
+            model_token = hashlib.sha256(artifact + metadata).hexdigest()
+        except ModelIntegrityError:
+            model_token = None  # Retry full processing while trust is unavailable.
+    with closing(get_connection(db_path)) as conn:
+        conn.execute("BEGIN")
+        watermark = conn.execute("SELECT COALESCE(MAX(id), 0) FROM raw_events").fetchone()[0]
+        token = json.dumps({"policy": policy(conn), "model": model_token}, sort_keys=True)
+        row = conn.execute("SELECT value FROM system_state WHERE key = ?", (CHECKPOINT_KEY,)).fetchone()
+        try:
+            previous = json.loads(row[0]) if row else {}
+            offset = int(previous.get("watermark", -1))
+            same = previous.get("token") == token and 0 <= offset <= watermark
+        except (ValueError, TypeError, AttributeError):
+            same = False
+        selected = None
+        if same and model_token is not None:
+            selected = [r[0] for r in conn.execute(
+                "SELECT DISTINCT session_id FROM raw_events WHERE id > ? AND id <= ? AND session_id != 'unknown'",
+                (offset, watermark))]
+        return selected, watermark, token, model_token is not None
+
+
+def save_detection_checkpoint(db_path, watermark, token):
+    with closing(get_connection(db_path)) as conn:
+        conn.execute("""INSERT INTO system_state(key,value,updated_at) VALUES(?,?,datetime('now','utc'))
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+            (CHECKPOINT_KEY, json.dumps({"watermark": watermark, "token": token})))
+        conn.commit()
+
+
 def run_pipeline_pass(
     log_path: Optional[Union[str, Path]] = None,
     db_path: Optional[Union[str, Path]] = None,
     hmac_key_path: Optional[Union[str, Path]] = None,
     model_path: Optional[Union[str, Path]] = None,
+    *, incremental: bool = False,
 ) -> Dict[str, Any]:
     """Execute exactly one complete, safe local processing pass in strict order:
 
@@ -53,14 +98,20 @@ def run_pipeline_pass(
     )
 
     # Step 2: Reconstruct sessions from raw_events
-    sessions_reconstructed = reconstruct_sessions(db_path=target_db)
+    selected = None
+    if incremental:
+        selected, watermark, token, checkpoint_safe = detection_plan(target_db, target_model)
+    sessions_reconstructed = reconstruct_sessions(db_path=target_db, **({"target_session_ids": selected} if selected is not None else {}))
     logger.info("Session reconstruction completed: %d sessions updated", sessions_reconstructed)
 
     # Step 3 & 4: Classify sessions and generate alerts
     alert_summary = process_alerts_for_sessions(
         db_path=target_db,
         model_path=target_model,
+        **({"target_session_ids": selected} if selected is not None else {}),
     )
+    if incremental and checkpoint_safe:
+        save_detection_checkpoint(target_db, watermark, token)
     logger.info(
         "Alert processing completed: %d sessions classified, %d alerts generated",
         alert_summary["sessions_classified"],
@@ -84,6 +135,7 @@ def run_continuous_daemon(
     db_path: Optional[Union[str, Path]] = None,
     hmac_key_path: Optional[Union[str, Path]] = None,
     model_path: Optional[Union[str, Path]] = None,
+    *, incremental: bool = False,
 ) -> int:
     """Run pipeline passes in a continuous daemon loop.
 
@@ -101,6 +153,7 @@ def run_continuous_daemon(
                     db_path=db_path,
                     hmac_key_path=hmac_key_path,
                     model_path=model_path,
+                    **({"incremental": True} if incremental else {}),
                 )
                 if summary["events_inserted"] > 0:
                     logger.info("Daemon processed %d new events", summary["events_inserted"])
@@ -124,6 +177,7 @@ def main() -> None:
         description="Run Intelligent Honeypot processing pipeline (single-pass or continuous daemon)."
     )
     parser.add_argument("--daemon", action="store_true", help="Run continuously as a monitoring daemon")
+    parser.add_argument("--incremental", action="store_true", help="Opt in to checkpointed detection (single monitor only)")
     parser.add_argument("--interval", type=float, default=3.0, help="Poll interval in seconds for daemon mode")
     parser.add_argument("--log-path", type=str, default=None, help="Path to Cowrie JSON log")
     parser.add_argument("--db-path", type=str, default=None, help="Path to SQLite database")
@@ -140,6 +194,7 @@ def main() -> None:
             db_path=args.db_path,
             hmac_key_path=args.key_path,
             model_path=args.model_path,
+            incremental=args.incremental,
         )
     else:
         summary = run_pipeline_pass(
