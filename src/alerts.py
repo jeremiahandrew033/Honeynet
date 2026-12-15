@@ -16,7 +16,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Union
 
 from config import (
     ALERT_COMMANDS_THRESHOLD,
@@ -173,6 +173,8 @@ def process_alerts_for_sessions(
     db_path: Optional[Union[str, Path]] = None,
     model_path: Optional[Union[str, Path]] = None,
     thresholds: Optional[Dict[str, Any]] = None,
+    *,
+    target_session_ids: Optional[Iterable[str]] = None,
 ) -> Dict[str, int]:
     """Classify unclassified/updated sessions and insert alerts with deduplication.
 
@@ -194,8 +196,15 @@ def process_alerts_for_sessions(
     conn = get_connection(target_db)
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM sessions;")
-        sessions = [dict(row) for row in cursor.fetchall()]
+        if target_session_ids is None:
+            cursor.execute("SELECT * FROM sessions;")
+            sessions = [dict(row) for row in cursor.fetchall()]
+        else:
+            sessions = []
+            for session_id in dict.fromkeys(target_session_ids):
+                row = cursor.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+                if row is not None:
+                    sessions.append(dict(row))
 
         sessions_classified = 0
         alerts_created = 0
