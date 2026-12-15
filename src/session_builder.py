@@ -6,7 +6,7 @@ import logging
 import math
 from pathlib import Path
 import re
-from typing import Dict, List, Optional, Union
+from typing import Dict, Iterable, List, Optional, Union
 
 from config import DB_PATH
 from database import get_connection, init_db
@@ -177,6 +177,8 @@ def calculate_session_features(events: List[Dict]) -> Dict:
 def reconstruct_sessions(
     db_path: Optional[Union[str, Path]] = None,
     target_session_id: Optional[str] = None,
+    *,
+    target_session_ids: Optional[Iterable[str]] = None,
 ) -> int:
     """Reconstruct sessions deterministically from deduplicated raw_events.
 
@@ -186,6 +188,8 @@ def reconstruct_sessions(
     Returns:
         int: Number of sessions reconstructed and updated.
     """
+    if target_session_id is not None and target_session_ids is not None:
+        raise ValueError('Specify one session selection method')
     target_db = Path(db_path) if db_path is not None else DB_PATH
     init_db(target_db)
 
@@ -194,7 +198,9 @@ def reconstruct_sessions(
         cursor = conn.cursor()
 
         # Step 1: Identify all distinct session IDs to process (ignoring 'unknown')
-        if target_session_id:
+        if target_session_ids is not None:
+            session_ids = list(dict.fromkeys(s for s in target_session_ids if s and s != 'unknown'))
+        elif target_session_id:
             if target_session_id == "unknown":
                 return 0
             session_ids = [target_session_id]
