@@ -188,7 +188,6 @@ export function LandingPage() {
       <SiteHeader activeSection={activeSection} />
       <main id="main" tabIndex={-1}>
       <section className="hero section-shell" aria-labelledby="hero-title">
-        <NetworkScene />
         <OptionalHeroVideo/>
         <div className="hero-copy">
           <motion.div initial={reduced?false:{opacity:.82,y:6}} animate={{opacity:1,y:0}} transition={{duration:.42}}>
@@ -212,6 +211,7 @@ export function LandingPage() {
             <span>Sample data · No sign-in required</span>
           </div>
         </div>
+        <NetworkScene />
         <a className="scroll-cue" href="#platform" aria-label="Scroll to platform capabilities"><span>SCROLL TO EXPLORE</span><ArrowDown size={16} aria-hidden="true"/></a>
       </section>
 

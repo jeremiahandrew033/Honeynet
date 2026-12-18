@@ -78,7 +78,8 @@ def main():
                     assert page.locator(".cap-art[data-story-state=static]").count() == 3
                     expect(page.get_by_role("button",name="Replay illustrative pipeline")).not_to_be_visible()
                     expect(page.locator(".network-motion-control")).not_to_be_visible()
-                    assert page.locator("[data-pulse]").evaluate_all("(nodes) => nodes.every(n => n.getAttribute('opacity') === '0')")
+                    expect(page.get_by_role("img", name=re.compile("Sample session"))).to_be_visible()
+                    assert page.locator(".network-scene").evaluate("el => !el.getAnimations({subtree:true}).length")
                     menu = page.locator("#main-navigation")
                     toggle = page.get_by_role("button", name="Open menu")
                     if width <= 880:
@@ -169,18 +170,26 @@ def main():
                 page.mouse.move(bounds["x"]+bounds["width"]*.68,bounds["y"]+bounds["height"]*.48)
                 expect(scene).to_have_attribute("data-pointer","active")
                 page.wait_for_function("""() => {const t=document.querySelector('.network-mesh').getAttribute('transform');return t && t!=='translate(0.00 0.00)';}""")
-                page.get_by_role("button",name="Pause network motion").click()
+                page.get_by_role("button",name="Pause sample session").click()
                 expect(scene).to_have_attribute("data-motion","static")
-                assert page.locator("[data-pulse]").evaluate_all("(nodes) => nodes.every(n => n.getAttribute('opacity') === '0')")
-                page.get_by_role("button",name="Resume network motion").click()
+                assert scene.evaluate("""el => {
+                    const animations = el.getAnimations({subtree:true}).filter(a => a instanceof CSSAnimation);
+                    return animations.length > 0 && animations.every(a => a.playState === 'paused');
+                }"""), "Pause must freeze the diagram and caption together"
+                page.get_by_role("button",name="Resume sample session").click()
                 expect(scene).to_have_attribute("data-motion","running")
                 page.mouse.move(5,5)
                 expect(scene).to_have_attribute("data-motion","idle",timeout=6500)
-                page.get_by_role("button",name="Pause network motion").click()
-                page.get_by_role("button",name="Resume network motion").click()
+                expect(scene).to_contain_text("Session ready for review")
+                page.get_by_role("button",name="Replay sample session").click()
                 expect(scene).to_have_attribute("data-motion","running")
                 page.locator("#demo").scroll_into_view_if_needed()
                 expect(scene).to_have_attribute("data-motion","idle",timeout=5000)
+                # Data saver takes priority over desktop autoplay and manual playback.
+                page.add_init_script("Object.defineProperty(navigator, 'connection', {value: Object.assign(new EventTarget(), {saveData:true})})")
+                page.reload(wait_until="networkidle")
+                expect(scene).to_have_attribute("data-playback","static")
+                expect(page.locator(".network-motion-control")).not_to_be_visible()
                 # A fresh document avoids prior scrolling consuming the one-shot entrances.
                 page.close()
                 page=browser.new_page(viewport={"width":1440,"height":900},reduced_motion="no-preference")
@@ -295,7 +304,10 @@ def main():
                 page.on("request",lambda request: mobile_requests.append(request.url))
                 page.goto(URL,wait_until="networkidle")
                 expect(page.locator(".network-scene")).to_have_attribute("data-motion","static")
-                expect(page.locator(".network-motion-control")).not_to_be_visible()
+                page.get_by_role("button",name="Play sample session").tap()
+                expect(page.locator(".network-scene")).to_have_attribute("data-motion","running")
+                page.get_by_role("button",name="Pause sample session").tap()
+                expect(page.locator(".network-scene")).to_have_attribute("data-playback","paused")
                 assert page.evaluate("matchMedia('(pointer: coarse)').matches")
                 assert page.evaluate("getComputedStyle(document.querySelector('.site-header')).backdropFilter")=="none"
                 page.get_by_role("link",name="Try the demo",exact=True).tap()
