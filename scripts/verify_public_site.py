@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs" / "screenshots"
 URL = "http://127.0.0.1:4173"
-HEADING = "Observe the threat. Understand the attack."
+HEADING = "From first login to last command."
 
 
 def main():
@@ -45,8 +45,9 @@ def main():
                     page.on("request",lambda request: requests.append(request.url))
                     page.on("pageerror",lambda error: errors.append(str(error)))
                     page.goto(URL,wait_until="networkidle")
-                    expect(page.get_by_role("heading",level=1)).to_contain_text("Observe the threat.")
-                    expect(page.get_by_role("heading",level=1)).to_contain_text("Understand the attack.")
+                    expect(page.get_by_role("heading", level=1)).to_have_accessible_name(HEADING)
+                    expect(page.locator(".site-header .signin-link")).to_be_visible()
+                    expect(page.locator(".hero-footnote")).to_contain_text("No sign-in required")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     if width >= 1100:
                         assert page.evaluate("""() => Array.from(document.querySelectorAll(".hero-line")).every(line => line.getBoundingClientRect().height <= parseFloat(getComputedStyle(line).lineHeight)*1.2 && line.scrollWidth <= line.clientWidth+1)"""), f"Desktop hero headline wraps at {width}px"
@@ -78,21 +79,43 @@ def main():
                     expect(page.get_by_role("button",name="Replay illustrative pipeline")).not_to_be_visible()
                     expect(page.locator(".network-motion-control")).not_to_be_visible()
                     assert page.locator("[data-pulse]").evaluate_all("(nodes) => nodes.every(n => n.getAttribute('opacity') === '0')")
-                    if width <= 720:
-                        toggle = page.get_by_role("button",name="Open menu")
+                    menu = page.locator("#main-navigation")
+                    toggle = page.get_by_role("button", name="Open menu")
+                    if width <= 880:
                         toggle.focus()
                         page.keyboard.press("Enter")
-                        expect(page.get_by_role("navigation",name="Mobile navigation")).to_be_visible()
+                        expect(menu.get_by_role("link", name="Platform", exact=True)).to_be_focused()
                         page.keyboard.press("Escape")
                         expect(toggle).to_be_focused()
-                        expect(page.get_by_role("navigation",name="Mobile navigation")).to_have_count(0)
-                        expect(page.locator("#main-navigation")).not_to_be_visible()
+                        expect(menu).not_to_be_visible()
+                        toggle.click()
+                        page.locator(".hero-footnote").click()
+                        expect(menu).not_to_be_visible()
+                    for label, target in [
+                        ("Platform", "platform"), ("How it works", "how-it-works"),
+                        ("Demo", "demo"), ("BLACKGRID", "blackgrid"), ("About", "about"),
+                    ]:
+                        if width <= 880:
+                            toggle.click()
+                            expect(page.get_by_role("navigation", name="Mobile navigation")).to_be_visible()
+                        link = menu.get_by_role("link", name=label, exact=True)
+                        expect(link).to_have_attribute("href", "#" + target)
+                        link.click()
+                        expect(page.locator("#" + target)).to_be_focused()
+                        expect(menu.locator('[aria-current="location"]')).to_have_attribute("href", "#" + target)
+                        assert page.locator("#" + target).evaluate(
+                            "(el) => el.getBoundingClientRect().top >= document.querySelector('.site-header').getBoundingClientRect().bottom - 1"
+                        ), f"Header obscures {target} at {width}px"
+                        if width <= 880:
+                            expect(menu).not_to_be_visible()
+                    page.get_by_role("banner").get_by_role("link", name="Honeynet home").click()
+                    expect(menu.locator('[aria-current="location"]')).to_have_count(0)
                     page.get_by_role("link",name="Skip to content").focus()
                     page.keyboard.press("Enter")
                     expect(page.locator("main")).to_be_focused()
-                    page.get_by_role("link",name="Discover platform",exact=True).click()
-                    assert page.url.endswith("#platform")
-                    page.get_by_role("link",name="Explore interactive demo",exact=True).click()
+                    page.get_by_role("link",name="See how it works",exact=True).click()
+                    assert page.url.endswith("#how-it-works")
+                    page.get_by_role("link",name="Try the demo",exact=True).click()
                     expect(page.get_by_text("SYNTHETIC DEMONSTRATION",exact=True)).to_be_visible()
                     page.get_by_label("Filter example events").select_option("RECONNAISSANCE")
                     expect(page.get_by_role("heading",name="Service discovery sequence",exact=True)).to_be_visible()
@@ -241,7 +264,7 @@ def main():
                 page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
                 progress=page.locator(".reading-progress span")
                 expect(progress).to_have_attribute("data-progress","0.0000")
-                cta=page.get_by_role("link",name="Explore interactive demo",exact=True)
+                cta=page.get_by_role("link",name="Try the demo",exact=True)
                 cta.hover(position={"x":20,"y":20})
                 expect(cta).to_have_attribute("data-micro-active","true")
                 assert cta.evaluate("(el)=>Boolean(el.style.getPropertyValue('--micro-dx'))")
@@ -275,7 +298,7 @@ def main():
                 expect(page.locator(".network-motion-control")).not_to_be_visible()
                 assert page.evaluate("matchMedia('(pointer: coarse)').matches")
                 assert page.evaluate("getComputedStyle(document.querySelector('.site-header')).backdropFilter")=="none"
-                page.get_by_role("link",name="Explore interactive demo",exact=True).tap()
+                page.get_by_role("link",name="Try the demo",exact=True).tap()
                 simulation=page.locator(".observation-simulator")
                 simulation.get_by_role("button",name="Run simulation",exact=True).tap()
                 expect(simulation).to_have_attribute("data-simulation-state","running")

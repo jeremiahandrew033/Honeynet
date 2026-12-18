@@ -5,7 +5,7 @@ import { NetworkScene } from './NetworkScene';
 import { CapabilityArt, PipelineVisual } from './StoryVisuals';
 import { ObservationSimulator } from './ObservationSimulator';
 import { BlackgridShowcase } from './BlackgridShowcase';
-import { useSiteMicroInteractions } from './SiteMicroInteractions';
+import { navigation, useSiteMicroInteractions, type Section } from './SiteMicroInteractions';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Activity,
@@ -92,17 +92,92 @@ function Eyebrow({ children }: { children: ReactNode }) {
   return <div className="eyebrow"><span className="eyebrow-line" />{children}</div>;
 }
 
+function SiteHeader({ activeSection }: { activeSection: Section }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    menu.current?.querySelector('a')?.focus({ preventScroll: true });
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+        menuButton.current?.focus({ preventScroll: true });
+      }
+    }
+
+    function dismissOutside({ target }: Event) {
+      if (target instanceof Node && !menu.current?.contains(target) && !menuButton.current?.contains(target)) {
+        setMenuOpen(false);
+      }
+    }
+
+    const desktop = window.matchMedia('(width > 880px)');
+    const close = () => setMenuOpen(false);
+    desktop.addEventListener('change', close);
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('focusin', dismissOutside);
+    document.addEventListener('pointerdown', dismissOutside);
+    return () => {
+      desktop.removeEventListener('change', close);
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('focusin', dismissOutside);
+      document.removeEventListener('pointerdown', dismissOutside);
+    };
+  }, [menuOpen]);
+
+  return (
+    <header className="site-header">
+      <div className="reading-progress" aria-hidden="true"><span /></div>
+      <div className="header-inner section-shell">
+        <Wordmark />
+        <nav
+          id="main-navigation"
+          ref={menu}
+          className={menuOpen ? 'desktop-nav nav-open' : 'desktop-nav'}
+          aria-label={menuOpen ? 'Mobile navigation' : 'Main navigation'}
+        >
+          {navigation.map(({ id, label }) => (
+            <a
+              key={id}
+              href={'#' + id}
+              aria-current={activeSection === id ? 'location' : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
+              {label}
+            </a>
+          ))}
+        </nav>
+        <a className="signin-link" href={siteConfig.signIn ?? siteConfig.repository}>
+          {siteConfig.signIn ? 'Sign in' : 'GitHub'}
+          <ArrowUpRight size={16} aria-hidden="true" />
+        </a>
+        <button
+          ref={menuButton}
+          type="button"
+          aria-controls="main-navigation"
+          className="menu-toggle"
+          aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(open => !open)}
+        >
+          {menuOpen ? <X /> : <Menu />}
+        </button>
+      </div>
+    </header>
+  );
+}
+
 export function LandingPage() {
   const [activeEvent, setActiveEvent] = useState(sampleEvents[0]);
-  const [menuOpen, setMenuOpen] = useState(false);
   const siteRoot=useRef<HTMLDivElement>(null);
   const activeSection=useSiteMicroInteractions(siteRoot);
   const [filter,setFilter]=useState('All events');
   const [reviewed,setReviewed]=useState<string[]>([]);
   const [demoRevision,setDemoRevision]=useState(0);
-  const menuButton=useRef<HTMLButtonElement>(null);
   const visibleEvents=sampleEvents.filter(e=>filter==='All events'||e.type===filter);
-  useEffect(()=>{if(!menuOpen)return;document.querySelector<HTMLAnchorElement>('#main-navigation a')?.focus();const close=(e:KeyboardEvent)=>{if(e.key==='Escape'){setMenuOpen(false);menuButton.current?.focus();}};window.addEventListener('keydown',close);const mq=window.matchMedia('(min-width:721px)');const resize=()=>{if(mq.matches)setMenuOpen(false);};mq.addEventListener('change',resize);return()=>{window.removeEventListener('keydown',close);mq.removeEventListener('change',resize)};},[menuOpen]);
   const reduced = useReducedMotion();
   const revealTransition = reduced ? { duration: 0 } : undefined;
 
@@ -110,39 +185,32 @@ export function LandingPage() {
   return (
     <div ref={siteRoot} id="top" className="public-redesign"><a href="#main" className="skip-link">Skip to content</a>
       <div className="site-backdrop" aria-hidden="true"><span className="backdrop-glow glow-a" /><span className="backdrop-glow glow-b" /></div>
-      <header className="site-header">
-        <div className="reading-progress" aria-hidden="true"><span/></div>
-        <div className="header-inner">
-          <Wordmark />
-          <nav id="main-navigation" className={`desktop-nav ${menuOpen ? 'nav-open' : ''}`} aria-label={menuOpen?"Mobile navigation":"Main navigation"}>
-            <a href="#platform" aria-current={activeSection==='platform'?'location':undefined} onClick={() => setMenuOpen(false)}>Platform</a>
-            <a href="#about" aria-current={activeSection==='about'?'location':undefined} onClick={() => setMenuOpen(false)}>About</a>
-            {siteConfig.signIn?<a className="mobile-signin" href={siteConfig.signIn}>Sign in <ArrowUpRight size={14} aria-hidden="true"/></a>:<span className="mobile-signin">Sign in · not configured</span>}
-          </nav>
-          {siteConfig.signIn?<a className="signin-link" href={siteConfig.signIn}>Sign in <ArrowUpRight size={14} aria-hidden="true"/></a>:<span className="signin-link">Sign in · not configured</span>}
-          <button ref={menuButton} type="button" aria-controls="main-navigation" className="menu-toggle" aria-label={menuOpen ? 'Close menu' : 'Open menu'} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X /> : <Menu />}</button>
-        </div>
-      </header>
+      <SiteHeader activeSection={activeSection} />
       <main id="main" tabIndex={-1}>
       <section className="hero section-shell" aria-labelledby="hero-title">
         <NetworkScene />
         <OptionalHeroVideo/>
         <div className="hero-copy">
           <motion.div initial={reduced?false:{opacity:.82,y:6}} animate={{opacity:1,y:0}} transition={{duration:.42}}>
-            <Eyebrow>INTELLIGENT THREAT OBSERVATION</Eyebrow>
+            <Eyebrow>SSH &amp; TELNET HONEYPOTS</Eyebrow>
           </motion.div>
           <h1 id="hero-title">
-            <motion.span className="hero-line hero-line-first" initial={reduced?false:{opacity:.78,y:10}} animate={{opacity:1,y:0}} transition={{duration:.55,delay:reduced?0:.12,ease:'easeOut'}}>Observe the threat.</motion.span><br />
-            <motion.span className="hero-line hero-line-accent" initial={reduced?false:{opacity:.78,y:10}} animate={{opacity:1,y:0}} transition={{duration:.55,delay:reduced?0:.25,ease:'easeOut'}}>Understand the attack.</motion.span>
+            <motion.span className="hero-line hero-line-first" initial={reduced?false:{opacity:.78,y:10}} animate={{opacity:1,y:0}} transition={{duration:.55,delay:reduced?0:.12,ease:'easeOut'}}>From first login</motion.span><br />
+            <motion.span className="hero-line hero-line-accent" initial={reduced?false:{opacity:.78,y:10}} animate={{opacity:1,y:0}} transition={{duration:.55,delay:reduced?0:.25,ease:'easeOut'}}>to last command.</motion.span>
           </h1>
           <motion.p className="hero-description" initial={reduced?false:{opacity:.85,y:6}} animate={{opacity:1,y:0}} transition={{duration:reduced?0:.48,delay:reduced?0:.38}}>
-            Transform suspicious network activity into actionable security intelligence with intelligent honeypots and behavioral analytics.
+            Honeynet groups login attempts and shell commands on a decoy server into a timeline you can investigate.
           </motion.p>
-          <motion.div className="hero-actions" initial={false} animate={{opacity:1}} transition={{duration:0}}>
-            <a className="button button-primary magnetic-cta" href="#demo"><span className="magnetic-content">Explore interactive demo <ArrowRight size={16} aria-hidden="true"/></span></a>
-            <a className="button button-quiet magnetic-cta" href="#platform"><span className="magnetic-content">Discover platform <ArrowDown size={15} aria-hidden="true"/></span></a>
-          </motion.div>
-          <div className="hero-footnote"><span className="footnote-mark"><ShieldCheck size={14} /></span><span>Illustrative product experience</span><i /> <span>No live telemetry</span></div>
+          <div className="hero-actions">
+            <a className="button button-primary magnetic-cta" href="#demo"><span className="magnetic-content">Try the demo <ArrowRight size={16} aria-hidden="true"/></span></a>
+            <a className="button button-quiet magnetic-cta" href="#how-it-works">
+              <span className="magnetic-content">See how it works <ArrowDown size={15} aria-hidden="true" /></span>
+            </a>
+          </div>
+          <div className="hero-footnote">
+            <ShieldCheck size={15} aria-hidden="true" />
+            <span>Sample data · No sign-in required</span>
+          </div>
         </div>
         <a className="scroll-cue" href="#platform" aria-label="Scroll to platform capabilities"><span>SCROLL TO EXPLORE</span><ArrowDown size={16} aria-hidden="true"/></a>
       </section>
@@ -199,7 +267,7 @@ export function LandingPage() {
         </div>
       </section>
 
-      <section id="how-it-works" className="pipeline-section section-shell section-space">
+      <section tabIndex={-1} id="how-it-works" className="pipeline-section section-shell section-space">
         <motion.div className="section-heading centered-heading" variants={sectionReveal} initial={false} whileInView={reduced?undefined:"visible"} viewport={{ once: true, amount: 0.3 }}>
           <Eyebrow>FROM SIGNAL TO CONTEXT</Eyebrow><h2>Make the path <span>visible.</span></h2><p>A simple view of how an observation can become an investigation.</p>
         </motion.div>
@@ -288,7 +356,7 @@ export function LandingPage() {
 
       </main>
       <footer className="site-footer section-shell">
-        <div className="footer-main"><Wordmark /><p>Observe the threat.<br />Understand the attack.<br />{siteConfig.signIn?<a href={siteConfig.signIn}>Sign in to BLACKGRID</a>:<span>Sign-in URL not configured.</span>}</p></div>
+        <div className="footer-main"><Wordmark /><p>Observe the threat.<br />Understand the attack.<br />{siteConfig.signIn?<a href={siteConfig.signIn}>Sign in to BLACKGRID</a>:<a href="#demo">Explore the demo</a>}</p></div>
         <div className="footer-links"><a href="#platform">Platform</a><a href="#about">About</a><a href="#blackgrid">BLACKGRID</a><a href="#open-source">Engineering</a></div>
         <div className="footer-bottom"><span>© HONEYNET · PRODUCT DEMO</span><span>ALL EXAMPLE ACTIVITY IS SYNTHETIC <i>·</i> NOT LIVE MONITORING</span><a href="#top" className="back-top">BACK TO TOP <ArrowUpRight size={13} /></a></div>
       </footer>
