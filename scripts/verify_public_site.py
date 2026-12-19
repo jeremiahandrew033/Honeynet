@@ -71,7 +71,7 @@ def main():
                         const c=lum(root.color),d=lum(root.backgroundColor);
                         return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5 && (Math.max(c,d)+.05)/(Math.min(c,d)+.05)>=4.5;
                     }"""), "Primary button or base text contrast below 4.5:1"
-                    assert page.evaluate("getComputedStyle(document.querySelector('.trace')).animationName") == "none"
+                    assert page.evaluate("getComputedStyle(document.querySelector('.cap-flow')).animationName") == "none"
                     assert page.locator("video").count() == 0
                     expect(page.locator(".network-scene")).to_have_attribute("data-motion","static")
                     expect(page.locator(".story-pipeline")).to_have_attribute("data-story-state","static")
@@ -116,19 +116,37 @@ def main():
                     expect(page.locator("main")).to_be_focused()
                     page.get_by_role("link",name="See how it works",exact=True).click()
                     assert page.url.endswith("#how-it-works")
+                    # The selected moment must carry through from the platform to the demo.
+                    timeline = page.get_by_role("group", name="Session timeline")
+                    page.get_by_role("link", name="Follow the commands").click()
+                    expect(timeline.get_by_role("button", name=re.compile("Identity and host"))).to_have_attribute("aria-pressed", "true")
+                    timeline.get_by_role("button", name=re.compile("Session closed")).click()
+                    page.get_by_role("link", name="Review this event").click()
+                    expect(page.locator(".event-detail h3")).to_have_text("Quick disconnect")
+                    page.get_by_role("button", name="Reset demo").click()
                     page.get_by_role("link",name="Try the demo",exact=True).click()
                     expect(page.get_by_text("SYNTHETIC DEMONSTRATION",exact=True)).to_be_visible()
                     page.get_by_label("Filter example events").select_option("RECONNAISSANCE")
                     expect(page.get_by_role("heading",name="Service discovery sequence",exact=True)).to_be_visible()
                     simulation=page.locator(".observation-simulator")
                     expect(simulation).to_have_attribute("data-simulation-state","ready")
+                    expect(simulation.get_by_text("What pattern stands out?", exact=True)).to_be_visible()
                     simulation.get_by_role("button",name="Run simulation",exact=True).click()
                     expect(simulation).to_have_attribute("data-simulation-state","complete")
                     expect(simulation.locator(".observation-step[data-state=complete]")).to_have_count(5)
-                    expect(simulation.get_by_text("Review the sequence; ordinary discovery can look similar.",exact=True)).to_be_visible()
+                    expect(simulation.get_by_text("Routine checks can look like reconnaissance.",exact=True)).to_be_visible()
                     expect(simulation.locator("progress")).to_have_attribute("value","5")
                     page.get_by_role("button",name="Mark reviewed").click()
                     expect(page.get_by_role("status")).to_have_text("1 of 3 examples reviewed")
+                    page.get_by_role("button", name="Next event").click()
+                    expect(page.get_by_label("Filter example events")).to_have_value("All events")
+                    expect(page.locator(".event-detail h3")).to_have_text("Quick disconnect")
+                    expect(page.locator(".event-detail h3")).to_be_focused()
+                    page.get_by_role("button", name="Mark reviewed").click()
+                    page.get_by_role("button", name="Next event").click()
+                    page.get_by_role("button", name="Mark reviewed").click()
+                    expect(page.get_by_role("status")).to_have_text("3 of 3 examples reviewed")
+                    expect(page.get_by_role("link", name="Explore BLACKGRID")).to_have_attribute("href", "#blackgrid")
                     page.get_by_role("button",name="Reset demo").click()
                     expect(page.get_by_role("status")).to_have_text("0 of 3 examples reviewed")
                     expect(simulation).to_have_attribute("data-simulation-state","ready")
@@ -136,10 +154,14 @@ def main():
                     # Keyboard/pointer view selection, real-image fallback, and mobile layout.
                     showcase=page.locator(".blackgrid-showcase")
                     selector=showcase.get_by_role("group",name="BLACKGRID product views")
+                    if not list((dist / "images").glob("blackgrid*")):
+                        expect(showcase.locator(".tour-metrics")).to_contain_text("Failed logins")
                     expect(selector.get_by_role("button",name="Threat Monitoring")).to_have_attribute("aria-pressed","true")
                     selector.get_by_role("button",name="Investigations").focus()
                     page.keyboard.press("Enter")
                     expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","investigations")
+                    if not list((dist / "images").glob("blackgrid-investigations.*")):
+                        expect(showcase.locator(".tour-trace li")).to_have_count(3)
                     expect(selector.get_by_role("button",name="Investigations")).to_have_attribute("aria-pressed","true")
                     showcase.get_by_role("button",name="Next product view").click()
                     expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","classifier")
@@ -148,8 +170,18 @@ def main():
                     showcase.get_by_role("button",name="Previous product view").click()
                     expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","classifier")
                     if not list((dist / "images").glob("blackgrid-classifier.*")):
-                        expect(showcase.locator(".showcase-capture")).to_have_attribute("data-image-state",re.compile("^(placeholder|unavailable)$"))
-                        expect(showcase.get_by_text("Visual placeholder · Not a deployed dashboard",exact=True)).to_be_visible()
+                        expect(showcase.locator(".showcase-capture")).to_have_attribute("data-image-state","sample")
+                        expect(showcase.get_by_text("Possible discovery",exact=True)).to_be_visible()
+                        expect(showcase.get_by_text("ILLUSTRATION",exact=True)).to_be_visible()
+                    question = page.locator("#about summary").nth(1)
+                    question.focus()
+                    page.keyboard.press("Enter")
+                    expect(page.locator("#about details").nth(1).locator("p")).to_be_visible()
+                    page.get_by_role("link",name="Research",exact=True).click()
+                    expect(page.locator("#open-source")).to_be_focused()
+                    expect(page.locator(".repo-link")).to_have_attribute("href","https://github.com/jeremiahandrew033/Honeynet")
+                    page.locator(".back-top").click()
+                    assert page.evaluate("scrollY === 0")
                     expect(showcase.locator(".showcase-perspective")).to_have_attribute("data-perspective","idle")
                     assert showcase.locator(".showcase-product-frame").evaluate("(el) => getComputedStyle(el).transform")=="none"
                     assert not any("/api/" in url or "/demo-api/" in url for url in requests), requests
@@ -229,7 +261,7 @@ def main():
                 simulation.get_by_role("button",name="Resume simulation",exact=True).click()
                 expect(simulation).to_have_attribute("data-simulation-state","complete",timeout=6000)
                 expect(simulation.locator(".observation-step[data-state=complete]")).to_have_count(5)
-                expect(simulation.get_by_text("Review the repeated-login pattern; intent is not established.",exact=True)).to_be_visible()
+                expect(simulation.get_by_text("Repeated failures alone cannot establish intent.",exact=True)).to_be_visible()
                 simulation.get_by_role("button",name="Replay simulation",exact=True).click()
                 expect(simulation).to_have_attribute("data-simulation-state","running")
                 page.locator("#platform").scroll_into_view_if_needed()
@@ -239,7 +271,7 @@ def main():
                 simulation.get_by_role("button",name="Run simulation",exact=True).click()
                 simulation.get_by_role("button",name="Show result",exact=True).click()
                 expect(simulation).to_have_attribute("data-simulation-state","complete")
-                expect(simulation.get_by_text("Review the deviation; an unusual request is not proof of an attack.",exact=True)).to_be_visible()
+                expect(simulation.get_by_text("A short visit alone cannot confirm automation.",exact=True)).to_be_visible()
                 simulation.get_by_role("button",name="Reset sequence",exact=True).click()
                 expect(simulation).to_have_attribute("data-simulation-state","ready")
                 simulation.get_by_role("button",name="Run simulation",exact=True).click()
@@ -270,7 +302,8 @@ def main():
                 assert showcase.locator(".showcase-product-frame").evaluate("(el) => getComputedStyle(el).transform")=="none"
                 # Stage 5: stable CTA hit targets and scroll-aware navigation.
                 page.emulate_media(reduced_motion="no-preference")
-                page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+                page.locator(".back-top").click()
+                expect(page.locator("#top")).to_be_focused()
                 progress=page.locator(".reading-progress span")
                 expect(progress).to_have_attribute("data-progress","0.0000")
                 cta=page.get_by_role("link",name="Try the demo",exact=True)
