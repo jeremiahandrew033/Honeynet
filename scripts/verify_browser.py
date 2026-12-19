@@ -81,7 +81,11 @@ finally:
                 for width,height in [(1920,1080),(1366,768),(390,844)]:
                     context = browser.new_context(viewport={"width":width,"height":height}, reduced_motion="reduce")
                     page = context.new_page()
-                    page.goto(URL+'/workspace.html')
+                    page.goto(URL)
+                    sign_in = page.get_by_role("banner").get_by_role("link", name="Sign in", exact=True)
+                    expect(sign_in).to_have_attribute("href", "/workspace.html")
+                    sign_in.click()
+                    expect(page).to_have_url(URL + "/workspace.html")
                     expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
                     expect(page.get_by_role("button",name="Fill Viewer credentials")).to_be_visible()
                     page.get_by_label('Username',exact=True).focus()

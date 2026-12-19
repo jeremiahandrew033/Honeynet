@@ -1,55 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { Activity, Check, CircleDot, Database, Fingerprint, Pause, Play, RotateCcw, Search, ShieldCheck, SkipForward } from 'lucide-react';
+import type { SampleEvent } from './sampleSession';
 
-type Event = {id:string;type:string;title:string;source:string};
 type Phase = 'ready'|'running'|'paused'|'complete';
 type Playback = {phase:Phase;completed:number};
 const STEP_MS=750;
 const steps = [
-  {title:'Observe',Icon:Activity},
-  {title:'Collect',Icon:Database},
-  {title:'Analyze',Icon:Fingerprint},
-  {title:'Prepare evidence',Icon:Search},
-  {title:'Analyst review',Icon:ShieldCheck},
+  {title:'Observe',Icon:Activity,prompt:'What did the decoy see?'},
+  {title:'Collect',Icon:Database,prompt:'Which records belong together?'},
+  {title:'Analyze',Icon:Fingerprint,prompt:'What pattern stands out?'},
+  {title:'Prepare evidence',Icon:Search,prompt:'What should you compare?'},
+  {title:'Analyst review',Icon:ShieldCheck,prompt:'What can you conclude?'},
 ] as const;
-
-// Fixed, illustrative sequences. These are not actual detection rules, commands,
-// model outputs, packet captures, or observed attacks.
-function scenario(event:Event):string[]{
-  const source='Synthetic interaction at '+event.source+'.';
-  switch(event.type){
-    case 'CREDENTIAL ATTEMPT':return [
-      source,
-      'Example authentication outcomes grouped into a sample session.',
-      'Repeated unsuccessful sign-ins form a possible credential-probing pattern.',
-      'Attach the example session context and authentication outcomes.',
-      'Review the repeated-login pattern; intent is not established.',
-    ];
-    case 'RECONNAISSANCE':return [
-      source,
-      'Example service-check observations grouped into a sequence.',
-      'Related discovery indicators form a possible reconnaissance pattern.',
-      'Attach the sample observation order and service-check context.',
-      'Review the sequence; ordinary discovery can look similar.',
-    ];
-    default:return [
-      source,
-      'Example request metadata organized into a sample session.',
-      'An unexpected request path is flagged as an illustrative deviation.',
-      'Attach the sample path context and recorded observation details.',
-      'Review the deviation; an unusual request is not proof of an attack.',
-    ];
-  }
-}
 
 const ready:Playback={phase:'ready',completed:0};
 const finished:Playback={phase:'complete',completed:steps.length};
 
-export function ObservationSimulator({event}:{event:Event}){
+export function ObservationSimulator({event}:{event:SampleEvent}){
   const root=useRef<HTMLElement>(null);
   const [playback,setPlayback]=useState<Playback>(ready);
   const [reduced,setReduced]=useState(()=>window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const messages=scenario(event);
+  const messages=event.steps;
   const running=playback.phase==='running';
   const complete=playback.phase==='complete';
   const paused=playback.phase==='paused';
@@ -102,16 +73,16 @@ export function ObservationSimulator({event}:{event:Event}){
   }
   const action=running?'Pause simulation':paused?'Resume simulation':complete?'Replay simulation':'Run simulation';
   const ActionIcon=running?Pause:complete?RotateCcw:Play;
-  const announcement=complete?'Simulation complete. Example evidence is ready for review. No threat has been confirmed.':
+  const announcement=complete?'Review complete. The evidence leaves one open question.':
     paused?'Simulation paused. Resume to continue.':
     running?steps[playback.completed].title+' — step '+(playback.completed+1)+' of '+steps.length+'.':
-    'Ready to simulate the selected sample.';
+    'Run the simulation to reveal the observations.';
 
   return <section ref={root} className="observation-simulator" aria-labelledby="observation-title" data-simulation-state={playback.phase}>
     <header className="observation-heading">
-      <div><p className="observation-kicker"><CircleDot size={13} aria-hidden="true"/> GUIDED SYNTHETIC SCENARIO</p>
-        <h3 id="observation-title">Follow the signal.</h3>
-        <p>Selected example: <strong>{event.title}</strong>. Run a scripted illustration of the observation workflow.</p>
+      <div><p className="observation-kicker"><CircleDot size={13} aria-hidden="true"/> GUIDED REVIEW</p>
+        <h3 id="observation-title">Trace the evidence</h3>
+        <p>Review <strong>{event.title.toLowerCase()}</strong> in five steps.</p>
       </div>
       <div className="observation-actions">
         <button type="button" className="button button-primary" onClick={play}><ActionIcon size={16} aria-hidden="true"/>{action}</button>
@@ -125,21 +96,20 @@ export function ObservationSimulator({event}:{event:Event}){
       <progress id="observation-progress" max={steps.length} value={playback.completed}/>
     </div>
     <ol className="observation-steps" aria-label="Illustrative observation stages">
-      {steps.map(({title,Icon},i)=>{
+      {steps.map(({title,Icon,prompt},i)=>{
         const done=i<playback.completed;
         const current=(running||paused)&&i===playback.completed;
         return <li key={title} className="observation-step" data-state={done?'complete':current?playback.phase:'pending'} aria-current={current?'step':undefined}>
           <span className="observation-node">{done?<Check size={19} aria-hidden="true"/>:<Icon size={19} aria-hidden="true"/>}</span>
-          <div className="observation-step-copy"><span className="observation-step-index">0{i+1} / {done?'COMPLETE':current?(running?'PROCESSING':'PAUSED'):'WAITING'}</span><h4>{title}</h4><p>{done||current?messages[i]:'Awaiting the preceding stage.'}</p></div>
+          <div className="observation-step-copy"><span className="observation-step-index">0{i+1} / {done?'COMPLETE':current?(running?'PROCESSING':'PAUSED'):'WAITING'}</span><h4>{title}</h4><p>{done || current ? messages[i] : prompt}</p></div>
         </li>;
       })}
     </ol>
     <div className="observation-outcome" data-complete={complete}>
       <ShieldCheck size={20} aria-hidden="true"/>
-      <div><strong>{complete?'Illustrative evidence ready for review':'Scripted observation only'}</strong>
+      <div><strong>{complete?'What would you check next?':'Sample review'}</strong>
       <p aria-live="polite" aria-atomic="true">{announcement}</p>
-      {complete&&<p>{messages[4]} The event can be marked reviewed separately in the example queue above.</p>}</div>
+      {complete&&<p>{event.question}</p>}</div>
     </div>
-    <p className="observation-disclaimer">This is a deterministic client-side animation, not an attack, actual threat detection, a model prediction or live monitoring. No requests or credentials are involved.</p>
   </section>;
 }

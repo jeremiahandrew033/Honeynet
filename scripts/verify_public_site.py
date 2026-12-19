@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs" / "screenshots"
 URL = "http://127.0.0.1:4173"
-HEADING = "Observe the threat. Understand the attack."
+HEADING = "From first login to last command."
 
 
 def main():
@@ -45,8 +45,9 @@ def main():
                     page.on("request",lambda request: requests.append(request.url))
                     page.on("pageerror",lambda error: errors.append(str(error)))
                     page.goto(URL,wait_until="networkidle")
-                    expect(page.get_by_role("heading",level=1)).to_contain_text("Observe the threat.")
-                    expect(page.get_by_role("heading",level=1)).to_contain_text("Understand the attack.")
+                    expect(page.get_by_role("heading", level=1)).to_have_accessible_name(HEADING)
+                    expect(page.locator(".site-header .signin-link")).to_be_visible()
+                    expect(page.locator(".hero-footnote")).to_contain_text("No sign-in required")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     if width >= 1100:
                         assert page.evaluate("""() => Array.from(document.querySelectorAll(".hero-line")).every(line => line.getBoundingClientRect().height <= parseFloat(getComputedStyle(line).lineHeight)*1.2 && line.scrollWidth <= line.clientWidth+1)"""), f"Desktop hero headline wraps at {width}px"
@@ -70,41 +71,82 @@ def main():
                         const c=lum(root.color),d=lum(root.backgroundColor);
                         return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5 && (Math.max(c,d)+.05)/(Math.min(c,d)+.05)>=4.5;
                     }"""), "Primary button or base text contrast below 4.5:1"
-                    assert page.evaluate("getComputedStyle(document.querySelector('.trace')).animationName") == "none"
+                    assert page.evaluate("getComputedStyle(document.querySelector('.cap-flow')).animationName") == "none"
                     assert page.locator("video").count() == 0
                     expect(page.locator(".network-scene")).to_have_attribute("data-motion","static")
                     expect(page.locator(".story-pipeline")).to_have_attribute("data-story-state","static")
                     assert page.locator(".cap-art[data-story-state=static]").count() == 3
                     expect(page.get_by_role("button",name="Replay illustrative pipeline")).not_to_be_visible()
                     expect(page.locator(".network-motion-control")).not_to_be_visible()
-                    assert page.locator("[data-pulse]").evaluate_all("(nodes) => nodes.every(n => n.getAttribute('opacity') === '0')")
-                    if width <= 720:
-                        toggle = page.get_by_role("button",name="Open menu")
+                    expect(page.get_by_role("img", name=re.compile("Sample session"))).to_be_visible()
+                    assert page.locator(".network-scene").evaluate("el => !el.getAnimations({subtree:true}).length")
+                    menu = page.locator("#main-navigation")
+                    toggle = page.get_by_role("button", name="Open menu")
+                    if width <= 880:
                         toggle.focus()
                         page.keyboard.press("Enter")
-                        expect(page.get_by_role("navigation",name="Mobile navigation")).to_be_visible()
+                        expect(menu.get_by_role("link", name="Platform", exact=True)).to_be_focused()
                         page.keyboard.press("Escape")
                         expect(toggle).to_be_focused()
-                        expect(page.get_by_role("navigation",name="Mobile navigation")).to_have_count(0)
-                        expect(page.locator("#main-navigation")).not_to_be_visible()
+                        expect(menu).not_to_be_visible()
+                        toggle.click()
+                        page.locator(".hero-footnote").click()
+                        expect(menu).not_to_be_visible()
+                    for label, target in [
+                        ("Platform", "platform"), ("How it works", "how-it-works"),
+                        ("Demo", "demo"), ("BLACKGRID", "blackgrid"), ("About", "about"),
+                    ]:
+                        if width <= 880:
+                            toggle.click()
+                            expect(page.get_by_role("navigation", name="Mobile navigation")).to_be_visible()
+                        link = menu.get_by_role("link", name=label, exact=True)
+                        expect(link).to_have_attribute("href", "#" + target)
+                        link.click()
+                        expect(page.locator("#" + target)).to_be_focused()
+                        expect(menu.locator('[aria-current="location"]')).to_have_attribute("href", "#" + target)
+                        assert page.locator("#" + target).evaluate(
+                            "(el) => el.getBoundingClientRect().top >= document.querySelector('.site-header').getBoundingClientRect().bottom - 1"
+                        ), f"Header obscures {target} at {width}px"
+                        if width <= 880:
+                            expect(menu).not_to_be_visible()
+                    page.get_by_role("banner").get_by_role("link", name="Honeynet home").click()
+                    expect(menu.locator('[aria-current="location"]')).to_have_count(0)
                     page.get_by_role("link",name="Skip to content").focus()
                     page.keyboard.press("Enter")
                     expect(page.locator("main")).to_be_focused()
-                    page.get_by_role("link",name="Discover platform",exact=True).click()
-                    assert page.url.endswith("#platform")
-                    page.get_by_role("link",name="Explore interactive demo",exact=True).click()
+                    page.get_by_role("link",name="See how it works",exact=True).click()
+                    assert page.url.endswith("#how-it-works")
+                    # The selected moment must carry through from the platform to the demo.
+                    timeline = page.get_by_role("group", name="Session timeline")
+                    page.get_by_role("link", name="Follow the commands").click()
+                    expect(timeline.get_by_role("button", name=re.compile("Identity and host"))).to_have_attribute("aria-pressed", "true")
+                    timeline.get_by_role("button", name=re.compile("Session closed")).click()
+                    page.get_by_role("link", name="Review this event").click()
+                    expect(page.locator(".event-detail h3")).to_have_text("Quick disconnect")
+                    page.get_by_role("button", name="Reset demo").click()
+                    page.get_by_role("link",name="Try the demo",exact=True).click()
                     expect(page.get_by_text("SYNTHETIC DEMONSTRATION",exact=True)).to_be_visible()
                     page.get_by_label("Filter example events").select_option("RECONNAISSANCE")
                     expect(page.get_by_role("heading",name="Service discovery sequence",exact=True)).to_be_visible()
                     simulation=page.locator(".observation-simulator")
                     expect(simulation).to_have_attribute("data-simulation-state","ready")
+                    expect(simulation.get_by_text("What pattern stands out?", exact=True)).to_be_visible()
                     simulation.get_by_role("button",name="Run simulation",exact=True).click()
                     expect(simulation).to_have_attribute("data-simulation-state","complete")
                     expect(simulation.locator(".observation-step[data-state=complete]")).to_have_count(5)
-                    expect(simulation.get_by_text("Review the sequence; ordinary discovery can look similar.",exact=True)).to_be_visible()
+                    expect(simulation.get_by_text("Routine checks can look like reconnaissance.",exact=True)).to_be_visible()
                     expect(simulation.locator("progress")).to_have_attribute("value","5")
                     page.get_by_role("button",name="Mark reviewed").click()
                     expect(page.get_by_role("status")).to_have_text("1 of 3 examples reviewed")
+                    page.get_by_role("button", name="Next event").click()
+                    expect(page.get_by_label("Filter example events")).to_have_value("All events")
+                    expect(page.locator(".event-detail h3")).to_have_text("Quick disconnect")
+                    expect(page.locator(".event-detail h3")).to_be_focused()
+                    page.get_by_role("button", name="Mark reviewed").click()
+                    page.get_by_role("button", name="Next event").click()
+                    page.get_by_role("button", name="Mark reviewed").click()
+                    expect(page.get_by_role("status")).to_have_text("3 of 3 examples reviewed")
+                    expect(page.get_by_role("link", name="Explore BLACKGRID")).to_have_attribute("href", "#blackgrid")
                     page.get_by_role("button",name="Reset demo").click()
                     expect(page.get_by_role("status")).to_have_text("0 of 3 examples reviewed")
                     expect(simulation).to_have_attribute("data-simulation-state","ready")
@@ -112,10 +154,14 @@ def main():
                     # Keyboard/pointer view selection, real-image fallback, and mobile layout.
                     showcase=page.locator(".blackgrid-showcase")
                     selector=showcase.get_by_role("group",name="BLACKGRID product views")
+                    if not list((dist / "images").glob("blackgrid*")):
+                        expect(showcase.locator(".tour-metrics")).to_contain_text("Failed logins")
                     expect(selector.get_by_role("button",name="Threat Monitoring")).to_have_attribute("aria-pressed","true")
                     selector.get_by_role("button",name="Investigations").focus()
                     page.keyboard.press("Enter")
                     expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","investigations")
+                    if not list((dist / "images").glob("blackgrid-investigations.*")):
+                        expect(showcase.locator(".tour-trace li")).to_have_count(3)
                     expect(selector.get_by_role("button",name="Investigations")).to_have_attribute("aria-pressed","true")
                     showcase.get_by_role("button",name="Next product view").click()
                     expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","classifier")
@@ -124,8 +170,18 @@ def main():
                     showcase.get_by_role("button",name="Previous product view").click()
                     expect(showcase.locator(".showcase-view")).to_have_attribute("data-view","classifier")
                     if not list((dist / "images").glob("blackgrid-classifier.*")):
-                        expect(showcase.locator(".showcase-capture")).to_have_attribute("data-image-state",re.compile("^(placeholder|unavailable)$"))
-                        expect(showcase.get_by_text("Visual placeholder · Not a deployed dashboard",exact=True)).to_be_visible()
+                        expect(showcase.locator(".showcase-capture")).to_have_attribute("data-image-state","sample")
+                        expect(showcase.get_by_text("Possible discovery",exact=True)).to_be_visible()
+                        expect(showcase.get_by_text("ILLUSTRATION",exact=True)).to_be_visible()
+                    question = page.locator("#about summary").nth(1)
+                    question.focus()
+                    page.keyboard.press("Enter")
+                    expect(page.locator("#about details").nth(1).locator("p")).to_be_visible()
+                    page.get_by_role("link",name="Research",exact=True).click()
+                    expect(page.locator("#open-source")).to_be_focused()
+                    expect(page.locator(".repo-link")).to_have_attribute("href","https://github.com/jeremiahandrew033/Honeynet")
+                    page.locator(".back-top").click()
+                    assert page.evaluate("scrollY === 0")
                     expect(showcase.locator(".showcase-perspective")).to_have_attribute("data-perspective","idle")
                     assert showcase.locator(".showcase-product-frame").evaluate("(el) => getComputedStyle(el).transform")=="none"
                     assert not any("/api/" in url or "/demo-api/" in url for url in requests), requests
@@ -146,18 +202,26 @@ def main():
                 page.mouse.move(bounds["x"]+bounds["width"]*.68,bounds["y"]+bounds["height"]*.48)
                 expect(scene).to_have_attribute("data-pointer","active")
                 page.wait_for_function("""() => {const t=document.querySelector('.network-mesh').getAttribute('transform');return t && t!=='translate(0.00 0.00)';}""")
-                page.get_by_role("button",name="Pause network motion").click()
+                page.get_by_role("button",name="Pause sample session").click()
                 expect(scene).to_have_attribute("data-motion","static")
-                assert page.locator("[data-pulse]").evaluate_all("(nodes) => nodes.every(n => n.getAttribute('opacity') === '0')")
-                page.get_by_role("button",name="Resume network motion").click()
+                assert scene.evaluate("""el => {
+                    const animations = el.getAnimations({subtree:true}).filter(a => a instanceof CSSAnimation);
+                    return animations.length > 0 && animations.every(a => a.playState === 'paused');
+                }"""), "Pause must freeze the diagram and caption together"
+                page.get_by_role("button",name="Resume sample session").click()
                 expect(scene).to_have_attribute("data-motion","running")
                 page.mouse.move(5,5)
                 expect(scene).to_have_attribute("data-motion","idle",timeout=6500)
-                page.get_by_role("button",name="Pause network motion").click()
-                page.get_by_role("button",name="Resume network motion").click()
+                expect(scene).to_contain_text("Session ready for review")
+                page.get_by_role("button",name="Replay sample session").click()
                 expect(scene).to_have_attribute("data-motion","running")
                 page.locator("#demo").scroll_into_view_if_needed()
                 expect(scene).to_have_attribute("data-motion","idle",timeout=5000)
+                # Data saver takes priority over desktop autoplay and manual playback.
+                page.add_init_script("Object.defineProperty(navigator, 'connection', {value: Object.assign(new EventTarget(), {saveData:true})})")
+                page.reload(wait_until="networkidle")
+                expect(scene).to_have_attribute("data-playback","static")
+                expect(page.locator(".network-motion-control")).not_to_be_visible()
                 # A fresh document avoids prior scrolling consuming the one-shot entrances.
                 page.close()
                 page=browser.new_page(viewport={"width":1440,"height":900},reduced_motion="no-preference")
@@ -197,7 +261,7 @@ def main():
                 simulation.get_by_role("button",name="Resume simulation",exact=True).click()
                 expect(simulation).to_have_attribute("data-simulation-state","complete",timeout=6000)
                 expect(simulation.locator(".observation-step[data-state=complete]")).to_have_count(5)
-                expect(simulation.get_by_text("Review the repeated-login pattern; intent is not established.",exact=True)).to_be_visible()
+                expect(simulation.get_by_text("Repeated failures alone cannot establish intent.",exact=True)).to_be_visible()
                 simulation.get_by_role("button",name="Replay simulation",exact=True).click()
                 expect(simulation).to_have_attribute("data-simulation-state","running")
                 page.locator("#platform").scroll_into_view_if_needed()
@@ -207,7 +271,7 @@ def main():
                 simulation.get_by_role("button",name="Run simulation",exact=True).click()
                 simulation.get_by_role("button",name="Show result",exact=True).click()
                 expect(simulation).to_have_attribute("data-simulation-state","complete")
-                expect(simulation.get_by_text("Review the deviation; an unusual request is not proof of an attack.",exact=True)).to_be_visible()
+                expect(simulation.get_by_text("A short visit alone cannot confirm automation.",exact=True)).to_be_visible()
                 simulation.get_by_role("button",name="Reset sequence",exact=True).click()
                 expect(simulation).to_have_attribute("data-simulation-state","ready")
                 simulation.get_by_role("button",name="Run simulation",exact=True).click()
@@ -238,10 +302,11 @@ def main():
                 assert showcase.locator(".showcase-product-frame").evaluate("(el) => getComputedStyle(el).transform")=="none"
                 # Stage 5: stable CTA hit targets and scroll-aware navigation.
                 page.emulate_media(reduced_motion="no-preference")
-                page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+                page.locator(".back-top").click()
+                expect(page.locator("#top")).to_be_focused()
                 progress=page.locator(".reading-progress span")
                 expect(progress).to_have_attribute("data-progress","0.0000")
-                cta=page.get_by_role("link",name="Explore interactive demo",exact=True)
+                cta=page.get_by_role("link",name="Try the demo",exact=True)
                 cta.hover(position={"x":20,"y":20})
                 expect(cta).to_have_attribute("data-micro-active","true")
                 assert cta.evaluate("(el)=>Boolean(el.style.getPropertyValue('--micro-dx'))")
@@ -272,10 +337,13 @@ def main():
                 page.on("request",lambda request: mobile_requests.append(request.url))
                 page.goto(URL,wait_until="networkidle")
                 expect(page.locator(".network-scene")).to_have_attribute("data-motion","static")
-                expect(page.locator(".network-motion-control")).not_to_be_visible()
+                page.get_by_role("button",name="Play sample session").tap()
+                expect(page.locator(".network-scene")).to_have_attribute("data-motion","running")
+                page.get_by_role("button",name="Pause sample session").tap()
+                expect(page.locator(".network-scene")).to_have_attribute("data-playback","paused")
                 assert page.evaluate("matchMedia('(pointer: coarse)').matches")
                 assert page.evaluate("getComputedStyle(document.querySelector('.site-header')).backdropFilter")=="none"
-                page.get_by_role("link",name="Explore interactive demo",exact=True).tap()
+                page.get_by_role("link",name="Try the demo",exact=True).tap()
                 simulation=page.locator(".observation-simulator")
                 simulation.get_by_role("button",name="Run simulation",exact=True).tap()
                 expect(simulation).to_have_attribute("data-simulation-state","running")

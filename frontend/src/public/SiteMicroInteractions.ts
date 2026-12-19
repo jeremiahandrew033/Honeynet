@@ -1,7 +1,15 @@
 import { useEffect,useState } from 'react';
 import type { RefObject } from 'react';
 
-type Section='top'|'platform'|'about';
+// Keep the navigation and the sections tracked while scrolling in page order.
+export const navigation = [
+  { id: 'platform', label: 'Platform' },
+  { id: 'how-it-works', label: 'How it works' },
+  { id: 'demo', label: 'Demo' },
+  { id: 'blackgrid', label: 'BLACKGRID' },
+  { id: 'about', label: 'About' },
+] as const;
+export type Section = 'top' | (typeof navigation)[number]['id'];
 const targetSelector='.magnetic-cta,.capability-card,.site-footer';
 
 // One delegated, event-driven pointer handler. The interactive anchor itself
@@ -12,8 +20,10 @@ export function useSiteMicroInteractions(ref:RefObject<HTMLDivElement|null>){
     const root=ref.current;
     if(!root)return;
     const progress=root.querySelector<HTMLElement>('.reading-progress span');
-    const platform=root.querySelector<HTMLElement>('#platform');
-    const about=root.querySelector<HTMLElement>('#about');
+    const sections = navigation.map(({ id }) => ({
+      id,
+      target: root.querySelector<HTMLElement>('#' + id),
+    }));
     const media=window.matchMedia('(min-width: 900px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
     const connection=(navigator as Navigator & {connection?:{saveData?:boolean}}).connection;
     let pointerFrame=0,scrollFrame=0;
@@ -63,8 +73,12 @@ export function useSiteMicroInteractions(ref:RefObject<HTMLDivElement|null>){
         progress.style.transform='scaleX('+value.toFixed(4)+')';
         progress.dataset.progress=value.toFixed(4);
       }
-      const threshold=Math.min(innerHeight*.32,220);
-      const next:Section=about&&about.getBoundingClientRect().top<=threshold?'about':platform&&platform.getBoundingClientRect().top<=threshold?'platform':'top';
+      // Even in landscape, allow for the sticky header and anchor padding.
+      const threshold = clamp(innerHeight * .32, 96, 220);
+      let next: Section = 'top';
+      for (const { id, target } of sections) {
+        if (target && target.getBoundingClientRect().top <= threshold) next = id;
+      }
       if(next!==previousSection){previousSection=next;setActiveSection(next);}
     }
     function scheduleScroll(){
