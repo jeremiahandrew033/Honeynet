@@ -152,6 +152,8 @@ finally:
                     page.get_by_role("button",name="Back to dashboard",exact=True).click()
                     expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible()
                     if width == 1920:
+                        expect(page.get_by_role("button", name="Project Overview", exact=True)).to_have_count(0)
+                        expect(page.get_by_role("button", name="Technical Workspace", exact=True)).to_be_visible()
                         page.keyboard.press("Control+k")
                         palette=page.get_by_role("dialog",name="Workspace commands")
                         expect(palette).to_be_visible()

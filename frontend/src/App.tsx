@@ -3,7 +3,6 @@ import { AttackMappingPanel } from './AttackMappingPanel';
 import { lazy, Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import {
   ShieldAlert,
-  Eye,
   Activity,
   Radar,
   Users,
@@ -352,7 +351,6 @@ function WorkspaceApp() {
     {
       title: 'COMMAND',
       items: [
-        { id: 'viewer', label: 'Project Overview', icon: Eye },
         { id: 'overview', label: 'Technical Workspace', icon: BarChart3 },
         { id: 'live-events', label: 'Threat Monitoring', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
         { id: 'threat-detection', label: 'Investigations', icon: Radar },
@@ -695,19 +693,6 @@ function WorkspaceApp() {
                 minHeight: 0,
               }}
             >
-              {activeTab === 'viewer' && (
-                <Suspense fallback={<WorkspaceLoading />}><ViewerExperience demoMode={demoMode}
-                  overview={overview}
-                  sessions={sessions}
-                  alerts={alerts}
-                  lastSync={lastSync}
-                  syncError={syncError}
-                  onRetry={() => void loadAllData()}
-                  paused={isLivePaused}
-                  onOpenAnalyst={() => setActiveTab('overview')}
-                /></Suspense>
-              )}
-
               {operator.role === 'admin' && activeTab === 'admin' && <Suspense fallback={<WorkspaceLoading />}><AdminWorkspace username={operator.username} /></Suspense>}
 
               {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
