@@ -112,7 +112,7 @@ def latency(values):
 
 
 def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=None,
-              stix=None, stix_sha256=None, confirm_local_only=False, semantic=False):
+              stix=None, stix_sha256=None, confirm_local_only=False, semantic=False, hybrid=False):
     if DEMO_MODE:
         raise ValueError("Research benchmark is disabled in demo mode")
     if label_source not in ("synthetic", "operator-labeled"):
@@ -125,13 +125,16 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
         raise ValueError("Live mode requires a local model, catalog pins and explicit confirmation")
     if not live and any(value is not None for value in (model_digest, stix, stix_sha256)):
         raise ValueError("Model and STIX arguments require live mode")
+    if hybrid and not semantic:
+        raise ValueError("Hybrid review requires semantic mode")
     from src.ml import semantic_attack as sem
+    from src.ml import hybrid_attack as hy
     catalog = sem.SEMANTIC_CATALOG if semantic else CATALOG
     digest = snapshot_digest(db_path)
     labels, labels_digest = llm.read_labels(labels_path, catalog=catalog)
     catalog_digest = verify_catalog(stix, stix_sha256, catalog=catalog) if live else None
     blocked = False
-    if live:
+    if live and not hybrid:
         try:
             llm._verify_installed_model(model, model_digest)
         except llm.ModelUnavailable:
@@ -139,6 +142,7 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
     records, baseline_times, model_times, scored = [], [], [], []
     groups = defaultdict(list)
     original_scored = []
+    hybrid_entries = []
     for index, label in enumerate(labels, 1):
         before = time.perf_counter_ns()
         if semantic:
@@ -152,7 +156,7 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
         groups[shape].append(frozenset(label["techniques"]))
         report = {"baseline": baseline, "validated_candidates": [], "status": "unavailable"}
         elapsed = None
-        if live and not blocked:
+        if live and not blocked and not hybrid:
             before = time.perf_counter_ns()
             if semantic:
                 report = llm.analyze_evidence(model, model_digest, evidence, baseline,
@@ -165,13 +169,49 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
         records.append({"case": index, "expected": sorted(label["techniques"]),
                         "baseline": sorted(m["technique_id"] for m in baseline),
                         "validated": sorted(m["technique_id"] for m in report["validated_candidates"])
-                        if live and not blocked else None,
-                        "model_status": report["status"] if live and not blocked else "not_run",
+                        if live and not blocked and not hybrid else None,
+                        "model_status": report["status"] if live and not blocked and not hybrid else "not_run",
                         "baseline_ms": baseline_times[-1], "model_ms": elapsed,
                         "attempts": report.get("attempts", [])})
         if semantic:
             records[-1].update({"original_baseline": sorted(m["technique_id"] for m in original),
                                 "evidence_sample_truncated": truncated})
+        if hybrid:
+            records[-1]["hybrid_findings"] = hy.findings(baseline)
+            hybrid_entries.append((set(label["techniques"]), evidence, baseline, records[-1]))
+
+    # Primary detection is complete before any hybrid inference. The worker
+    # accepts one frozen evidence snapshot at a time, never a live DB.
+    skipped = 0
+    if hybrid and live:
+        if any(hy._options(evidence, baseline) for _, evidence, baseline, _ in hybrid_entries):
+            try:
+                llm._verify_installed_model(model, model_digest)
+            except llm.ModelUnavailable:
+                blocked = True
+        if not blocked:
+            scored = []
+            with hy.ReviewWorker(model, model_digest, stix=stix, stix_sha256=stix_sha256,
+                                 confirm_local_only=confirm_local_only) as worker:
+                for truth, evidence, baseline, record in hybrid_entries:
+                    pending = worker.submit(evidence, baseline)
+                    # The primary findings are already available; benchmark
+                    # awaits completion to measure each review consistently.
+                    report = pending.result()
+                    state = report["status"]
+                    elapsed = report.pop("model_ms")
+                    if elapsed is not None:
+                        model_times.append(elapsed)
+                    if state == hy.SKIPPED:
+                        skipped += 1
+                    record.update({"validated": sorted(m["technique_id"] for m in report["validated_candidates"])
+                                   if state != hy.SKIPPED else None,
+                                   "model_status": state, "model_ms": elapsed,
+                                   "attempts": report["attempts"],
+                                   "hybrid_findings": hy.findings(baseline, report["validated_candidates"])})
+                    # Only the scoring helper needs a legacy status. Skips
+                    # are removed from model response counts below.
+                    scored.append((truth, {**report, "status": "abstained" if state == hy.SKIPPED else state}))
     if snapshot_digest(db_path) != digest:
         raise ValueError("Snapshot changed during benchmark; discard results")
     scores = llm.score_reports(scored, catalog=catalog)
@@ -180,18 +220,32 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
         status = "baseline_only"
     elif blocked:
         status = "blocked_model_unavailable"
+    elif hybrid and skipped == len(labels):
+        status = "complete_no_review_needed"
     else:
         model_scores = {"per_technique": scores["per_technique"]["validated_candidates"],
                         "statuses": scores["statuses"], "response_coverage": scores["response_coverage"],
                         "candidate_coverage": scores["candidate_coverage"],
                         "attempt_diagnostics": scores["attempt_diagnostics"]}
-        status = "complete" if scores["response_coverage"] == 1 else "partial_or_failed"
+        if hybrid:
+            statuses = dict(scores["statuses"])
+            statuses["abstained"] -= skipped
+            statuses[hy.SKIPPED] = skipped
+            attempted = len(labels) - skipped
+            model_scores.update({"statuses": statuses, "attempted_sessions": attempted,
+                                 "skipped_sessions": skipped,
+                                 "response_coverage": (statuses["validated"] + statuses["abstained"]) / attempted,
+                                 "candidate_coverage": statuses["validated"] / len(labels),
+                                 "coverage_scope": "response: attempted sessions; candidates: all sessions",
+                                 "evidence_provenance": "locally_selected_rule_evidence"})
+        status = "complete" if model_scores["response_coverage"] == 1 else "partial_or_failed"
     output = {
-        "benchmark_version": "honeynet-semantic-research-v1" if semantic else "honeynet-research-v1",
+        "benchmark_version": ("honeynet-hybrid-research-v1" if hybrid else
+                              "honeynet-semantic-research-v1" if semantic else "honeynet-research-v1"),
         "run_status": status, "declared_label_source": label_source,
         "real_world_validated": False, "samples": len(labels),
         "ruleset_version": sem.RULESET_VERSION if semantic else RULESET_VERSION,
-        "prompt_version": sem.PROMPT_VERSION if semantic else llm.PROMPT_VERSION,
+        "prompt_version": hy.PROMPT_VERSION if hybrid else sem.PROMPT_VERSION if semantic else llm.PROMPT_VERSION,
         "snapshot_sha256": digest, "labels_sha256": labels_digest,
         "stix_sha256": catalog_digest, "model": model, "expected_model_digest": model_digest,
         "platform": {"system": platform.system(), "machine": platform.machine(),
@@ -210,6 +264,10 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
         output["original_baseline_metrics"] = llm.score_reports(
             original_scored, catalog=catalog)["per_technique"]["baseline"]
         output["baseline_scope"] = "contextual_deterministic_support"
+    if hybrid:
+        output.update({"hybrid_metrics": output["baseline_metrics"],
+                       "hybrid_scope": "deterministic_candidates_with_optional_model_review",
+                       "review_skipped_sessions": skipped, "hybrid_disclaimer": hy.DISCLAIMER})
     return output
 
 
@@ -233,6 +291,7 @@ def main():
     run.add_argument("--stix-sha256")
     run.add_argument("--confirm-local-only", action="store_true")
     run.add_argument("--semantic", action="store_true")
+    run.add_argument("--hybrid", action="store_true", help="Review only deterministic semantic options")
     args = parser.parse_args()
     try:
         if args.operation == "fixture":
@@ -250,7 +309,7 @@ def main():
             result = benchmark(args.db_path, args.labels, label_source=args.label_source,
                                model=args.model, model_digest=args.model_digest,
                                stix=args.stix, stix_sha256=args.stix_sha256,
-                               confirm_local_only=args.confirm_local_only, semantic=args.semantic)
+                               confirm_local_only=args.confirm_local_only, semantic=args.semantic, hybrid=args.hybrid)
         print(json.dumps(result, indent=2, allow_nan=False))
         if result.get("run_status") in ("blocked_model_unavailable", "partial_or_failed"):
             raise SystemExit(3)

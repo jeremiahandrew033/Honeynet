@@ -325,3 +325,11 @@ The browser smoke check captures three real BLACKGRID views only after signing i
 ### Supply-chain baseline
 
 See [Phase 4E supply-chain security](docs/phase4e-supply-chain.md) for the Python 3.12 version lock, dependency SBOMs and redacted repository scanning. Existing tracked telemetry still requires private review before release.
+
+### Phase 9 — Hybrid local research review
+
+The opt-in `--semantic --hybrid` benchmark retains all contextual rule
+candidates and asynchronously reviews numbered, evidence-backed options
+with a pinned local-only model. Review provenance and failures are reported
+separately; production alerting and the existing Phase 7/8 paths stay
+unchanged. See [the Phase 9 research and verification guide](docs/hybrid-research-phase9.md).
