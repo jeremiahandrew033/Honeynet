@@ -101,7 +101,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   }, [sessionId]);
 
   const pending = syncError ? 'Unavailable' : 'Loading…';
-  const update = isLivePaused ? 'Updates paused' : 'Polling every 8 seconds while visible';
+  const update = isLivePaused ? 'Updates paused' : 'Polling every second while visible';
   const metrics = overview?.metrics;
   const rows = healthData?.database.details;
   const health = healthData ? [

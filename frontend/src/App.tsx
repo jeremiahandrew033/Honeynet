@@ -245,16 +245,17 @@ function WorkspaceApp() {
     return () => unsubscribe();
   }, [operator, isLivePaused, securityOpen]);
 
-  // Real telemetry polling when live stream is active
+  const technicalView = activeTab === 'overview' || commandCenterMode;
+  const pollIntervalMs = technicalView ? 1000 : 8000;
   useEffect(() => {
     if (!operator || accountRestricted(operator) || isLivePaused || securityOpen) return;
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadAllData();
       }
-    }, 8000);
+    }, pollIntervalMs);
     return () => clearInterval(intervalId);
-  }, [operator, isLivePaused, securityOpen, loadAllData]);
+  }, [operator, isLivePaused, securityOpen, loadAllData, pollIntervalMs]);
 
   const clearSession = useCallback(() => {
       roleRef.current = '';
@@ -343,7 +344,6 @@ function WorkspaceApp() {
     );
   }
 
-  const technicalView = activeTab === 'overview' || commandCenterMode;
   const dbOnline = healthData?.database.status === 'Available';
   const mlOnline = healthData?.ml_model.status === 'Available';
   const logOnline = healthData?.ingestion.status === 'Available';
