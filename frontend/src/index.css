@@ -1329,3 +1329,33 @@ html, body {
   .tw-metrics, .tw-grid { gap: 8px; }
   .tw-shell h1 { font-size: 22px; }
 }
+
+/* Animate stable panels once. Refreshing data leaves the panels mounted. */
+@keyframes tw-arrive {
+  from { opacity: .35; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tw-metrics > div, .tw-grid > section {
+    animation: tw-arrive 240ms ease-out backwards;
+  }
+  .tw-metrics > div:nth-child(2) { animation-delay: 35ms; }
+  .tw-metrics > div:nth-child(3) { animation-delay: 70ms; }
+  .tw-metrics > div:nth-child(4) { animation-delay: 105ms; }
+  .tw-grid > section { animation-delay: 120ms; }
+
+  .tw-shell button.tw-row {
+    transition: background-color 160ms ease, box-shadow 160ms ease;
+  }
+  .tw-shell button.tw-row:is(:hover, :focus-visible, [aria-pressed=true]) {
+    box-shadow: inset 3px 0 #82defa;
+  }
+  .tw-grid > section > .tw-bar button {
+    transition: background-color 150ms ease, transform 120ms ease;
+  }
+  .tw-grid > section > .tw-bar button:is(:hover, :focus-visible) {
+    background-color: #20435a;
+  }
+  .tw-grid > section > .tw-bar button:active { transform: translateY(1px); }
+}
