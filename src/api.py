@@ -62,7 +62,7 @@ from src.ml.classifier import get_model_metadata_path
 from src.ml.artifact_security import verified_model_bytes
 from src.ml.drift import monitor_distribution
 from src.ioc_detection import normalize_indicator
-from src.attack_mapping import session_attack_mapping
+from src import dashboard_review as review
 from src.soc_operations import CaseAction, PolicyChange, list_cases, case_detail, apply_action, policy, change_policy
 from contextlib import closing
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
@@ -790,8 +790,39 @@ def api_session_detail(
     return {
         "session": sess,
         "events": events,
-        "attack_mapping": session_attack_mapping(DB_PATH, session_id),
+        "attack_mapping": review.mapping(DB_PATH, session_id),
     }
+
+
+@app.post("/api/sessions/{session_id}/review", status_code=202)
+def start_review(session_id: str, request: Request, revision: str = Query(..., min_length=64, max_length=64),
+                 operator: dict = Depends(require_role("analyst"))):
+    config = review.settings()
+    if DEMO_MODE or not config:
+        raise HTTPException(403, "Local review disabled")
+    try:
+        evidence, rules, _, current = review.snapshot(DB_PATH, session_id)
+    except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        raise HTTPException(404, "Review snapshot unavailable") from None
+    if revision != current or not rules:
+        raise HTTPException(409, "Refresh session evidence")
+    username, db = operator["username"], DB_PATH
+
+    def audit(state, job):
+        log_audit_event("LOCAL_REVIEW_" + state, username=username, details=job, db_path=db)
+
+    job = review.reviews.start(hash_token(request.state.session_token), config, evidence, rules, audit)
+    if job is None:
+        raise HTTPException(429, "Review busy")
+    return {"job": job}
+
+
+@app.get("/api/local-reviews/{job}")
+def read_review(job: str, request: Request, operator: dict = Depends(require_role("analyst"))):
+    result = review.reviews.get(hash_token(request.state.session_token), job)
+    if DEMO_MODE or not review.settings() or result is None:
+        raise HTTPException(404, "Review unavailable")
+    return result
 
 
 @app.get("/api/attackers")

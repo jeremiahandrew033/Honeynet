@@ -145,11 +145,13 @@ export interface AttackCandidate {
   rationale: string;
   ruleset_version: string;
   reference: string;
-  evidence: {raw_event_id: number; event_type: string}[];
+  evidence: {raw_event_id: number; event_type: string; feature?: string}[];
   evidence_sample_truncated: boolean;
 }
 
 export interface AttackMapping {
+  review?: { session: string; revision: string; enabled: boolean };
+  sample_truncated?: boolean;
   ruleset_version: string;
   scope: string;
   disclaimer: string;

@@ -393,3 +393,14 @@ export function subscribeLiveEvents(opts: {
     controller?.abort();
   };
 }
+
+export async function startLocalReview(session: string, revision: string): Promise<{job: string}> {
+  const response = await request(`${API_BASE}/sessions/${encodeURIComponent(session)}/review?revision=${encodeURIComponent(revision)}`,
+    { method: 'POST', signal: AbortSignal.timeout(15000) });
+  return response.json();
+}
+
+export async function readLocalReview(job: string): Promise<{status: string; selected: string[]}> {
+  const response = await request(`${API_BASE}/local-reviews/${encodeURIComponent(job)}`);
+  return response.json();
+}
