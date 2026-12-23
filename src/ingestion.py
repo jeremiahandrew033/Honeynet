@@ -19,6 +19,7 @@ MAX_RECORD_BYTES = 256 * 1024  # Includes newline.
 MAX_BATCH_BYTES = 8 * 1024 * 1024
 MAX_BATCH_RECORDS = 1000  # Includes rejected records.
 MAX_JSON_DEPTH = 32
+CHECKPOINT_ANCHOR_BYTES = 4096
 
 # Exact aliases after normalization, not substring matches: preserve fields
 # such as event_type, session_id, public_key and token_count.
@@ -143,7 +144,7 @@ def get_current_offset(conn, offset_key: str) -> int:
     return 0
 
 
-def set_current_offset(conn, offset_key: str, offset: int) -> None:
+def set_current_offset(conn, offset_key: str, offset: Union[int, str]) -> None:
     """Store the updated byte offset in system_state table."""
     cursor = conn.cursor()
     cursor.execute(
@@ -156,6 +157,41 @@ def set_current_offset(conn, offset_key: str, offset: int) -> None:
         """,
         (offset_key, str(offset)),
     )
+
+
+def _file_checkpoint(handle, offset: int, key: bytes) -> Dict[str, Any]:
+    """Bind an offset to the opened file and keyed boundary samples.
+
+    The prefix and trailing sample catch ordinary copy-truncate/regrowth even
+    when the inode and size are unchanged. Never persist raw credential bytes.
+    """
+    metadata = os.fstat(handle.fileno())
+    if not stat.S_ISREG(metadata.st_mode) or offset < 0 or metadata.st_size < offset:
+        raise ValueError("Log changed while reading its checkpoint")
+    position = handle.tell()
+    try:
+        length = min(offset, CHECKPOINT_ANCHOR_BYTES)
+        handle.seek(0)
+        prefix = handle.read(length)
+        handle.seek(offset - length)
+        suffix = handle.read(length)
+        if len(prefix) != length or len(suffix) != length:
+            raise ValueError("Log truncated during checkpoint verification")
+        anchor = hmac.new(key, prefix + suffix, hashlib.sha256).hexdigest()
+        return {"device": metadata.st_dev, "inode": metadata.st_ino,
+                "offset": offset, "anchor": anchor}
+    finally:
+        handle.seek(position)
+
+
+def _read_checkpoint(conn, key: str) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT value FROM system_state WHERE key=?",
+                       (key,)).fetchone()
+    try:
+        value = json.loads(row[0]) if row else None
+        return value if isinstance(value, dict) else None
+    except (ValueError, TypeError):
+        return None
 
 
 def generate_event_id(raw_line_bytes: bytes, parsed: Dict, hmac_key: bytes) -> str:
@@ -230,40 +266,35 @@ def ingest_cowrie_logs(
 
     conn = get_connection(target_db)
     try:
-        # Step 1: Read current offset
-        current_offset = get_current_offset(conn, offset_key)
-        discarding = bool(get_current_offset(conn, discard_key))
-        truncated = False
-
-        # Step 2: Check current file size and handle truncation
-        file_size = os.path.getsize(target_log)
-        if file_size < current_offset:
-            logger.warning(
-                "Log file %s truncated (size %d < offset %d). Resetting offset to 0.",
-                target_log,
-                file_size,
-                current_offset,
-            )
-            current_offset = 0
-            discarding = False
-            truncated = True
-
-        # Persist a reset even when the truncated file is empty.
-        if file_size == current_offset and not truncated:
-            return 0, 0, current_offset
-
+        identity_key = "cowrie_log_identity:" + str(target_log.resolve())
         events_processed = 0
         events_inserted = 0
-        processed_offset = current_offset
 
-        # Open file in binary mode to track exact byte offsets accurately on Windows/Unix
+        # Inspect the opened file, not a separate stat of its pathname.
+        # A legacy/corrupt checkpoint is replayed from zero with event deduplication.
         with open(target_log, "rb") as f:
-            f.seek(current_offset)
-
             cursor = conn.cursor()
-            cursor.execute("BEGIN TRANSACTION;")
-
+            cursor.execute("BEGIN IMMEDIATE;")
             try:
+                current_offset = get_current_offset(conn, offset_key)
+                discarding = bool(get_current_offset(conn, discard_key))
+                previous = _read_checkpoint(conn, identity_key)
+                try:
+                    current = _file_checkpoint(f, current_offset, hmac_key)
+                except ValueError:
+                    current = None
+                reset = current is None or previous != current
+                if reset:
+                    if current_offset:
+                        logger.warning("Log identity or boundary changed; replaying active file with deduplication.")
+                    current_offset = 0
+                    discarding = False
+                    current = _file_checkpoint(f, 0, hmac_key)
+                processed_offset = current_offset
+                if os.fstat(f.fileno()).st_size == current_offset and not reset:
+                    conn.rollback()
+                    return 0, 0, current_offset
+                f.seek(current_offset)
                 scanned_bytes = 0
                 scanned_records = 0
                 while scanned_records < MAX_BATCH_RECORDS:
@@ -370,6 +401,11 @@ def ingest_cowrie_logs(
                         events_inserted += 1
 
                 # Update the persistent offset atomically within the same transaction
+                # Do not commit an offset for a file rewritten during this pass.
+                if _file_checkpoint(f, current_offset, hmac_key) != current:
+                    raise RuntimeError("Log changed during ingestion; retry required")
+                checkpoint = _file_checkpoint(f, processed_offset, hmac_key)
+                set_current_offset(conn, identity_key, json.dumps(checkpoint, sort_keys=True))
                 set_current_offset(conn, offset_key, processed_offset)
                 set_current_offset(conn, discard_key, int(discarding))
                 conn.commit()

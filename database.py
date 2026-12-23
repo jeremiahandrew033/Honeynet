@@ -281,6 +281,15 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
             UNIQUE(indicator, indicator_type)
         )""")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_iocs_type_sev ON iocs(indicator_type, severity)")
+        # Track watchlist changes in the same transaction as IOC CRUD. This
+        # invalidates incremental detection even when values are changed back.
+        for operation in ("INSERT", "UPDATE", "DELETE"):
+            cursor.execute(f"""CREATE TRIGGER IF NOT EXISTS iocs_revision_{operation.lower()}
+                AFTER {operation} ON iocs BEGIN
+                    INSERT INTO system_state(key,value) VALUES('ioc_revision','1')
+                    ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1,
+                    updated_at=datetime('now','utc');
+                END""")
 
         if combined:
             create_auth_schema(conn)

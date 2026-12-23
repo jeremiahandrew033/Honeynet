@@ -28,7 +28,10 @@ from config import (
     MODEL_PATH,
 )
 from database import get_connection, init_db
-from src.ml.classifier import load_model, predict_session
+from src.ml.classifier import load_model_with_provenance, predict_session
+from src.ml.features import FEATURE_NAMES
+from src.ioc_detection import load_watchlist, evaluate_ioc_matches, watchlist_revision
+from datetime import datetime, timezone
 from src.soc_operations import policy
 
 logger = logging.getLogger("honeynet.alerts")
@@ -175,6 +178,7 @@ def process_alerts_for_sessions(
     *,
     target_session_ids: Optional[Iterable[str]] = None,
     require_model: bool = False,
+    expected_model_token: Optional[str] = None,
 ) -> Dict[str, int]:
     """Classify unclassified/updated sessions and insert alerts with deduplication.
 
@@ -187,9 +191,10 @@ def process_alerts_for_sessions(
     # Load ML classifier if available
     target_model = Path(model_path) if model_path is not None else MODEL_PATH
     model = None
+    provenance = None
     if target_model.exists():
         try:
-            model = load_model(target_model)
+            model, provenance = load_model_with_provenance(target_model)
         except Exception as exc:
             if require_model:
                 raise
@@ -197,6 +202,11 @@ def process_alerts_for_sessions(
 
     if require_model and model is None:
         raise RuntimeError('Verified model unavailable during detection pass')
+
+    if expected_model_token is not None:
+        actual = provenance["model_token"] if provenance else ("missing" if not target_model.exists() else None)
+        if actual != expected_model_token:
+            raise RuntimeError("Model changed during detection; retry required")
 
     conn = get_connection(target_db)
     try:
@@ -217,6 +227,8 @@ def process_alerts_for_sessions(
         cursor.execute("BEGIN IMMEDIATE;")
         try:
             active_policy = policy(conn)
+            ioc_revision = watchlist_revision(conn)
+            watchlist = load_watchlist(conn)
             effective_thresholds = {**active_policy['settings'], **(thresholds or {})}
             for s in sessions:
                 session_id = s["session_id"]
@@ -249,9 +261,21 @@ def process_alerts_for_sessions(
 
                 candidate_alerts = evaluate_session_alerts(s, ml_result=ml_result, thresholds=effective_thresholds)
 
+                for match in evaluate_ioc_matches(conn, session_id, watchlist, ioc_revision):
+                    match["fingerprint"] = generate_alert_fingerprint(session_id, f"ioc_match:{match.pop('ioc_id')}")
+                    candidate_alerts.append(match)
+
                 for alt in candidate_alerts:
                     evidence = json.loads(alt['details'])
-                    evidence["evidence_type"] = "model_decision" if alt["alert_type"].startswith("ml_") else "observed_behavior"
+                    evidence["evidence_type"] = "model_decision" if alt["alert_type"].startswith("ml_") else (
+                        "ioc_match" if alt["alert_type"] == "ioc_match" else "observed_behavior")
+                    evidence["detected_at"] = datetime.now(timezone.utc).isoformat()
+                    if alt["alert_type"].startswith("ml_") and ml_result is not None and provenance:
+                        evidence["model_artifact_sha256"] = provenance["artifact_sha256"]
+                        evidence["model_metadata_sha256"] = provenance["metadata_sha256"]
+                        evidence["features"] = dict(zip(FEATURE_NAMES, ml_result["feature_vector"]))
+                        evidence["class_scores"] = ml_result["class_scores"]
+                        evidence["calibrated"] = False
                     evidence['policy_revision'] = active_policy['revision']
                     evidence['explicit_threshold_override'] = bool(thresholds)
                     alt['details'] = json.dumps(evidence)

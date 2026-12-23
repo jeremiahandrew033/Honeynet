@@ -12,6 +12,7 @@ NOT calibrated real-world probabilities of maliciousness.
 """
 
 import json
+import hashlib
 import io
 from functools import lru_cache
 import logging
@@ -126,8 +127,18 @@ def load_model(model_path: Optional[Union[str, Path]] = None) -> RandomForestCla
     if not target_path.exists():
         raise FileNotFoundError(f"Model file does not exist at {target_path}")
 
-    artifact, _ = verified_model_bytes(target_path)
-    return _deserialize_verified_model(artifact)
+    model, _ = load_model_with_provenance(target_path)
+    return model
+
+
+def load_model_with_provenance(model_path: Path):
+    """Return a classifier and hashes of the exact signed bytes used to load it."""
+    artifact, metadata = verified_model_bytes(Path(model_path))
+    return _deserialize_verified_model(artifact), {
+        "artifact_sha256": hashlib.sha256(artifact).hexdigest(),
+        "metadata_sha256": hashlib.sha256(metadata).hexdigest(),
+        "model_token": hashlib.sha256(artifact + metadata).hexdigest(),
+    }
 
 
 @lru_cache(maxsize=1)

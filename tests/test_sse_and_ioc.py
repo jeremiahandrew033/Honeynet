@@ -98,6 +98,11 @@ class TestSseAndIoc(unittest.TestCase):
             403,
         )
 
+        invalid = self.client.post(
+            "/api/iocs", json={"indicator": "not-an-ip", "indicator_type": "ip"},
+            headers=ah)
+        self.assertEqual(invalid.status_code, 422)
+
         created = self.client.post(
             "/api/iocs",
             json={"indicator": "192.0.2.99", "indicator_type": "ip", "severity": "HIGH", "notes": "bruteforce"},

@@ -61,6 +61,7 @@ from src.dashboard_data import (
 from src.ml.classifier import get_model_metadata_path
 from src.ml.artifact_security import verified_model_bytes
 from src.ml.drift import monitor_distribution
+from src.ioc_detection import normalize_indicator
 from src.soc_operations import CaseAction, PolicyChange, list_cases, case_detail, apply_action, policy, change_policy
 from contextlib import closing
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
@@ -1248,9 +1249,9 @@ def api_create_ioc(
     payload: IocCreateRequest,
     user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> Dict[str, Any]:
-    indicator = payload.indicator.strip()
-    if not indicator:
-        raise HTTPException(status_code=422, detail="Indicator cannot be empty.")
+    indicator = normalize_indicator(payload.indicator_type, payload.indicator)
+    if indicator is None or len(indicator) > 256:
+        raise HTTPException(status_code=422, detail="Invalid indicator for the selected IOC type.")
     init_db(DB_PATH)
     with closing(get_connection(DB_PATH)) as conn:
         try:

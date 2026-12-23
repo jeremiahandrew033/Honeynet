@@ -2,6 +2,13 @@
 
 Incremental mode is opt-in and supports one monitor per database. Stop other monitors before testing. Use disposable copies of sanitized telemetry and separate test keys, never the live database.
 
+## Phase 4 implementation
+
+- Ingestion stores device/inode, byte offset, and HMAC-SHA256 boundary samples transactionally with events and the oversized-record discard flag. A missing, invalid, or changed identity rewinds the active log and relies on existing event deduplication. Prefix and trailing samples detect ordinary copy-truncate/regrowth, not arbitrary modifications between samples. Unread records in renamed, deleted, or compressed archives are not automatically recovered; retain raw archives for separate recovery.
+- Exact offline IOC matching uses structured telemetry, normalized IP/domain/hash/URL and case-sensitive username. It does not execute commands, fetch URLs, resolve DNS, or scan free-form command text. Alert evidence stores registry ID, observed field and event ID rather than duplicating indicator values. Watchlist changes invalidate the incremental checkpoint. One alert per session and registry ID preserves historical evidence; later edits or deletion do not rewrite history.
+- Model alert evidence includes SHA-256 digests of the verified artifact and metadata, feature snapshot, processing time, policy and decision scores. A failed trust check invalidates the detection checkpoint so restoring an earlier trusted model cannot leave sessions unclassified.
+- Incremental detection remains opt-in, including in Docker, pending the deployment benchmark and race-testing gates below.
+
 ## Automated validation
 
 ```powershell
@@ -26,7 +33,10 @@ Record median elapsed time, reconstructed and classified session counts, alert f
 - Idle incremental pass reconstructs and classifies zero sessions.
 - New events update affected sessions only.
 - Interrupted processing retries without losing events or duplicating alerts.
-- Policy or verified model changes trigger full processing.
+- Policy, verified model or IOC watchlist revision changes trigger full processing.
+- Active-log rotation, copy-truncate regrowth and legacy-checkpoint replay preserve deduplication.
+- Exact structured IOC matching generates deduplicated evidence without leaking raw telemetry values.
+- Restoring a verified model after trust failure forces reclassification.
 - Invalid model trust never permits unverified deserialization.
 - High-score suspicious labels remain eligible for suspicious alerts.
 - Model review abstention does not disable deterministic rules.

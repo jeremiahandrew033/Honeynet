@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional, Union
 from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH, MODEL_PATH
 from database import init_db, get_connection
 from src.soc_operations import policy
+from src.ioc_detection import watchlist_revision
 from src.ml.artifact_security import verified_model_bytes, ModelIntegrityError
 from src.alerts import process_alerts_for_sessions
 from src.ingestion import ingest_cowrie_logs
@@ -23,7 +24,7 @@ from src.session_builder import reconstruct_sessions
 logger = logging.getLogger("honeynet.monitor")
 
 
-CHECKPOINT_KEY = "detection_checkpoint_v1"
+CHECKPOINT_KEY = "detection_checkpoint_v2"
 
 
 def detection_plan(db_path, model_path):
@@ -38,7 +39,7 @@ def detection_plan(db_path, model_path):
     with closing(get_connection(db_path)) as conn:
         conn.execute("BEGIN")
         watermark = conn.execute("SELECT COALESCE(MAX(id), 0) FROM raw_events").fetchone()[0]
-        token = json.dumps({"policy": policy(conn), "model": model_token}, sort_keys=True)
+        token = json.dumps({"policy": policy(conn), "model": model_token, "ioc_revision": watchlist_revision(conn)}, sort_keys=True)
         row = conn.execute("SELECT value FROM system_state WHERE key = ?", (CHECKPOINT_KEY,)).fetchone()
         try:
             previous = json.loads(row[0]) if row else {}
@@ -52,6 +53,12 @@ def detection_plan(db_path, model_path):
                 "SELECT DISTINCT session_id FROM raw_events WHERE id > ? AND id <= ? AND session_id != 'unknown'",
                 (offset, watermark))]
         return selected, watermark, token, model_token is not None
+
+
+def invalidate_detection_checkpoint(db_path):
+    with closing(get_connection(db_path)) as conn:
+        conn.execute("DELETE FROM system_state WHERE key=?", (CHECKPOINT_KEY,))
+        conn.commit()
 
 
 def save_detection_checkpoint(db_path, watermark, token):
@@ -128,6 +135,11 @@ def _run_pipeline_pass(
     selected = None
     if incremental:
         selected, watermark, token, checkpoint_safe = detection_plan(target_db, target_model)
+    # A full pass can change previously classified sessions without advancing
+    # a checkpoint (e.g. invalid trust, interruption or concurrent model update).
+    # Invalidate before writing so restoring the old model cannot skip them.
+    if selected is None:
+        invalidate_detection_checkpoint(target_db)
     sessions_reconstructed = reconstruct_sessions(db_path=target_db, **({"target_session_ids": selected} if selected is not None else {}))
     logger.info("Session reconstruction completed: %d sessions updated", sessions_reconstructed)
 
@@ -136,7 +148,8 @@ def _run_pipeline_pass(
         db_path=target_db,
         model_path=target_model,
         **({"target_session_ids": selected} if selected is not None else {}),
-        **({"require_model": True} if incremental and checkpoint_safe and json.loads(token)["model"] != "missing" else {}),
+        **({"require_model": json.loads(token)["model"] != "missing",
+            "expected_model_token": json.loads(token)["model"]} if incremental and checkpoint_safe else {}),
     )
     if incremental and checkpoint_safe:
         _, _, current_token, current_safe = detection_plan(target_db, target_model)
