@@ -8,7 +8,6 @@ interface CyberCoreProps {
   events: LiveEvent[];
   selectedSessionId?: string | null;
   onSelectSession?: (sessionId: string) => void;
-  systemOnline?: boolean;
   isExpanded?: boolean;
   onToggleExpand?: () => void;
   minHeight?: number;
@@ -26,7 +25,6 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
   events,
   selectedSessionId = null,
   onSelectSession,
-  systemOnline = true,
   isExpanded = false,
   onToggleExpand,
   minHeight = 360,
@@ -34,14 +32,14 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const prefersReduced = useReducedMotion();
-  const telemetryRef = useRef({ sessions, events, selectedSessionId, onSelectSession, systemOnline });
+  const telemetryRef = useRef({ sessions, events, selectedSessionId, onSelectSession });
   const redrawRef = useRef<(() => void) | null>(null);
 
   // Refresh the data without restarting the visualization or its animation clock.
   useEffect(() => {
-    telemetryRef.current = { sessions, events, selectedSessionId, onSelectSession, systemOnline };
+    telemetryRef.current = { sessions, events, selectedSessionId, onSelectSession };
     redrawRef.current?.();
-  }, [sessions, events, selectedSessionId, onSelectSession, systemOnline]);
+  }, [sessions, events, selectedSessionId, onSelectSession]);
 
   const [zoom, setZoom] = useState<number>(1);
   const [hoveredNode, setHoveredNode] = useState<HoveredNode | null>(null);
@@ -252,7 +250,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
 
     const drawFrame = (dt: number) => {
       // Time-based interpolation keeps the same motion on 60/120/144Hz displays.
-      const { systemOnline, selectedSessionId } = telemetryRef.current;
+      const { selectedSessionId } = telemetryRef.current;
       const tr = transformRef.current;
       const damping = prefersReduced ? 1 : 1 - Math.exp(-10.5 * dt);
       tr.zoom += (tr.targetZoom - tr.zoom) * damping;
@@ -331,7 +329,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
 
       ctx.beginPath();
       ctx.arc(cx, cy, innerR, ringMidAngle + Math.PI, ringMidAngle + Math.PI * 1.75);
-      ctx.strokeStyle = systemOnline ? 'rgba(0, 255, 156, 0.5)' : 'rgba(255, 49, 88, 0.5)';
+      ctx.strokeStyle = 'rgba(130,197,222,.5)';
       ctx.lineWidth = 1.8;
       ctx.stroke();
 
@@ -390,7 +388,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
         else ctx.lineTo(hx, hy);
       }
       ctx.closePath();
-      ctx.strokeStyle = systemOnline ? '#00FF9C' : '#FF3158';
+      ctx.strokeStyle = '#82c5de';
       ctx.lineWidth = 1.3;
       ctx.stroke();
       ctx.restore();
@@ -402,8 +400,8 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       ctx.textBaseline = 'middle';
       ctx.fillText('HONEYNET', cx, cy - 5);
       ctx.font = '700 8px "JetBrains Mono", monospace';
-      ctx.fillStyle = systemOnline ? '#00FF9C' : '#FF3158';
-      ctx.fillText(systemOnline ? 'CORE: ONLINE' : 'CORE: DEGRADED', cx, cy + 7);
+      ctx.fillStyle = '#82c5de';
+      ctx.fillText('SESSIONS', cx, cy + 7);
 
       // 6. Real Observed Sensor Relays (Inner Ring)
       sensorNodes.forEach(({ sensor, sx, sy }) => {
@@ -579,12 +577,6 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
         boxShadow: 'inset 0 0 40px rgba(0, 0, 0, 0.9), 0 8px 32px rgba(0, 0, 0, 0.7)',
       }}
     >
-      {/* Technical Corner Brackets */}
-      <span className="hud-corner-bracket hud-top-left" />
-      <span className="hud-corner-bracket hud-top-right" />
-      <span className="hud-corner-bracket hud-bottom-left" />
-      <span className="hud-corner-bracket hud-bottom-right" />
-
       {/* Top HUD Overlay Bar */}
       <div
         className="mono"
@@ -594,7 +586,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
           left: 12,
           right: 12,
           display: 'flex',
-          justifyContent: 'space-between',
+          justifyContent: 'space-between', flexWrap: 'wrap',
           alignItems: 'center',
           fontSize: '10px',
           zIndex: 10,
@@ -603,10 +595,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#00D9FF' }}>
           <Crosshair size={12} />
-          <span style={{ fontWeight: 700, letterSpacing: '0.08em' }}>BLACKGRID // TOPOLOGY CORE MATRIX</span>
-          <span className={`soc-tag ${systemOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
-            {systemOnline ? 'TELEMETRY LINKED' : 'LINK DEGRADED'}
-          </span>
+          <span>Session map</span>
         </div>
 
         {/* Interactive Zoom & Expand Controls */}
@@ -705,17 +694,16 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
           left: 12,
           right: 12,
           display: 'flex',
-          justifyContent: 'space-between',
+          justifyContent: 'space-between', flexWrap: 'wrap',
           alignItems: 'center',
-          fontSize: '9.5px',
+          fontSize: '11px',
           color: '#8CA6B8',
           zIndex: 10,
           pointerEvents: 'none',
-          flexWrap: 'wrap',
           gap: '8px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
             <span style={{ width: 7, height: 7, border: '1px solid #00FF9C', display: 'inline-block' }} />
             OBSERVED SENSOR
@@ -733,8 +721,8 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
             BENIGN
           </span>
         </div>
-        <span style={{ color: '#526B7D' }}>
-          RINGS/FLOW MARKERS: ILLUSTRATIVE • NODES: OBSERVED TELEMETRY • DRAG/SCROLL TO PAN/ZOOM
+        <span style={{ color: '#a2b9ca' }}>
+          Nodes show recorded data. Rings and flow are illustrative.
         </span>
       </div>
     </div>

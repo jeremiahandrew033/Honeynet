@@ -343,6 +343,7 @@ function WorkspaceApp() {
     );
   }
 
+  const technicalView = activeTab === 'overview' || commandCenterMode;
   const dbOnline = healthData?.database.status === 'Available';
   const mlOnline = healthData?.ml_model.status === 'Available';
   const logOnline = healthData?.ingestion.status === 'Available';
@@ -488,14 +489,14 @@ function WorkspaceApp() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
               <div className="soc-telemetry-item">
                 <span>DATABASE:</span>
-                <span className="soc-telemetry-val" style={{ color: dbOnline ? '#00FF9C' : '#FF3158' }}>
-                  {healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : 'SYNCING'}
+                <span className="soc-telemetry-val" style={{ color: technicalView ? '#b0c3d2' : dbOnline ? '#00FF9C' : '#FF3158' }}>
+                  {technicalView ? (healthData?.database.status || '—') : healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : 'SYNCING'}
                 </span>
               </div>
               <div className="soc-telemetry-item">
                 <span>RF ENGINE:</span>
-                <span className="soc-telemetry-val" style={{ color: mlOnline ? '#00FF9C' : '#FFB020' }}>
-                  {healthData ? (mlOnline ? 'READY' : 'UNLOADED') : 'SYNCING'}
+                <span className="soc-telemetry-val" style={{ color: technicalView ? '#b0c3d2' : mlOnline ? '#00FF9C' : '#FFB020' }}>
+                  {technicalView ? (healthData?.ml_model.status || '—') : healthData ? (mlOnline ? 'READY' : 'UNLOADED') : 'SYNCING'}
                 </span>
               </div>
             </div>
@@ -547,15 +548,15 @@ function WorkspaceApp() {
               <span className="mono" style={{ fontSize: '12px', fontWeight: 800, color: '#fff', letterSpacing: '0.1em' }}>
                 HONEYNET // BLACKGRID
               </span>
-              <span className={`soc-tag ${dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
-                <PulsingBadge color={dbOnline ? '#00FF9C' : '#FF3158'} size={5} />
-                <span>DB: {healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : '...'}</span>
+              <span className={`soc-tag ${technicalView ? '' : dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
+                {!technicalView && <PulsingBadge color={dbOnline ? '#00FF9C' : '#FF3158'} size={5} />}
+                <span>DB: {technicalView ? (healthData?.database.status || '—') : healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : '...'}</span>
               </span>
-              <span className={`soc-tag ${logOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
-                <span>LOG: {healthData ? (logOnline ? 'AVAILABLE' : 'UNAVAILABLE') : '...'}</span>
+              <span className={`soc-tag ${technicalView ? '' : logOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
+                <span>LOG: {technicalView ? (healthData?.ingestion.status || '—') : healthData ? (logOnline ? 'AVAILABLE' : 'UNAVAILABLE') : '...'}</span>
               </span>
-              <span className={`soc-tag ${mlOnline ? 'soc-tag-success' : 'soc-tag-warning'}`}>
-                <span>RF: {healthData ? (mlOnline ? 'LOADED' : 'MISSING') : '...'}</span>
+              <span className={`soc-tag ${technicalView ? '' : mlOnline ? 'soc-tag-success' : 'soc-tag-warning'}`}>
+                <span>RF: {technicalView ? (healthData?.ml_model.status || '—') : healthData ? (mlOnline ? 'LOADED' : 'MISSING') : '...'}</span>
               </span>
             </div>
 
@@ -610,7 +611,7 @@ function WorkspaceApp() {
               <div className="fui-scanlines" />
               <div
                 style={{
-                  display: 'flex',
+                  display: 'flex', flexWrap: 'wrap',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   padding: '6px 12px',
@@ -619,20 +620,20 @@ function WorkspaceApp() {
                   flexShrink: 0,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
                   <HoneynetLogo size={26} animated={!prefersReduced} />
                   <span className="mono" style={{ fontSize: '13px', fontWeight: 800, color: '#fff', letterSpacing: '0.1em' }}>
-                    HONEYNET // BLACKGRID FULLSCREEN COMMAND CENTER
+                    Honeynet
                   </span>
-                  <span className={`soc-tag ${dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
-                    DB: {dbOnline ? 'ONLINE' : 'OFFLINE'}
+                  <span className="soc-tag">
+                    DB: {healthData?.database.status || '—'}
                   </span>
-                  <span className={`soc-tag ${mlOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
-                    RF: {mlOnline ? 'LOADED' : 'UNLOADED'}
+                  <span className="soc-tag">
+                    RF: {healthData?.ml_model.status || '—'}
                   </span>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
                   <UtcClock />
                   <button
                     type="button"
@@ -661,6 +662,7 @@ function WorkspaceApp() {
 
               <div style={{ flex: 1, minHeight: 0 }}>
                 <Suspense fallback={<WorkspaceLoading />}><BlackgridWorkspace
+                  syncError={syncError} lastSync={lastSync}
                   overview={overview}
                   events={events}
                   sessions={sessions}
@@ -679,7 +681,7 @@ function WorkspaceApp() {
         </AnimatePresence>
 
         {/* Viewport Router */}
-        <div className={`soc-content ${activeTab === 'overview' ? 'blackgrid-viewport' : ''}`}>
+        <div inert={commandCenterMode} className={`soc-content ${activeTab === 'overview' ? 'blackgrid-viewport' : ''}`}>
           <AnimatePresence mode="wait">
             <motion.div
               key={activeTab}
@@ -698,6 +700,7 @@ function WorkspaceApp() {
               {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
               {activeTab === 'overview' && (
                 <Suspense fallback={<WorkspaceLoading />}><BlackgridWorkspace
+                  syncError={syncError} lastSync={lastSync}
                   overview={overview}
                   events={events}
                   sessions={sessions}
