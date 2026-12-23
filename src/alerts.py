@@ -31,6 +31,7 @@ from database import get_connection, init_db
 from src.ml.classifier import load_model_with_provenance, predict_session
 from src.ml.features import FEATURE_NAMES
 from src.ioc_detection import load_watchlist, evaluate_ioc_matches, watchlist_revision
+from src.attack_mapping import ALERT_TECHNIQUES, evaluate_attack_candidates
 from datetime import datetime, timezone
 from src.soc_operations import policy
 
@@ -265,8 +266,15 @@ def process_alerts_for_sessions(
                     match["fingerprint"] = generate_alert_fingerprint(session_id, f"ioc_match:{match.pop('ioc_id')}")
                     candidate_alerts.append(match)
 
+                mapped = {}
+                if any(alt["alert_type"] in ALERT_TECHNIQUES for alt in candidate_alerts):
+                    mapped = {item["technique_id"]: item
+                              for item in evaluate_attack_candidates(conn, session_id)}
                 for alt in candidate_alerts:
                     evidence = json.loads(alt['details'])
+                    technique = ALERT_TECHNIQUES.get(alt["alert_type"])
+                    if technique in mapped:
+                        evidence["attack_candidate"] = mapped[technique]
                     evidence["evidence_type"] = "model_decision" if alt["alert_type"].startswith("ml_") else (
                         "ioc_match" if alt["alert_type"] == "ioc_match" else "observed_behavior")
                     evidence["detected_at"] = datetime.now(timezone.utc).isoformat()

@@ -163,6 +163,8 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
             "CREATE INDEX IF NOT EXISTS idx_raw_events_source_ip ON raw_events(source_ip);"
         )
 
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_raw_events_session_type ON raw_events(session_id, event_type, id);")
+
         # 2. sessions table
         cursor.execute(
             """

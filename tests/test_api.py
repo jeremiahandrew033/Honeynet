@@ -8,7 +8,8 @@ from unittest.mock import patch
 from secrets import token_urlsafe
 from fastapi.testclient import TestClient
 
-from database import init_db
+from database import init_db, get_connection
+from contextlib import closing
 from src.api import app
 from src.auth import create_operator, create_session
 
@@ -186,6 +187,34 @@ class TestFastAPIBackend(unittest.TestCase):
             self.assertIn("duration_sec", sess)
             self.assertNotIn("raw_payload", sess)
             self.assertNotIn("password", sess)
+
+    def test_session_attack_mapping_access_and_evidence(self):
+        session = "phase5-api-fixture"
+        with closing(get_connection(self.db_path)) as conn:
+            conn.execute("INSERT INTO sessions(session_id,start_time) VALUES(?,?)", (session, "2026-01-01T00:00:00Z"))
+            row = conn.execute(
+                "INSERT INTO raw_events(event_id,session_id,timestamp,event_type,raw_payload) VALUES(?,?,?,?,?)",
+                ("phase5-api-event", session, "2026-01-01T00:00:00Z", "cowrie.command.input",
+                 '{"input":"private fixture command"}'),
+            )
+            raw_id = row.lastrowid
+            conn.commit()
+        try:
+            path = f"/api/sessions/{session}"
+            self.assertEqual(self.client.get(path).status_code, 401)
+            self.assertEqual(self.client.get(path, headers={"Authorization": f"Bearer {self.tokens['viewer']}"}).status_code, 403)
+            for role in ("analyst", "admin"):
+                response = self.client.get(path, headers={"Authorization": f"Bearer {self.tokens[role]}"})
+                self.assertEqual(response.status_code, 200)
+                item, = response.json()["attack_mapping"]["candidates"]
+                self.assertEqual(item["technique_id"], "T1059.004")
+                self.assertEqual(item["evidence"], [{"raw_event_id": raw_id, "event_type": "cowrie.command.input"}])
+                self.assertNotIn("private fixture command", response.text)
+        finally:
+            with closing(get_connection(self.db_path)) as conn:
+                conn.execute("DELETE FROM raw_events WHERE session_id=?", (session,))
+                conn.execute("DELETE FROM sessions WHERE session_id=?", (session,))
+                conn.commit()
 
     def test_attackers_endpoint(self):
         response = self.client.get("/api/attackers", headers=self.auth_headers)

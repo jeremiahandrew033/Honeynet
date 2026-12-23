@@ -134,3 +134,30 @@ export interface SystemHealthData {
   };
 }
 
+
+export interface AttackCandidate {
+  technique_id: string;
+  technique_name: string;
+  tactic: string;
+  tactic_id: string;
+  mapping_status: 'candidate';
+  observation: string;
+  rationale: string;
+  ruleset_version: string;
+  reference: string;
+  evidence: {raw_event_id: number; event_type: string}[];
+  evidence_sample_truncated: boolean;
+}
+
+export interface AttackMapping {
+  ruleset_version: string;
+  scope: string;
+  disclaimer: string;
+  candidates: AttackCandidate[];
+}
+
+export interface SessionDetail {
+  session: SessionRecord;
+  events: LiveEvent[];
+  attack_mapping?: AttackMapping;
+}

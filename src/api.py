@@ -62,6 +62,7 @@ from src.ml.classifier import get_model_metadata_path
 from src.ml.artifact_security import verified_model_bytes
 from src.ml.drift import monitor_distribution
 from src.ioc_detection import normalize_indicator
+from src.attack_mapping import session_attack_mapping
 from src.soc_operations import CaseAction, PolicyChange, list_cases, case_detail, apply_action, policy, change_policy
 from contextlib import closing
 from src.export_security import EXPORT_FIELDS, MAX_EXPORT_ROWS, ExportTooLarge, serialize_export
@@ -789,6 +790,7 @@ def api_session_detail(
     return {
         "session": sess,
         "events": events,
+        "attack_mapping": session_attack_mapping(DB_PATH, session_id),
     }
 
 

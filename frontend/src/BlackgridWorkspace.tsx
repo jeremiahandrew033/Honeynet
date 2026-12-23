@@ -1,3 +1,4 @@
+import { AttackMappingPanel } from './AttackMappingPanel';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Activity,
@@ -28,6 +29,7 @@ import type {
   LiveEvent,
   OverviewData,
   SessionRecord,
+  SessionDetail,
   SystemHealthData,
 } from './types';
 
@@ -38,7 +40,7 @@ interface BlackgridWorkspaceProps {
   attackers: AttackerSummary[];
   alerts: AlertRecord[];
   healthData: SystemHealthData | null;
-  sessionDetail: { session: SessionRecord; events: LiveEvent[] } | null;
+  sessionDetail: SessionDetail | null;
   onSelectSession: (sessionId: string) => void;
   onCloseSessionDetail: () => void;
   onNavigateTab?: (tabId: string) => void;
@@ -372,6 +374,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
 
                   <div className="hud-kv-row"><span>OBSERVED INDICATORS</span><span>{[sessionDetail.session.has_root_attempt && 'Root attempt', sessionDetail.session.has_recon_command && 'Reconnaissance', sessionDetail.session.has_suspicious_tool && 'Suspicious tool'].filter(Boolean).join(' · ') || 'None flagged'}</span></div>
                   {sessionDetail.session.ml_review_required === 1 && <div role="status" className="mono" style={{overflowWrap:'anywhere', color:'#FFB020'}}>Manual review required: {sessionDetail.session.ml_review_reasons || 'Model abstained.'}</div>}
+                  <AttackMappingPanel mapping={sessionDetail.attack_mapping} />
                   <div className="mono" style={{ marginTop: '10px', marginBottom: '5px', color: '#8CA6B8', fontSize: '9.5px' }}>
                     LOADED SESSION EVENTS ({sessionDetail.events.length})
                   </div>

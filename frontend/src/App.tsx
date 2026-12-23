@@ -1,3 +1,4 @@
+import { AttackMappingPanel } from './AttackMappingPanel';
 import { lazy, Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import {
   ShieldAlert,
@@ -56,6 +57,7 @@ import type {
   TimelineBucket,
   LiveEvent,
   SessionRecord,
+  SessionDetail,
   AttackerSummary,
   EventTypeDistribution,
   AlertRecord,
@@ -119,7 +121,7 @@ function WorkspaceApp() {
   const [_timeline, setTimeline] = useState<TimelineBucket[]>([]);
   const [events, setEvents] = useState<LiveEvent[]>([]);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
-  const [sessionDetail, setSessionDetail] = useState<{ session: SessionRecord; events: LiveEvent[] } | null>(null);
+  const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
   const [attackers, setAttackers] = useState<AttackerSummary[]>([]);
   const [distribution, setDistribution] = useState<EventTypeDistribution[]>([]);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
@@ -979,6 +981,7 @@ function WorkspaceApp() {
                     </div>
                   </div>
 
+                  <AttackMappingPanel mapping={sessionDetail.attack_mapping} />
                   <div style={{ fontSize: '11px', fontWeight: 600, color: '#94a3b8', marginBottom: 6 }}>
                     CHRONOLOGICAL SESSION EVENT LOG ({sessionDetail.events.length} events)
                   </div>
