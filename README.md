@@ -61,11 +61,16 @@ Honeynet is an enterprise-grade Security Operations Center (SOC) intelligence an
 
 ## Quickstart
 
-### 1. Provision Local Administrator
+### 1. Provision Local Operators
+No default operational passwords or pre-seeded `analyst` user are shipped in `data/auth/auth.db`. Provision only the accounts you need (never commit credentials):
 ```powershell
-python -m src.auth_cli create-operator --username admin --role admin
-python -m src.auth_cli create-operator --username analyst --role analyst
-python -m src.auth_cli create-operator --username viewer --role viewer
+.venv\Scripts\python.exe -m src.auth_cli create-operator --username admin --role admin
+.venv\Scripts\python.exe -m src.auth_cli create-operator --username analyst --role analyst
+.venv\Scripts\python.exe -m src.auth_cli create-operator --username viewer --role viewer
+```
+Verify registered accounts and 2FA status at any time with:
+```powershell
+.venv\Scripts\python.exe -m src.auth_cli list-operators
 ```
 
 ### 2. Run Single-Pass Ingestion or Continuous Daemon
@@ -86,7 +91,13 @@ python -m pip install -r requirements.txt
 npm --prefix frontend ci
 ```
 
-Double-click `start.cmd` or run `.\start.cmd` in PowerShell. The launcher starts the FastAPI backend and Vite frontend, verifies HTTP connectivity through the frontend proxy, and opens the local website. Press Ctrl+C to stop the services. Cowrie and ingestion are separate processes (see step 2).
+Run `.\start-honeynet.cmd` in PowerShell or Command Prompt (or double-click `start-honeynet.cmd`; `start.cmd` is also supported). `start-honeynet.cmd` resolves the project directory, checks the Python environment (`.venv` or system Python with FastAPI, Uvicorn, `qrcode`, and `scikit-learn`), verifies `npm.cmd` and `frontend\node_modules`, and launches `start.py` (operational backend `src.api:app` on port `8001`, isolated demo backend `src.demo_server` on port `8003`, and Vite frontend on port `5173`). Use `.\start-honeynet.cmd --check` for a quick health check, `--normal-only` for operational mode only, or `--demo` for demo mode only. Press Ctrl+C to stop the services. Cowrie and ingestion (`python -m src.monitor --daemon`) are separate processes (see step 2).
+
+#### Windows & Model Troubleshooting
+- **PowerShell `npm.ps1` execution policy**: If PowerShell blocks `npm`, use `npm.cmd` (for example `npm.cmd run lint` or `npm.cmd run build`).
+- **ML model shows `RF: MISSING` or `Model Metadata Unavailable`**: `src/ml/artifact_security.py` verifies the Ed25519 signature and requires the `scikit-learn` version in `data/model-v3.joblib.manifest.json` to match the running Python interpreter. Always run the backend and `python -m src.ml.classifier` with the same Python environment (`.venv` uses `scikit-learn 1.10.0`).
+- **Port conflicts (`8001`, `8003`, `5173`, `5175`)**: If another service holds a port, stop the conflicting Honeynet instance before relaunching `start-honeynet.cmd`.
+- **Analyst login returns `Invalid credentials or code`**: Confirm the operator exists in `data/auth/auth.db` using `list-operators`, ensure the account is active, and verify TOTP clock sync if 2FA is enabled.
 
 Manual startup in two terminals:
 
@@ -101,9 +112,12 @@ Open http://127.0.0.1:5173. Use your provisioned account or the local demo crede
 
 Each account opens its assigned experience: Viewer opens the demo and aggregate statistics; Analyst opens BLACKGRID; Administrator opens account management and audit history. All roles can access Project Overview and the isolated scripted demo. Sample scenarios never make network attacks, invoke the model, or write telemetry. Detailed session summaries are available only to analysts and admins. Passwords are prompted during CLI provisioning; no default accounts are created.
 
-### 4. Run Test Suite
+### 4. Run Test Suite & Frontend Checks
 ```powershell
-python3 -m unittest discover tests -v
+.venv\Scripts\python.exe -m unittest discover -s tests -q
+cd frontend
+npm.cmd run lint
+npm.cmd run build
 ```
 
 ## Isolated local demonstration (v2)

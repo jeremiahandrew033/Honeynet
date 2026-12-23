@@ -624,6 +624,114 @@ def api_timeline(
     return get_sessions_timeline(limit=limit, db_path=DB_PATH)
 
 
+_sse_lock = Lock()
+_sse_connections = 0
+MAX_SSE_CONNECTIONS = 16
+
+
+def _parse_last_event_id(raw_value: Optional[str]) -> int:
+    if raw_value is None:
+        return 0
+    text = raw_value.strip()
+    if not text or not text.isdigit():
+        return 0
+    return max(0, int(text))
+
+
+@app.get("/api/events/stream")
+async def api_events_stream(
+    request: Request,
+    last_event_id: Optional[str] = Query(default=None, max_length=32),
+    max_batches: Optional[int] = Query(default=None, ge=1, le=50),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+):
+    """Authenticated Server-Sent Events (SSE) stream of newly ingested telemetry."""
+    global _sse_connections
+    with _sse_lock:
+        if _sse_connections >= MAX_SSE_CONNECTIONS:
+            raise HTTPException(status_code=429, detail="Too many active event streams.")
+        _sse_connections += 1
+
+    cursor_id = _parse_last_event_id(request.headers.get("last-event-id") or last_event_id)
+    session_token = getattr(request.state, "session_token", "")
+
+    async def event_generator():
+        nonlocal cursor_id
+        global _sse_connections
+        batches = 0
+        last_heartbeat = rate_clock()
+        try:
+            # Emit initial retry hint so EventSource / fetch clients reconnect cleanly.
+            yield "retry: 3000\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                if not session_token or not validate_session(session_token, db_path=DB_PATH):
+                    yield "event: session_expired\ndata: {\"detail\":\"Session expired\"}\n\n"
+                    break
+
+                rows: List[Dict[str, Any]] = []
+                online, _ = check_database_status(DB_PATH)
+                if online:
+                    with closing(get_connection(DB_PATH)) as conn:
+                        cur = conn.cursor()
+                        if cursor_id == 0:
+                            # On initial connect without Last-Event-ID, send up to 50 recent events in chronological order.
+                            cur.execute(
+                                """
+                                SELECT id, event_id, session_id, timestamp, event_type,
+                                       source_ip, source_port, sensor, created_at
+                                FROM raw_events
+                                ORDER BY id DESC
+                                LIMIT 50;
+                                """
+                            )
+                            rows = [dict(r) for r in reversed(cur.fetchall())]
+                        else:
+                            cur.execute(
+                                """
+                                SELECT id, event_id, session_id, timestamp, event_type,
+                                       source_ip, source_port, sensor, created_at
+                                FROM raw_events
+                                WHERE id > ?
+                                ORDER BY id ASC
+                                LIMIT 100;
+                                """,
+                                (cursor_id,),
+                            )
+                            rows = [dict(r) for r in cur.fetchall()]
+
+                for row in rows:
+                    row_id = int(row["id"])
+                    if row_id <= cursor_id:
+                        continue
+                    cursor_id = row_id
+                    yield f"id: {row_id}\nevent: telemetry\ndata: {json.dumps(row)}\n\n"
+                    last_heartbeat = rate_clock()
+
+                batches += 1
+                if max_batches is not None and batches >= max_batches:
+                    break
+
+                if rate_clock() - last_heartbeat >= 15.0:
+                    yield ": heartbeat\n\n"
+                    last_heartbeat = rate_clock()
+
+                await asyncio.sleep(2.0)
+        finally:
+            with _sse_lock:
+                _sse_connections = max(0, _sse_connections - 1)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.get("/api/events")
 def api_events(
     limit: int = Query(default=100, ge=1, le=1000),
@@ -1079,3 +1187,132 @@ def api_admin_audit_logs(
         return [dict(row) for row in cur.fetchall()]
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# IOC Management (CRUD)
+# ---------------------------------------------------------------------------
+class IocCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    indicator: str = Field(..., min_length=1, max_length=256)
+    indicator_type: str = Field(..., pattern="^(ip|domain|hash|url|username)$")
+    severity: str = Field(default="WARNING", pattern="^(INFO|WARNING|HIGH|CRITICAL)$")
+    source: str = Field(default="manual", min_length=1, max_length=64)
+    notes: str = Field(default="", max_length=500)
+
+
+class IocUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    severity: Optional[str] = Field(default=None, pattern="^(INFO|WARNING|HIGH|CRITICAL)$")
+    source: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+
+@app.get("/api/iocs")
+def api_list_iocs(
+    indicator_type: Optional[str] = Query(default=None, pattern="^(ip|domain|hash|url|username)$"),
+    severity: Optional[str] = Query(default=None, pattern="^(INFO|WARNING|HIGH|CRITICAL)$"),
+    q: Optional[str] = Query(default=None, max_length=128),
+    limit: int = Query(default=100, ge=1, le=500),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> List[Dict[str, Any]]:
+    init_db(DB_PATH)
+    with closing(get_connection(DB_PATH)) as conn:
+        clauses = ["1=1"]
+        params: List[Any] = []
+        if indicator_type:
+            clauses.append("indicator_type = ?")
+            params.append(indicator_type)
+        if severity:
+            clauses.append("severity = ?")
+            params.append(severity)
+        if q:
+            clauses.append("(indicator LIKE ? OR notes LIKE ?)")
+            params.extend([f"%{q.strip()}%", f"%{q.strip()}%"])
+        params.append(limit)
+        rows = conn.execute(
+            f"""
+            SELECT id, indicator, indicator_type, severity, source, notes, created_by, created_at, updated_at
+            FROM iocs
+            WHERE {' AND '.join(clauses)}
+            ORDER BY id DESC
+            LIMIT ?;
+            """,
+            tuple(params),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+@app.post("/api/iocs", status_code=status.HTTP_201_CREATED)
+def api_create_ioc(
+    payload: IocCreateRequest,
+    user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    indicator = payload.indicator.strip()
+    if not indicator:
+        raise HTTPException(status_code=422, detail="Indicator cannot be empty.")
+    init_db(DB_PATH)
+    with closing(get_connection(DB_PATH)) as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO iocs (indicator, indicator_type, severity, source, notes, created_by)
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                (indicator, payload.indicator_type, payload.severity, payload.source.strip(), payload.notes.strip(), user["username"]),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT id, indicator, indicator_type, severity, source, notes, created_by, created_at, updated_at FROM iocs WHERE id = ?;",
+                (cur.lastrowid,),
+            ).fetchone()
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="IOC indicator already exists for this type.")
+    log_audit_event("IOC_CREATED", username=user["username"], details=f"{payload.indicator_type}:{indicator} ({payload.severity})", db_path=DB_PATH)
+    return dict(row)
+
+
+@app.patch("/api/iocs/{ioc_id}")
+def api_update_ioc(
+    ioc_id: int,
+    payload: IocUpdateRequest,
+    user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    init_db(DB_PATH)
+    with closing(get_connection(DB_PATH)) as conn:
+        existing = conn.execute(
+            "SELECT id, indicator, indicator_type, severity, source, notes, created_by, created_at, updated_at FROM iocs WHERE id = ?;",
+            (ioc_id,),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="IOC not found.")
+        new_sev = payload.severity if payload.severity is not None else existing["severity"]
+        new_src = payload.source.strip() if payload.source is not None else existing["source"]
+        new_notes = payload.notes.strip() if payload.notes is not None else existing["notes"]
+        conn.execute(
+            "UPDATE iocs SET severity = ?, source = ?, notes = ?, updated_at = datetime('now','utc') WHERE id = ?;",
+            (new_sev, new_src, new_notes, ioc_id),
+        )
+        conn.commit()
+        updated = conn.execute(
+            "SELECT id, indicator, indicator_type, severity, source, notes, created_by, created_at, updated_at FROM iocs WHERE id = ?;",
+            (ioc_id,),
+        ).fetchone()
+    log_audit_event("IOC_UPDATED", username=user["username"], details=f"IOC #{ioc_id} -> {new_sev}", db_path=DB_PATH)
+    return dict(updated)
+
+
+@app.delete("/api/iocs/{ioc_id}")
+def api_delete_ioc(
+    ioc_id: int,
+    admin: Dict[str, Any] = Depends(require_role("admin")),
+) -> Dict[str, Any]:
+    init_db(DB_PATH)
+    with closing(get_connection(DB_PATH)) as conn:
+        existing = conn.execute("SELECT id, indicator, indicator_type FROM iocs WHERE id = ?;", (ioc_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="IOC not found.")
+        conn.execute("DELETE FROM iocs WHERE id = ?;", (ioc_id,))
+        conn.commit()
+    log_audit_event("IOC_DELETED", username=admin["username"], details=f"IOC #{ioc_id} ({existing['indicator_type']}:{existing['indicator']})", db_path=DB_PATH)
+    return {"status": "deleted", "id": ioc_id}
