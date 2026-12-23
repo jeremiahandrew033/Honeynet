@@ -146,14 +146,7 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
         elapsed = None
         if live and not blocked:
             before = time.perf_counter_ns()
-            try:
-                proposal = llm.model_proposals(model, model_digest, evidence)
-                report["validated_candidates"] = llm.validate_proposals(proposal, evidence, baseline)
-                report["status"] = "validated" if report["validated_candidates"] else "abstained"
-            except llm.ModelUnavailable:
-                report["status"] = "unavailable"
-            except ValueError:
-                report["status"] = "rejected"
+            report = llm.analyze_evidence(model, model_digest, evidence, baseline)
             elapsed = (time.perf_counter_ns() - before) / 1_000_000
             model_times.append(elapsed)
         scored.append((set(label["techniques"]), report))
@@ -162,7 +155,8 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
                         "validated": sorted(m["technique_id"] for m in report["validated_candidates"])
                         if live and not blocked else None,
                         "model_status": report["status"] if live and not blocked else "not_run",
-                        "baseline_ms": baseline_times[-1], "model_ms": elapsed})
+                        "baseline_ms": baseline_times[-1], "model_ms": elapsed,
+                        "attempts": report.get("attempts", [])})
     if snapshot_digest(db_path) != digest:
         raise ValueError("Snapshot changed during benchmark; discard results")
     scores = llm.score_reports(scored)
@@ -174,7 +168,8 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
     else:
         model_scores = {"per_technique": scores["per_technique"]["validated_candidates"],
                         "statuses": scores["statuses"], "response_coverage": scores["response_coverage"],
-                        "candidate_coverage": scores["candidate_coverage"]}
+                        "candidate_coverage": scores["candidate_coverage"],
+                        "attempt_diagnostics": scores["attempt_diagnostics"]}
         status = "complete" if scores["response_coverage"] == 1 else "partial_or_failed"
     return {
         "benchmark_version": "honeynet-research-v1",

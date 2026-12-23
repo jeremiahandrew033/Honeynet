@@ -141,7 +141,61 @@ class LocalAttackLLMTests(unittest.TestCase):
         for private in ("private fixture text", "fixture-user", "192.0.2.7", "opaque-event-", "raw_event_id"):
             self.assertNotIn(private, serialized)
         self.assertFalse(body["stream"])
+        self.assertIs(body["think"], False)
         self.assertEqual(body["format"], llm.SCHEMA)
+
+    def test_correction_retry_rejects_unsupported_claim_then_accepts_complete_response(self):
+        # Reproduce the observed wrong-but-valid hallucination: valid brute force
+        # plus a shell claim citing a login success rather than a shell event.
+        evidence = [e for e in self.ev if e["event_type"] in
+                    ("cowrie.login.failed", "cowrie.login.success")]
+        baseline = [self.baseline[0]]
+        first = {"candidates": [self.candidate(), self.candidate("T1059.004", "TA0002", [8])]}
+        corrected = {"candidates": [self.candidate()]}
+        inventory = {"models": [{"name": MODEL, "size": 100, "digest": DIGEST}]}
+        def envelope(proposal):
+            return {"model": MODEL, "done": True, "done_reason": "stop",
+                    "response": json.dumps(proposal)}
+        with patch.object(llm, "_request", side_effect=[
+                inventory, envelope(first), inventory, inventory, envelope(corrected), inventory]) as request:
+            report = llm.analyze_evidence(MODEL, DIGEST, evidence, baseline)
+        self.assertEqual(report["status"], "validated")
+        self.assertEqual(report["attempts"], [{"status": "rejected", "reason": "unsupported_technique"},
+                                             {"status": "validated"}])
+        self.assertEqual([item["technique_id"] for item in report["validated_candidates"]], ["T1110"])
+        initial, retry = [call.args[2] for call in request.call_args_list if call.args[0] == "POST"]
+        self.assertIs(initial["think"], False)
+        self.assertIs(retry["think"], False)
+        self.assertEqual(initial["prompt"], retry["prompt"])
+        self.assertEqual(initial["format"], retry["format"])
+        self.assertIn("previous response failed validation", retry["system"])
+        self.assertNotIn("unsupported_technique", retry["system"])
+        self.assertNotIn("raw_event_id", json.dumps(retry))
+
+    def test_retry_exhaustion_preserves_whole_response_rejection(self):
+        invalid = {"candidates": [self.candidate(), self.candidate(tactic="TA0002")]}
+        with patch.object(llm, "model_proposals", return_value=invalid) as propose:
+            result = llm.analyze_evidence(MODEL, DIGEST, self.ev, self.baseline)
+        self.assertEqual(propose.call_count, 2)
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(result["validated_candidates"], [])
+        self.assertEqual([a["status"] for a in result["attempts"]], ["rejected", "rejected"])
+
+    def test_transport_failure_not_retried_and_initial_rejection_retained(self):
+        with patch.object(llm, "model_proposals", side_effect=llm.ModelUnavailable("offline")) as propose:
+            report = llm.analyze_evidence(MODEL, DIGEST, self.ev, self.baseline)
+        self.assertEqual(propose.call_count, 1)
+        self.assertEqual(report["status"], "unavailable")
+        with patch.object(llm, "model_proposals", side_effect=[
+                llm.ProposalRejected("malformed_json"), llm.ModelUnavailable("offline")]):
+            report = llm.analyze_evidence(MODEL, DIGEST, self.ev, self.baseline)
+        self.assertEqual(report["status"], "unavailable")
+        self.assertEqual(report["attempts"][0]["reason"], "malformed_json")
+        self.assertEqual(report["validated_candidates"], [])
+        scores = llm.score_reports([({"T1110"}, report)])
+        self.assertEqual(scores["attempt_diagnostics"]["first_pass_rejected"], 1)
+        self.assertEqual(scores["attempt_diagnostics"]["retried_sessions"], 1)
+        self.assertEqual(scores["attempt_diagnostics"]["retry_recovered"], 0)
 
     def test_cloud_model_mismatch_and_replacement_refused(self):
         for model_row in (

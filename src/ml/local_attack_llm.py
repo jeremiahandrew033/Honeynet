@@ -13,7 +13,8 @@ from database import require_telemetry_only
 from src.attack_mapping import CATALOG, RULESET_VERSION, SAMPLE_LIMIT, evaluate_attack_candidates
 from src.ml.attack_stix import SHA256, strict_json, verify_catalog
 
-PROMPT_VERSION = "honeynet-local-attack-v1"
+PROMPT_VERSION = "honeynet-local-attack-v2"
+MAX_MODEL_ATTEMPTS = 2
 # No user-controlled URL, port, proxy, command, tools, raw payload or network fetch.
 HOST, PORT = "127.0.0.1", 11434
 MAX_RESPONSE_BYTES = 256 * 1024
@@ -48,6 +49,14 @@ SCHEMA = {
 
 class ModelUnavailable(RuntimeError):
     pass
+
+
+class ProposalRejected(ValueError):
+    """Stable, non-sensitive reason code for research reporting."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
 
 
 def snapshot(db_path, session_id):
@@ -116,7 +125,7 @@ def _verify_installed_model(model, expected_digest):
         raise ModelUnavailable("Local model identity or locality check failed")
 
 
-def model_proposals(model, digest, evidence):
+def model_proposals(model, digest, evidence, *, correction=False):
     if DEMO_MODE:
         raise ValueError("Local model analysis is disabled in demo mode")
     _verify_installed_model(model, digest)
@@ -127,13 +136,22 @@ def model_proposals(model, digest, evidence):
         "observations": safe,
     }
     response = _request("POST", "/api/generate", {
-        "model": model, "stream": False, "format": SCHEMA,
-        "system": ("Propose only candidate ATT&CK behaviors supported by the event metadata. "
-                   "Cite the provided evidence IDs, use only the supplied catalog, and omit unsupported techniques. "
-                   "Five distinct failed logins are required for T1110; command input or rejection for T1059.004; "
-                   "download or failed download for T1105. A login success alone is insufficient. "
-                   "Return only the specified JSON object; empty candidates means abstention. "
-                   "Never infer compromise, actor identity, or intent."),
+        "model": model, "stream": False, "think": False, "format": SCHEMA,
+        "system": (
+            "Classify only the supplied event types as ATT&CK behavioral candidates. "
+            "Return the complete JSON candidate list; each candidate must cite distinct supplied evidence IDs. "
+            "Use T1110/TA0006 ONLY for at least five cowrie.login.failed events. "
+            "Use T1059.004/TA0002 ONLY for cowrie.command.input or cowrie.command.failed. "
+            "Use T1105/TA0011 ONLY for cowrie.session.file_download or cowrie.session.file_download.failed. "
+            "A cowrie.session.connect or cowrie.login.success is NOT shell input, download, or failed login evidence. "
+            "An upload alone is NOT a download; four failed logins do NOT meet the five-failure rule. "
+            "Check every cited event type against its technique. Omit any unsupported candidate entirely. "
+            "Do not infer execution, other actions, compromise, actor identity or intent. "
+            "Return an empty candidates array when there is no supported behavior. "
+            + ("The previous response failed validation. Reconsider the original observations independently; "
+               "return a complete corrected list, not a patch. Do not add unsupported claims."
+               if correction else "")
+        ),
         "prompt": json.dumps(prompt, sort_keys=True),
         "options": {"temperature": 0, "seed": 42, "num_predict": 512, "num_ctx": 4096},
     })
@@ -143,33 +161,42 @@ def model_proposals(model, digest, evidence):
         raise ModelUnavailable("Incomplete or mismatched model response")
     output = response["response"]
     if len(output.encode("utf-8", errors="replace")) > MAX_MODEL_OUTPUT_BYTES:
-        raise ValueError("Model output exceeds limit")
-    return strict_json(output)
+        raise ProposalRejected("output_limit")
+    try:
+        return strict_json(output)
+    except ValueError:
+        raise ProposalRejected("malformed_json") from None
 
 
 def validate_proposals(proposal, evidence, baseline):
     """Reject the entire response if any claim is unsupported or malformed."""
     if not isinstance(proposal, dict) or set(proposal) != {"candidates"}:
-        raise ValueError("Invalid model proposal shape")
+        raise ProposalRejected("invalid_response_shape")
     items = proposal["candidates"]
     if not isinstance(items, list) or len(items) > len(CATALOG):
-        raise ValueError("Invalid candidate list")
+        raise ProposalRejected("invalid_candidate_list")
     by_id = {e["evidence_id"]: e for e in evidence}
     supported = {item["technique_id"]: item for item in baseline}
     seen = set()
     accepted = []
     for item in items:
         if not isinstance(item, dict) or set(item) != {"technique_id", "tactic_id", "evidence_ids"}:
-            raise ValueError("Invalid model candidate shape")
+            raise ProposalRejected("invalid_candidate_shape")
         technique, tactic, ids = item["technique_id"], item["tactic_id"], item["evidence_ids"]
-        if (not isinstance(technique, str) or technique not in CATALOG or technique in seen
-                or technique not in supported or tactic != CATALOG[technique][2]
-                or not isinstance(ids, list) or not 1 <= len(ids) <= 2 * SAMPLE_LIMIT
+        if not isinstance(technique, str) or technique not in CATALOG:
+            raise ProposalRejected("unknown_or_out_of_scope_technique")
+        if technique in seen:
+            raise ProposalRejected("duplicate_candidate")
+        if tactic != CATALOG[technique][2]:
+            raise ProposalRejected("tactic_mismatch")
+        if technique not in supported:
+            raise ProposalRejected("unsupported_technique")
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 2 * SAMPLE_LIMIT
                 or any(type(i) is not int or i not in by_id for i in ids) or len(set(ids)) != len(ids)):
-            raise ValueError("Invalid candidate identity, tactic or evidence")
+            raise ProposalRejected("invalid_evidence_ids")
         kinds, minimum = RULE_EVENTS[technique]
         if len(ids) < minimum or any(by_id[i]["event_type"] not in kinds for i in ids):
-            raise ValueError("Insufficient or irrelevant candidate evidence")
+            raise ProposalRejected("insufficient_or_irrelevant_evidence")
         seen.add(technique)
         # Canonical detector rationale is used, never arbitrary model-generated text.
         accepted.append({**supported[technique], "status": "validated_model_candidate",
@@ -178,21 +205,41 @@ def validate_proposals(proposal, evidence, baseline):
     return accepted
 
 
+def analyze_evidence(model, model_digest, evidence, baseline):
+    """One initial attempt and at most one whole-response correction.
+
+    No baseline labels, raw rejection output or expected answers are sent back
+    to the model. Transport/model availability failures are not retried.
+    """
+    report = {"baseline": baseline, "validated_candidates": [], "attempts": [],
+              "status": "unavailable"}
+    for index in range(MAX_MODEL_ATTEMPTS):
+        try:
+            proposal = model_proposals(model, model_digest, evidence,
+                                       **({"correction": True} if index else {}))
+            accepted = validate_proposals(proposal, evidence, baseline)
+            report["validated_candidates"] = accepted
+            report["status"] = "validated" if accepted else "abstained"
+            report["attempts"].append({"status": report["status"]})
+            break
+        except ModelUnavailable:
+            report["status"] = "unavailable"
+            report["attempts"].append({"status": "unavailable", "reason": "transport_or_model_unavailable"})
+            break
+        except ValueError as exc:
+            report["status"] = "rejected"
+            reason = exc.reason if isinstance(exc, ProposalRejected) else "invalid_model_response"
+            report["attempts"].append({"status": "rejected", "reason": reason})
+    return report
+
+
 def analyze_session(db_path, session_id, model, model_digest, catalog_digest):
     evidence, baseline = snapshot(db_path, session_id)
     report = {"ruleset_version": RULESET_VERSION, "prompt_version": PROMPT_VERSION,
               "model": model, "reported_model_digest": model_digest, "stix_sha256": catalog_digest,
               "evidence_sha256": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(),
-              "baseline": baseline, "validated_candidates": [],
               "disclaimer": "Research candidates only; no confirmed compromise, intent, attribution or calibrated confidence."}
-    try:
-        proposal = model_proposals(model, model_digest, evidence)
-        report["validated_candidates"] = validate_proposals(proposal, evidence, baseline)
-        report["status"] = "validated" if report["validated_candidates"] else "abstained"
-    except ModelUnavailable:
-        report["status"] = "unavailable"
-    except ValueError:
-        report["status"] = "rejected"
+    report.update(analyze_evidence(model, model_digest, evidence, baseline))
     return report
 
 
@@ -223,9 +270,23 @@ def score_reports(labels_and_reports):
     counts = {mode: {t: [0, 0, 0] for t in CATALOG} for mode in ("baseline", "validated_candidates")}
     statuses = {status: 0 for status in ("validated", "abstained", "rejected", "unavailable")}
     total = 0
+    diagnostics = {"attempts": 0, "first_pass_rejected": 0, "retried_sessions": 0,
+                   "retry_recovered": 0, "rejection_reasons": {}}
     for truth, report in labels_and_reports:
         total += 1
         statuses[report["status"]] += 1
+        attempts = report.get("attempts", [])
+        diagnostics["attempts"] += len(attempts)
+        if attempts and attempts[0]["status"] == "rejected":
+            diagnostics["first_pass_rejected"] += 1
+        if len(attempts) > 1:
+            diagnostics["retried_sessions"] += 1
+            if report["status"] in ("validated", "abstained"):
+                diagnostics["retry_recovered"] += 1
+        for attempt in attempts:
+            if attempt["status"] == "rejected":
+                reason = attempt["reason"]
+                diagnostics["rejection_reasons"][reason] = diagnostics["rejection_reasons"].get(reason, 0) + 1
         for mode, techniques in counts.items():
             predicted = {item["technique_id"] for item in report[mode]}
             for t, c in techniques.items():
@@ -243,6 +304,7 @@ def score_reports(labels_and_reports):
     return {"samples": total, "statuses": statuses, "per_technique": metrics,
             "response_coverage": (statuses["validated"] + statuses["abstained"]) / total if total else None,
             "candidate_coverage": statuses["validated"] / total if total else None,
+            "attempt_diagnostics": diagnostics,
             "disclaimer": "Operator-supplied labels and independence are unverified; rejected/unavailable predictions count as empty. "
                           "The validator constrains predictions to baseline-supported evidence; this is not an independent accuracy claim."}
 

@@ -110,3 +110,24 @@ pinning, active technique/tactic consistency, output parsing, evidence grounding
 privacy, loopback-only transport, cloud and changed model refusal, safe failure,
 demo isolation and metrics. These do not substitute for a live Ollama integration
 test or validation using a trusted official full bundle and human-labeled telemetry.
+
+## Prompt v2 compatibility update
+
+A controlled Windows run of Qwen 3.5 9B with thinking disabled returned valid
+JSON containing one supported brute-force candidate and an unsupported Unix
+Shell candidate citing a connection event. The entire response was rejected
+as intended. The new prompt explicitly prohibits common event-type confusion,
+sets `think: false`, and allows one bounded whole-response correction attempt
+only after invalid output. The retry is given generic validation feedback, not
+baseline results, labels, rejected output, or expected techniques. Transport or
+model identity failures are not retried.
+
+Both the single-session and benchmark paths share the same attempt handling.
+Reports include per-attempt status and non-sensitive reason codes. Aggregate
+metrics include first-pass rejected sessions, retried sessions, correction
+recoveries, and rejection reason counts. These are response-level diagnostics,
+not a complete count of individual invalid technique predictions. Accepted
+candidates still require the unchanged evidence and catalog checks; a second
+invalid response rejects the complete result. Final metrics include correction
+attempts and must not be compared as if they used the original prompt v1.
+The fix is covered by controlled tests; rerun real inference to measure impact.

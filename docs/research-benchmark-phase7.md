@@ -115,3 +115,15 @@ Live acceptance gates: trusted official file validates, pinned local model runs
 and reports valid evidence or explicit abstention, independent labels exist, and
 the actual comparative report is reviewed. Synthetic tests alone do not close
 these gates.
+
+### Prompt v2 compatibility update
+
+Live runs now explicitly disable model thinking and use stricter event-type
+instructions with at most one correction attempt for a rejected response.
+The benchmark measures latency across both attempts, including model identity
+checks. Per-case attempt histories and aggregate rejection/correction counts
+distinguish first-pass rejection from successful correction. No unsupported
+claim is accepted and no retry occurs after transport/model availability failure.
+Record the prompt version when comparing results; the deterministic fixture
+baseline is unchanged. Live validation of the permanent v2 configuration remains
+pending until the operator reruns the benchmark.

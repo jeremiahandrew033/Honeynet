@@ -87,6 +87,13 @@ class ResearchBenchmarkTests(unittest.TestCase):
         self.assertEqual(report["run_status"], "partial_or_failed")
         self.assertEqual(report["model_metrics"]["statuses"]["rejected"], 16)
         self.assertEqual(report["model_metrics"]["response_coverage"], 0)
+        diagnostics = report["model_metrics"]["attempt_diagnostics"]
+        self.assertEqual(diagnostics["attempts"], 32)
+        self.assertEqual(diagnostics["first_pass_rejected"], 16)
+        self.assertEqual(diagnostics["retried_sessions"], 16)
+        self.assertEqual(diagnostics["retry_recovered"], 0)
+        self.assertEqual(diagnostics["rejection_reasons"], {"invalid_response_shape": 32})
+        self.assertTrue(all(len(case["attempts"]) == 2 for case in report["cases"]))
 
     def test_live_requires_explicit_local_only_and_verified_catalog(self):
         with patch.object(llm, "_verify_installed_model") as preflight:
