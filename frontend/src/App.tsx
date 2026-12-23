@@ -80,7 +80,12 @@ const CommandPalette = lazy(() => import('./CommandPalette').then(module => ({ d
 const AccountSecurity = lazy(() => import('./AccountSecurity').then(module => ({ default: module.AccountSecurity })));
 
 export function App() {
-  return <Suspense fallback={<StartupScreen />}><WorkspaceApp /></Suspense>;
+  // Keep session bootstrap and navigation outside lazy workspace boundaries.
+  return <WorkspaceApp />;
+}
+
+function WorkspaceLoading() {
+  return <div className="workspace-notice" role="status">Loading workspace…</div>;
 }
 
 function WorkspaceApp() {
@@ -319,8 +324,8 @@ function WorkspaceApp() {
   }
 
   if (securityOpen || accountRestricted(operator)) {
-    return <AccountSecurity operator={operator} demoMode={demoMode} onBack={() => setSecurityOpen(false)}
-      onSignOut={() => void handleLogout()} onComplete={() => { clearAuthState(); clearSession(); setSessionMessage('Account security updated. Sign in again.'); }} />;
+    return <Suspense fallback={<StartupScreen />}><AccountSecurity operator={operator} demoMode={demoMode} onBack={() => setSecurityOpen(false)}
+      onSignOut={() => void handleLogout()} onComplete={() => { clearAuthState(); clearSession(); setSessionMessage('Account security updated. Sign in again.'); }} /></Suspense>;
   }
 
   if (operator.role !== 'analyst' && operator.role !== 'admin') {
@@ -331,7 +336,7 @@ function WorkspaceApp() {
           <div className="viewer-role-brand"><HoneynetLogo size={32} animated={!prefersReduced} /><div><strong>HONEYNET</strong><span>Visitor experience</span></div></div>
           <div className="viewer-role-actions"><span>Signed in as {operator.username} · Viewer</span><button type="button" className="viewer-button" onClick={()=>setSecurityOpen(true)}>Account security</button><button type="button" className="viewer-button" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button></div>
         </header>
-        <ViewerExperience demoMode={demoMode} overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} />
+        <Suspense fallback={<WorkspaceLoading />}><ViewerExperience demoMode={demoMode} overview={overview} sessions={[]} alerts={[]} lastSync={lastSync} syncError={syncError} onRetry={() => void loadAllData()} paused={isLivePaused} /></Suspense>
       </div>
     );
   }
@@ -582,9 +587,9 @@ function WorkspaceApp() {
           </div>
         </header>
 
-        {cmdOpen && <CommandPalette items={allNavItems} activeTab={activeTab}
+        {cmdOpen && <Suspense fallback={<WorkspaceLoading />}><CommandPalette items={allNavItems} activeTab={activeTab}
           onClose={()=>setCmdOpen(false)} onNavigate={id=>setActiveTab(id)}
-          onFullscreen={()=>setCommandCenterMode(p=>!p)} onSync={()=>void loadAllData()}/>}
+          onFullscreen={()=>setCommandCenterMode(p=>!p)} onSync={()=>void loadAllData()}/></Suspense>}
         {(syncError || sessionNotice || (!lastSync && loading)) && <div className="workspace-notices">
           {syncError ? <div className="workspace-notice" role="status"><span>{lastSync?'Connection interrupted. Showing the last successful snapshot ('+lastSync+').':'Telemetry is unavailable. No snapshot has been loaded.'}</span><button type="button" className="viewer-button" disabled={loading} onClick={()=>void loadAllData()}>Retry connection</button></div> : !lastSync&&loading ? <div className="workspace-notice" role="status">Loading telemetry…</div>:null}
           {sessionNotice&&<div className="workspace-notice" role="status">{sessionNotice}<button className="viewer-button" type="button" onClick={closeSessionDetail}>Dismiss</button></div>}
@@ -653,7 +658,7 @@ function WorkspaceApp() {
               </div>
 
               <div style={{ flex: 1, minHeight: 0 }}>
-                <BlackgridWorkspace
+                <Suspense fallback={<WorkspaceLoading />}><BlackgridWorkspace
                   overview={overview}
                   events={events}
                   sessions={sessions}
@@ -665,7 +670,7 @@ function WorkspaceApp() {
                   onCloseSessionDetail={closeSessionDetail}
                   isLivePaused={isLivePaused}
                   onToggleLivePause={() => setIsLivePaused((p) => !p)}
-                />
+                /></Suspense>
               </div>
             </motion.div>
           )}
@@ -687,7 +692,7 @@ function WorkspaceApp() {
               }}
             >
               {activeTab === 'viewer' && (
-                <ViewerExperience demoMode={demoMode}
+                <Suspense fallback={<WorkspaceLoading />}><ViewerExperience demoMode={demoMode}
                   overview={overview}
                   sessions={sessions}
                   alerts={alerts}
@@ -696,14 +701,14 @@ function WorkspaceApp() {
                   onRetry={() => void loadAllData()}
                   paused={isLivePaused}
                   onOpenAnalyst={() => setActiveTab('overview')}
-                />
+                /></Suspense>
               )}
 
-              {operator.role === 'admin' && activeTab === 'admin' && <AdminWorkspace username={operator.username} />}
+              {operator.role === 'admin' && activeTab === 'admin' && <Suspense fallback={<WorkspaceLoading />}><AdminWorkspace username={operator.username} /></Suspense>}
 
               {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
               {activeTab === 'overview' && (
-                <BlackgridWorkspace
+                <Suspense fallback={<WorkspaceLoading />}><BlackgridWorkspace
                   overview={overview}
                   events={events}
                   sessions={sessions}
@@ -716,7 +721,7 @@ function WorkspaceApp() {
                   onNavigateTab={setActiveTab}
                   isLivePaused={isLivePaused}
                   onToggleLivePause={() => setIsLivePaused((p) => !p)}
-                />
+                /></Suspense>
               )}
 
           {/* TAB 2: LIVE MONITORING */}
@@ -1239,7 +1244,7 @@ function WorkspaceApp() {
 
           {/* TAB 6: SECURITY ALERTS */}
           {activeTab === 'alerts' && operator && (
-            <AlertWorkspace key={operator.username} operator={operator} onChanged={() => void loadAllData()} onInspectSession={id=>{setSessionDetail(null);setActiveTab("threat-detection");void handleSelectSession(id);}} />
+            <Suspense fallback={<WorkspaceLoading />}><AlertWorkspace key={operator.username} operator={operator} onChanged={() => void loadAllData()} onInspectSession={id=>{setSessionDetail(null);setActiveTab("threat-detection");void handleSelectSession(id);}} /></Suspense>
           )}
 
           {/* TAB 7: ML PERFORMANCE */}
