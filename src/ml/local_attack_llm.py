@@ -205,19 +205,21 @@ def validate_proposals(proposal, evidence, baseline):
     return accepted
 
 
-def analyze_evidence(model, model_digest, evidence, baseline):
+def analyze_evidence(model, model_digest, evidence, baseline, *, proposer=None, validator=None):
     """One initial attempt and at most one whole-response correction.
 
     No baseline labels, raw rejection output or expected answers are sent back
     to the model. Transport/model availability failures are not retried.
     """
+    proposer = model_proposals if proposer is None else proposer
+    validator = validate_proposals if validator is None else validator
     report = {"baseline": baseline, "validated_candidates": [], "attempts": [],
               "status": "unavailable"}
     for index in range(MAX_MODEL_ATTEMPTS):
         try:
-            proposal = model_proposals(model, model_digest, evidence,
+            proposal = proposer(model, model_digest, evidence,
                                        **({"correction": True} if index else {}))
-            accepted = validate_proposals(proposal, evidence, baseline)
+            accepted = validator(proposal, evidence, baseline)
             report["validated_candidates"] = accepted
             report["status"] = "validated" if accepted else "abstained"
             report["attempts"].append({"status": report["status"]})
@@ -243,7 +245,7 @@ def analyze_session(db_path, session_id, model, model_digest, catalog_digest):
     return report
 
 
-def read_labels(path):
+def read_labels(path, *, catalog=CATALOG):
     with Path(path).open("rb") as handle:
         raw = handle.read(MAX_LABEL_BYTES + 1)
     if len(raw) > MAX_LABEL_BYTES:
@@ -257,17 +259,17 @@ def read_labels(path):
             raise ValueError("Invalid label record")
         session, labels = row["session_id"], row["techniques"]
         if (not isinstance(session, str) or not session or len(session) > 256 or session == "unknown"
-                or session in seen or not isinstance(labels, list) or len(labels) > len(CATALOG)
-                or any(not isinstance(t, str) or t not in CATALOG for t in labels)
+                or session in seen or not isinstance(labels, list) or len(labels) > len(catalog)
+                or any(not isinstance(t, str) or t not in catalog for t in labels)
                 or len(set(labels)) != len(labels)):
             raise ValueError("Invalid or duplicate session label")
         seen.add(session)
     return data, hashlib.sha256(raw).hexdigest()
 
 
-def score_reports(labels_and_reports):
+def score_reports(labels_and_reports, *, catalog=CATALOG):
     """Multi-label per-technique metrics; unavailable/rejected count as no prediction."""
-    counts = {mode: {t: [0, 0, 0] for t in CATALOG} for mode in ("baseline", "validated_candidates")}
+    counts = {mode: {t: [0, 0, 0] for t in catalog} for mode in ("baseline", "validated_candidates")}
     statuses = {status: 0 for status in ("validated", "abstained", "rejected", "unavailable")}
     total = 0
     diagnostics = {"attempts": 0, "first_pass_rejected": 0, "retried_sessions": 0,

@@ -38,7 +38,7 @@ def strict_json(raw):
         raise ValueError("Invalid structured JSON") from None
 
 
-def verify_catalog(path, expected_sha256):
+def verify_catalog(path, expected_sha256, *, catalog=CATALOG):
     """Require active Enterprise technique/tactic pairs; never fetch data remotely.
 
     Digest pinning establishes byte identity against the operator's trusted hash,
@@ -56,7 +56,7 @@ def verify_catalog(path, expected_sha256):
     bundle = strict_json(raw)
     if not isinstance(bundle, dict) or bundle.get("type") != "bundle" or not isinstance(bundle.get("objects"), list):
         raise ValueError("Expected a STIX bundle")
-    expected = set(CATALOG) | {tactic_id for _, _, tactic_id in CATALOG.values()}
+    expected = set(catalog) | {tactic_id for _, _, tactic_id in catalog.values()}
     found = {}
     for obj in bundle["objects"]:
         if not isinstance(obj, dict) or obj.get("type") not in ("attack-pattern", "x-mitre-tactic"):
@@ -81,7 +81,7 @@ def verify_catalog(path, expected_sha256):
             found[external_id] = obj
     if set(found) != expected:
         raise ValueError("Required active Enterprise STIX objects missing")
-    for technique, (name, tactic, tactic_id) in CATALOG.items():
+    for technique, (name, tactic, tactic_id) in catalog.items():
         pattern, tactic_obj = found[technique], found[tactic_id]
         shortname = tactic.lower().replace(" ", "-")
         phases = pattern.get("kill_chain_phases", [])

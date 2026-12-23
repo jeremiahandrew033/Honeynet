@@ -112,7 +112,7 @@ def latency(values):
 
 
 def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=None,
-              stix=None, stix_sha256=None, confirm_local_only=False):
+              stix=None, stix_sha256=None, confirm_local_only=False, semantic=False):
     if DEMO_MODE:
         raise ValueError("Research benchmark is disabled in demo mode")
     if label_source not in ("synthetic", "operator-labeled"):
@@ -125,9 +125,11 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
         raise ValueError("Live mode requires a local model, catalog pins and explicit confirmation")
     if not live and any(value is not None for value in (model_digest, stix, stix_sha256)):
         raise ValueError("Model and STIX arguments require live mode")
+    from src.ml import semantic_attack as sem
+    catalog = sem.SEMANTIC_CATALOG if semantic else CATALOG
     digest = snapshot_digest(db_path)
-    labels, labels_digest = llm.read_labels(labels_path)
-    catalog_digest = verify_catalog(stix, stix_sha256) if live else None
+    labels, labels_digest = llm.read_labels(labels_path, catalog=catalog)
+    catalog_digest = verify_catalog(stix, stix_sha256, catalog=catalog) if live else None
     blocked = False
     if live:
         try:
@@ -136,17 +138,27 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
             blocked = True
     records, baseline_times, model_times, scored = [], [], [], []
     groups = defaultdict(list)
+    original_scored = []
     for index, label in enumerate(labels, 1):
         before = time.perf_counter_ns()
-        evidence, baseline = llm.snapshot(db_path, label["session_id"])
+        if semantic:
+            evidence, baseline, original, truncated = sem.snapshot(db_path, label["session_id"])
+            original_scored.append((set(label["techniques"]), {
+                "baseline": original, "validated_candidates": [], "status": "unavailable"}))
+        else:
+            evidence, baseline = llm.snapshot(db_path, label["session_id"])
         baseline_times.append((time.perf_counter_ns() - before) / 1_000_000)
-        shape = tuple(e["event_type"] for e in evidence)
+        shape = tuple((e["event_type"], e.get("feature")) if semantic else e["event_type"] for e in evidence)
         groups[shape].append(frozenset(label["techniques"]))
         report = {"baseline": baseline, "validated_candidates": [], "status": "unavailable"}
         elapsed = None
         if live and not blocked:
             before = time.perf_counter_ns()
-            report = llm.analyze_evidence(model, model_digest, evidence, baseline)
+            if semantic:
+                report = llm.analyze_evidence(model, model_digest, evidence, baseline,
+                                              proposer=sem.model_proposals, validator=sem.validate_proposals)
+            else:
+                report = llm.analyze_evidence(model, model_digest, evidence, baseline)
             elapsed = (time.perf_counter_ns() - before) / 1_000_000
             model_times.append(elapsed)
         scored.append((set(label["techniques"]), report))
@@ -157,9 +169,12 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
                         "model_status": report["status"] if live and not blocked else "not_run",
                         "baseline_ms": baseline_times[-1], "model_ms": elapsed,
                         "attempts": report.get("attempts", [])})
+        if semantic:
+            records[-1].update({"original_baseline": sorted(m["technique_id"] for m in original),
+                                "evidence_sample_truncated": truncated})
     if snapshot_digest(db_path) != digest:
         raise ValueError("Snapshot changed during benchmark; discard results")
-    scores = llm.score_reports(scored)
+    scores = llm.score_reports(scored, catalog=catalog)
     model_scores = None
     if not live:
         status = "baseline_only"
@@ -171,11 +186,12 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
                         "candidate_coverage": scores["candidate_coverage"],
                         "attempt_diagnostics": scores["attempt_diagnostics"]}
         status = "complete" if scores["response_coverage"] == 1 else "partial_or_failed"
-    return {
-        "benchmark_version": "honeynet-research-v1",
+    output = {
+        "benchmark_version": "honeynet-semantic-research-v1" if semantic else "honeynet-research-v1",
         "run_status": status, "declared_label_source": label_source,
         "real_world_validated": False, "samples": len(labels),
-        "ruleset_version": RULESET_VERSION, "prompt_version": llm.PROMPT_VERSION,
+        "ruleset_version": sem.RULESET_VERSION if semantic else RULESET_VERSION,
+        "prompt_version": sem.PROMPT_VERSION if semantic else llm.PROMPT_VERSION,
         "snapshot_sha256": digest, "labels_sha256": labels_digest,
         "stix_sha256": catalog_digest, "model": model, "expected_model_digest": model_digest,
         "platform": {"system": platform.system(), "machine": platform.machine(),
@@ -190,6 +206,11 @@ def benchmark(db_path, labels_path, *, label_source, model=None, model_digest=No
                       "Validated model candidates are limited to baseline-supported behaviors. "
                       "Timings include local database or model transport and validation work; no model metrics are reported for unrun inference.",
     }
+    if semantic:
+        output["original_baseline_metrics"] = llm.score_reports(
+            original_scored, catalog=catalog)["per_technique"]["baseline"]
+        output["baseline_scope"] = "contextual_deterministic_support"
+    return output
 
 
 def main():
@@ -197,9 +218,11 @@ def main():
     sub = parser.add_subparsers(dest="operation", required=True)
     fixture = sub.add_parser("fixture")
     fixture.add_argument("--out", required=True, type=Path)
+    fixture.add_argument("--semantic", action="store_true")
     catalog = sub.add_parser("catalog")
     catalog.add_argument("--stix", required=True, type=Path)
     catalog.add_argument("--stix-sha256", required=True)
+    catalog.add_argument("--semantic", action="store_true")
     run = sub.add_parser("benchmark")
     run.add_argument("--db-path", required=True, type=Path)
     run.add_argument("--labels", required=True, type=Path)
@@ -209,18 +232,25 @@ def main():
     run.add_argument("--stix", type=Path)
     run.add_argument("--stix-sha256")
     run.add_argument("--confirm-local-only", action="store_true")
+    run.add_argument("--semantic", action="store_true")
     args = parser.parse_args()
     try:
         if args.operation == "fixture":
-            result = create_fixture(args.out)
+            if args.semantic:
+                from src.ml.semantic_fixture import create_fixture as create_semantic_fixture
+                result = create_semantic_fixture(args.out)
+            else:
+                result = create_fixture(args.out)
         elif args.operation == "catalog":
-            result = {"stix_sha256": verify_catalog(args.stix, args.stix_sha256),
-                      "validated_technique_ids": list(CATALOG), "scope": "supported_subset_only"}
+            from src.ml.semantic_attack import SEMANTIC_CATALOG
+            supported = SEMANTIC_CATALOG if args.semantic else CATALOG
+            result = {"stix_sha256": verify_catalog(args.stix, args.stix_sha256, catalog=supported),
+                      "validated_technique_ids": list(supported), "scope": "supported_subset_only"}
         else:
             result = benchmark(args.db_path, args.labels, label_source=args.label_source,
                                model=args.model, model_digest=args.model_digest,
                                stix=args.stix, stix_sha256=args.stix_sha256,
-                               confirm_local_only=args.confirm_local_only)
+                               confirm_local_only=args.confirm_local_only, semantic=args.semantic)
         print(json.dumps(result, indent=2, allow_nan=False))
         if result.get("run_status") in ("blocked_model_unavailable", "partial_or_failed"):
             raise SystemExit(3)
