@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { adminReauth, fetchSocAlerts, fetchSocCase, fetchSocAssignees, mutateSocCase, fetchDetectionPolicy, updateDetectionPolicy, fetchPolicyHistory } from './api';
-import type { OperatorIdentity, SocCase, CaseDetail, CaseStatus, CaseSeverity, CaseMutation, DetectionPolicy, PolicyHistory } from './api';
+import { adminReauth, fetchSocAlerts, fetchSocCase, fetchSocAssignees, mutateSocCase, fetchDetectionPolicy, updateDetectionPolicy, fetchPolicyHistory, fetchIocs, createIoc, updateIoc, deleteIoc } from './api';
+import type { OperatorIdentity, SocCase, CaseDetail, CaseStatus, CaseSeverity, CaseMutation, DetectionPolicy, PolicyHistory, IocRecord } from './api';
 import './AlertWorkspace.css';
 
 const statuses:CaseStatus[]=['OPEN','ACKNOWLEDGED','INVESTIGATING','RESOLVED','FALSE_POSITIVE'];
@@ -49,6 +49,58 @@ function PolicyPanel({operator}:{operator:OperatorIdentity}){
   </section>;
 }
 
+function IocPanel({operator}:{operator:OperatorIdentity}){
+  const [iocs,setIocs]=useState<IocRecord[]>([]);
+  const [indicator,setIndicator]=useState('');
+  const [type,setType]=useState<IocRecord['indicator_type']>('ip');
+  const [severity,setSeverity]=useState<CaseSeverity>('HIGH');
+  const [notes,setNotes]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const admin=operator.role==='admin';
+  const refresh=useCallback(async()=>{
+    try{setIocs(await fetchIocs());setError('');}
+    catch{setError('Unable to load IOC watchlist.');}
+  },[]);
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void refresh();},0);
+    return ()=>window.clearTimeout(timer);
+  },[refresh]);
+  async function handleAdd(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(!indicator.trim()||busy)return;setBusy(true);setError('');
+    try{await createIoc({indicator:indicator.trim(),indicator_type:type,severity,notes:notes.trim()});setIndicator('');setNotes('');await refresh();}
+    catch(err){setError(err instanceof Error?err.message:'Unable to add IOC.');}
+    finally{setBusy(false);}
+  }
+  async function handleSeverity(id:number,nextSev:CaseSeverity){
+    setBusy(true);setError('');
+    try{await updateIoc(id,{severity:nextSev});await refresh();}
+    catch{setError('Unable to update IOC.');}
+    finally{setBusy(false);}
+  }
+  async function handleDelete(id:number){
+    setBusy(true);setError('');
+    try{await deleteIoc(id);await refresh();}
+    catch{setError('Unable to delete IOC (admin required).');}
+    finally{setBusy(false);}
+  }
+  return <section className="soc-panel case-panel"><h2>IOC Watchlist</h2>
+    <p className="soc-subtitle">Track verified indicators of compromise (IPs, domains, hashes, URLs, usernames). Analysts can create and update; Administrators can delete.</p>
+    {error&&<p role="alert" className="case-error">{error}</p>}
+    <form className="case-filters" onSubmit={handleAdd}>
+      <label>Indicator<input className="soc-select" value={indicator} onChange={e=>setIndicator(e.target.value)} maxLength={256} required placeholder="e.g. 192.0.2.50"/></label>
+      <label>Type<select className="soc-select" value={type} onChange={e=>setType(e.target.value as IocRecord['indicator_type'])}><option value="ip">IP</option><option value="domain">Domain</option><option value="hash">Hash</option><option value="url">URL</option><option value="username">Username</option></select></label>
+      <label>Severity<select className="soc-select" value={severity} onChange={e=>setSeverity(e.target.value as CaseSeverity)}>{severities.map(s=><option key={s}>{s}</option>)}</select></label>
+      <label>Notes<input className="soc-select" value={notes} onChange={e=>setNotes(e.target.value)} maxLength={500} placeholder="Context"/></label>
+      <button className="viewer-button primary" type="submit" disabled={busy}>Add IOC</button>
+    </form>
+    <div className="soc-table-wrapper"><table className="soc-table"><thead><tr><th>Indicator</th><th>Type</th><th>Severity</th><th>Notes</th><th>Added By</th><th>Actions</th></tr></thead><tbody>
+      {iocs.map(item=><tr key={item.id}><td className="mono">{item.indicator}</td><td>{item.indicator_type}</td><td><select className="soc-select" aria-label={'Severity for '+item.indicator} value={item.severity} disabled={busy} onChange={e=>void handleSeverity(item.id,e.target.value as CaseSeverity)}>{severities.map(s=><option key={s}>{s}</option>)}</select></td><td>{item.notes||'—'}</td><td>{item.created_by}</td><td>{admin?<button className="viewer-button" disabled={busy} onClick={()=>void handleDelete(item.id)}>Delete</button>:'—'}</td></tr>)}
+    </tbody></table></div>
+    {iocs.length===0&&<p className="case-panel">No IOCs recorded yet.</p>}
+  </section>;
+}
+
 export function AlertWorkspace({operator,onChanged,onInspectSession}:{operator:OperatorIdentity;onChanged:()=>void;onInspectSession:(id:string)=>void}){
   const [severity,setSeverity]=useState('');
   const [status,setStatus]=useState('');
@@ -68,6 +120,7 @@ export function AlertWorkspace({operator,onChanged,onInspectSession}:{operator:O
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState('');
   const [showPolicy,setShowPolicy]=useState(false);
+  const [showIocs,setShowIocs]=useState(false);
   const listGeneration=useRef(0);
   const refresh=useCallback(async()=>{
     const generation=++listGeneration.current;
@@ -96,8 +149,9 @@ export function AlertWorkspace({operator,onChanged,onInspectSession}:{operator:O
   const clearFilters=()=>{setSeverity('');setStatus('');setSearch('');setApplied('');setMine(false);resetCursor();};
   return <div className="alert-workspace">
     <div className="soc-page-header"><h1 className="soc-title">Security Alerts Log</h1><p className="soc-subtitle">Triage, assign and investigate recorded security alerts. Detector evidence is preserved.</p></div>
-    <div className="case-toolbar"><button className="viewer-button" onClick={()=>{resetCursor();setSeverity("CRITICAL");setStatus("OPEN");setMine(false);setSearch("");setApplied("");}}>Open critical alerts</button><button className="viewer-button" aria-expanded={showPolicy} onClick={()=>setShowPolicy(!showPolicy)}>{showPolicy?'Hide detection policy':'Detection policy'}</button><button className="viewer-button" disabled={loading} onClick={()=>void refresh()}>Refresh alerts</button></div>
+    <div className="case-toolbar"><button className="viewer-button" onClick={()=>{resetCursor();setSeverity("CRITICAL");setStatus("OPEN");setMine(false);setSearch("");setApplied("");}}>Open critical alerts</button><button className="viewer-button" aria-expanded={showPolicy} onClick={()=>setShowPolicy(!showPolicy)}>{showPolicy?'Hide detection policy':'Detection policy'}</button><button className="viewer-button" aria-expanded={showIocs} onClick={()=>setShowIocs(!showIocs)}>{showIocs?'Hide IOC watchlist':'IOC Watchlist'}</button><button className="viewer-button" disabled={loading} onClick={()=>void refresh()}>Refresh alerts</button></div>
     {showPolicy&&<PolicyPanel operator={operator}/>}
+    {showIocs&&<IocPanel operator={operator}/>}
     <form className="case-filters" onSubmit={e=>{e.preventDefault();resetCursor();setApplied(search.trim());}}>
       <label>Severity<select className="soc-select" value={severity} onChange={e=>{resetCursor();setSeverity(e.target.value);}}><option value="">All severities</option>{severities.map(s=><option key={s}>{s}</option>)}</select></label>
       <label>Status<select className="soc-select" value={status} onChange={e=>{resetCursor();setStatus(e.target.value);}}><option value="">All statuses</option>{statuses.map(s=><option key={s} value={s}>{readable(s)}</option>)}</select></label>

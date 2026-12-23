@@ -37,6 +37,7 @@ import {
   getEnvironment,
   clearAuthState,
   accountRestricted,
+  subscribeLiveEvents,
 } from './api';
 import { LoginView, StartupScreen, DemoBanner } from './LoginView';
 import type { DemoAccount } from './LoginView';
@@ -219,6 +220,23 @@ function WorkspaceApp() {
     window.addEventListener('keydown', handleKeyDown);
     return () => { active = false; window.removeEventListener('keydown', handleKeyDown); };
   }, [loadAllData,startupAttempt]);
+
+  // Real-time SSE event streaming (analyst/admin) with deduplication and bounded 500-event buffer
+  useEffect(() => {
+    if (!operator || accountRestricted(operator) || isLivePaused || securityOpen) return;
+    if (!['admin', 'analyst'].includes(operator.role)) return;
+    const unsubscribe = subscribeLiveEvents({
+      onEvent: (incoming) => {
+        const ev = incoming as unknown as LiveEvent;
+        setEvents((prev) => {
+          if (prev.some((p) => p.id === ev.id)) return prev;
+          return [ev, ...prev].slice(0, 500);
+        });
+        setLastSync(new Date().toISOString().substring(11, 19) + ' UTC');
+      },
+    });
+    return () => unsubscribe();
+  }, [operator, isLivePaused, securityOpen]);
 
   // Real telemetry polling when live stream is active
   useEffect(() => {

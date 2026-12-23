@@ -268,6 +268,19 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
             reason TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT (datetime('now','utc'))
         )""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS iocs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            indicator TEXT NOT NULL,
+            indicator_type TEXT NOT NULL CHECK(indicator_type IN ('ip','domain','hash','url','username')),
+            severity TEXT NOT NULL CHECK(severity IN ('INFO','WARNING','HIGH','CRITICAL')),
+            source TEXT NOT NULL DEFAULT 'manual',
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now','utc')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now','utc')),
+            UNIQUE(indicator, indicator_type)
+        )""")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_iocs_type_sev ON iocs(indicator_type, severity)")
 
         if combined:
             create_auth_schema(conn)

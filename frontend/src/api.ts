@@ -265,3 +265,131 @@ export async function updateDetectionPolicy(policy:DetectionPolicy,reason:string
 export async function fetchPolicyHistory(before?:number):Promise<{items:PolicyHistory[];next_before:number|null}> {
   return (await request(`${API_BASE}/soc/policy/history${before?'?before='+before:''}`)).json();
 }
+
+export interface IocRecord {
+  id: number;
+  indicator: string;
+  indicator_type: 'ip' | 'domain' | 'hash' | 'url' | 'username';
+  severity: CaseSeverity;
+  source: string;
+  notes: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchIocs(params?: { indicator_type?: string; severity?: string; q?: string }): Promise<IocRecord[]> {
+  const query = new URLSearchParams();
+  if (params?.indicator_type) query.set('indicator_type', params.indicator_type);
+  if (params?.severity) query.set('severity', params.severity);
+  if (params?.q) query.set('q', params.q);
+  const qs = query.toString();
+  return (await request(`${API_BASE}/iocs${qs ? '?' + qs : ''}`)).json();
+}
+
+export async function createIoc(payload: { indicator: string; indicator_type: IocRecord['indicator_type']; severity: CaseSeverity; source?: string; notes?: string }): Promise<IocRecord> {
+  return (await request(`${API_BASE}/iocs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
+}
+
+export async function updateIoc(id: number, payload: { severity?: CaseSeverity; source?: string; notes?: string }): Promise<IocRecord> {
+  return (await request(`${API_BASE}/iocs/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
+}
+
+export async function deleteIoc(id: number): Promise<{ status: string; id: number }> {
+  return (await request(`${API_BASE}/iocs/${id}`, { method: 'DELETE' })).json();
+}
+
+export type SseStatus = 'connecting' | 'live' | 'fallback';
+
+export function subscribeLiveEvents(opts: {
+  onEvent: (ev: Record<string, unknown>) => void;
+  onStatus?: (status: SseStatus) => void;
+  initialLastId?: number;
+}): () => void {
+  let closed = false;
+  let controller: AbortController | null = null;
+  let lastId = opts.initialLastId ?? 0;
+  let attempt = 0;
+
+  const connect = async () => {
+    while (!closed) {
+      const environment = getEnvironment();
+      const generation = authGeneration;
+      const headers = new Headers({ Accept: 'text/event-stream' });
+      if (lastId > 0) headers.set('Last-Event-ID', String(lastId));
+      if (environment === 'demo') {
+        const token = sessionStorage.getItem('honeynet_demo_token');
+        if (token) headers.set('Authorization', `Bearer ${token}`);
+      } else if (csrfToken) {
+        headers.set('X-CSRF-Token', csrfToken);
+      }
+
+      controller = new AbortController();
+      opts.onStatus?.(attempt === 0 ? 'connecting' : 'fallback');
+
+      try {
+        const res = await fetch(route(`${API_BASE}/events/stream`, environment), {
+          headers,
+          credentials: environment === 'demo' ? 'omit' : 'same-origin',
+          signal: controller.signal,
+        });
+        if (res.status === 401 && generation === authGeneration) {
+          clearAuthState();
+          window.dispatchEvent(new Event('honeynet-session-ended'));
+          return;
+        }
+        if (!res.ok || !res.body) throw new Error(`SSE HTTP ${res.status}`);
+
+        attempt = 0;
+        opts.onStatus?.('live');
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+
+        while (!closed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split('\n\n');
+          buf = frames.pop() || '';
+          for (const frame of frames) {
+            if (!frame.trim() || frame.startsWith(':')) continue;
+            let evName = 'message';
+            let evId = '';
+            const dataLines: string[] = [];
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('event:')) evName = line.slice(6).trim();
+              else if (line.startsWith('id:')) evId = line.slice(3).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+            }
+            if (evName === 'session_expired') {
+              clearAuthState();
+              window.dispatchEvent(new Event('honeynet-session-ended'));
+              return;
+            }
+            if (evName === 'telemetry' && dataLines.length > 0) {
+              if (evId && /^\d+$/.test(evId)) lastId = Math.max(lastId, Number(evId));
+              try {
+                opts.onEvent(JSON.parse(dataLines.join('\n')));
+              } catch { /* ignore malformed frame */ }
+            }
+          }
+        }
+      } catch {
+        if (closed) return;
+      }
+
+      if (closed) return;
+      attempt += 1;
+      opts.onStatus?.('fallback');
+      const delay = Math.min(15000, 1000 * Math.pow(2, Math.min(attempt, 4)));
+      await new Promise((r) => setTimeout(r, delay));
+    }
+  };
+
+  void connect();
+  return () => {
+    closed = true;
+    controller?.abort();
+  };
+}

@@ -1,35 +1,60 @@
 import { useEffect,useRef,useState } from 'react';
 import { motion,useReducedMotion } from 'motion/react';
-import { Activity,ArrowUpRight,BrainCircuit,ChevronLeft,ChevronRight,Layers3,Search,ScanLine } from 'lucide-react';
+import { Activity,ArrowUpRight,BrainCircuit,ChevronLeft,ChevronRight,Layers3,Search } from 'lucide-react';
+import { sampleEvents, sampleSession } from './sampleSession';
 import { siteConfig } from './siteConfig';
 
 const views=[
-  {id:'monitoring',title:'Threat Monitoring',Icon:Activity,description:'Review recorded events and session context to understand observed interactions.',points:['Event context','Session records','Observation patterns']},
-  {id:'investigations',title:'Investigations',Icon:Search,description:'Inspect reconstructed sessions, behavioral features and suggested labels before drawing conclusions.',points:['Session records','Behavioral features','Decision scores']},
-  {id:'classifier',title:'ML Classifier',Icon:BrainCircuit,description:'Explore suggested behavioral labels, synthetic evaluation reports and feature-distribution checks. Scores are uncalibrated.',points:['Suggested labels','Review indicators','Evaluation context']},
+  {id:'monitoring',title:'Threat Monitoring',Icon:Activity,description:'The feed groups three moments from one visitor. Start with the failed logins and compare them with what happened next.',points:['Event context','Session records','Observation patterns']},
+  {id:'investigations',title:'Investigations',Icon:Search,description:'Reconstruct the visit in order. The visitor checked the account and hostname before disconnecting.',points:['Session records','Behavioral features','Decision scores']},
+  {id:'classifier',title:'ML Classifier',Icon:BrainCircuit,description:'A classifier might suggest discovery. Check the underlying commands before accepting a label. This example uses a scripted suggestion.',points:['Suggested labels','Review indicators','Evaluation context']},
 ] as const;
 
-type ImageState='placeholder'|'loading'|'ready'|'unavailable';
+type View = (typeof views)[number];
 
-// Only optional, explicitly configured local images are rendered.
-// A supplied image is not automatically verified or sanitized.
-function Capture({source,title}:{source?:string;title:string}){
-  const [state,setState]=useState<ImageState>(source?'loading':'placeholder');
+function SampleView({view}: {view: View}) {
+  return <div className="tour-example" role="group" aria-label={view.title + ' example'}>
+    <div className="tour-heading"><span>{sampleSession.id} / {sampleSession.protocol}</span><span>Sample data</span></div>
+    {view.id === 'monitoring' && <>
+      <div className="tour-metrics">
+        <div><strong>03</strong>Failed logins</div>
+        <div><strong>02</strong>Host checks</div>
+        <div><strong>18s</strong>Visit length</div>
+      </div>
+      {sampleEvents.map(event => <div key={event.id} className="tour-row">
+        <time>{event.time}</time><span>{event.summary}</span>
+        <small className={'event-' + event.color}>{event.level}</small>
+      </div>)}
+    </>}
+    {view.id === 'investigations' && <ol className="tour-trace">
+      {sampleEvents.map(event => <li key={event.id}>
+        <time>{event.time}</time><span>{event.summary}</span><code>{event.evidence}</code>
+      </li>)}
+    </ol>}
+    {view.id === 'classifier' && <>
+      <div className="tour-label"><BrainCircuit size={31} aria-hidden="true" />
+        <div>Suggested behavior<strong>Possible discovery</strong></div>
+      </div>
+      <div className="tour-row"><span>Observed commands</span><code>{sampleEvents[1].evidence}</code></div>
+      <div className="tour-row"><span>Alternative explanation</span><span>Routine host check</span></div>
+      <div className="tour-row"><span>Decision</span><strong>Needs analyst review</strong></div>
+    </>}
+  </div>;
+}
+
+// Keep a labeled sample in place until an explicitly configured local capture loads.
+function Capture({source, view}: {source?:string; view: View}) {
+  const [ready, setReady] = useState(false);
   return <>
-    <div className="showcase-capture" data-image-state={state}>
-      {source&&state!=='unavailable'&&<img className="approved-dashboard-shot" src={source} alt={title+' — supplied BLACKGRID screenshot'} width={1200} height={675} loading="lazy" decoding="async" onLoad={()=>setState('ready')} onError={()=>setState('unavailable')}/>}
-      {state!=='ready'&&<div className="screenshot-placeholder">
-        <div className="placeholder-grid" aria-hidden="true"/>
-        <div className="placeholder-icon"><ScanLine size={27} aria-hidden="true"/></div>
-        <strong>{state==='loading'?'LOADING SUPPLIED CAPTURE':state==='unavailable'?'SCREENSHOT UNAVAILABLE':'SCREENSHOT NOT SUPPLIED'}</strong>
-        <span>{state==='loading'?'Loading the configured local image.':'Approved '+title+' capture required.'}</span>
-        <span className="showcase-placeholder-note">Visual placeholder · Not a deployed dashboard</span>
-        <div className="placeholder-corner corner-tl"/><div className="placeholder-corner corner-tr"/><div className="placeholder-corner corner-bl"/><div className="placeholder-corner corner-br"/>
-      </div>}
+    <div className="showcase-capture" data-image-state={ready ? 'ready' : 'sample'}>
+      {source && <img className="approved-dashboard-shot" src={source} alt={view.title + ' — BLACKGRID screenshot'}
+        width={1200} height={675} loading="lazy" decoding="async" onLoad={() => setReady(true)} onError={() => setReady(false)} />}
+      {!ready && <SampleView view={view} />}
     </div>
     <div className="frame-caption">
-      <span>BLACKGRID / {title.toUpperCase()}</span>
-      {state==='ready'&&source?<a href={source} target="_blank" rel="noopener noreferrer" className="showcase-image-link" aria-label={'Open '+title+' screenshot in new tab'}>View full image <ArrowUpRight size={14} aria-hidden="true"/></a>:<span>{state==='loading'?'LOADING':state==='unavailable'?'UNAVAILABLE':'PLACEHOLDER'}</span>}
+      <span>BLACKGRID / {view.title.toUpperCase()}</span>
+      {ready && source ? <a href={source} target="_blank" rel="noopener noreferrer" className="showcase-image-link"
+        aria-label={'Open '+view.title+' screenshot in new tab'}>View full image <ArrowUpRight size={14} aria-hidden="true"/></a> : <span>ILLUSTRATION</span>}
     </div>
   </>;
 }
@@ -103,10 +128,10 @@ export function BlackgridShowcase(){
       <div ref={root} className="product-frame-wrap showcase-perspective" data-perspective="idle">
         <div className="product-frame-glow" aria-hidden="true"/>
         <div ref={frame} className="product-frame showcase-product-frame">
-          <div className="frame-chrome"><div className="chrome-dots" aria-hidden="true"><i/><i/><i/></div><span>BLACKGRID / PRODUCT SHOWCASE</span><Layers3 className="frame-zoom" size={15} aria-hidden="true"/></div>
+          <div className="frame-chrome"><div className="chrome-dots" aria-hidden="true"><i/><i/><i/></div><span>BLACKGRID / TOUR</span><Layers3 className="frame-zoom" size={15} aria-hidden="true"/></div>
           <div className="showcase-spotlight" aria-hidden="true"/>
           <motion.div key={view.id} className="showcase-view" data-view={view.id} initial={reduced?false:{opacity:.92,y:4}} animate={{opacity:1,y:0}} transition={{duration:reduced?0:.28}}>
-            <Capture source={source} title={view.title}/>
+            <Capture source={source} view={view}/>
           </motion.div>
         </div>
       </div>
@@ -121,6 +146,6 @@ export function BlackgridShowcase(){
         <div className="showcase-arrows"><button type="button" aria-label="Previous product view" onClick={()=>select(index-1)}><ChevronLeft size={19} aria-hidden="true"/></button><button type="button" aria-label="Next product view" onClick={()=>select(index+1)}><ChevronRight size={19} aria-hidden="true"/></button></div>
       </div>
     </div>
-    <p className="showcase-integrity">Static product tour · No live workspace, telemetry, account session or backend connection.</p>
+    <p className="showcase-integrity">This tour runs locally and has no connection to the live workspace.</p>
   </div>;
 }
