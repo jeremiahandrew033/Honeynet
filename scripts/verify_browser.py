@@ -123,8 +123,14 @@ finally:
                         page.screenshot(path=str(OUTPUT/f"{role.lower()}-{width}x{height}.png"),full_page=True)
                         if role == "Analyst" and width == 1920:
                             capture_showcase_candidates(page, ROOT / "docs" / "showcase-candidates")
-                        # The application has distinct accessible sign-out controls per layout.
-                        page.get_by_role("button",name="Sign out",exact=False).first.click()
+                        # On small screens the analyst/admin shell keeps sign-out
+                        # in the off-canvas navigation drawer. Use the real mobile
+                        # interaction rather than trying to click an off-screen button.
+                        if width <= 768 and role != "Viewer":
+                            page.get_by_role("button", name="Toggle navigation menu", exact=True).click()
+                        sign_out = page.get_by_role("button", name="Sign out", exact=True)
+                        expect(sign_out).to_be_in_viewport()
+                        sign_out.click()
                         expect(page.get_by_role("heading",name="Welcome back")).to_be_visible(timeout=30000)
                     page.get_by_label("Username",exact=True).fill("browser_admin_"+str(width))
                     page.get_by_label("Password",exact=True).fill(password)
