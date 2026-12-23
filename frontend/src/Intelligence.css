@@ -1,0 +1,13 @@
+.intelligence .soc-panel { min-width: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
+.intelligence .soc-grid-equal { margin-bottom: 18px; align-items: stretch; }
+.intelligence h2 { margin: 0; }
+.sensor-summary { display: grid; gap: 6px; line-height: 1.5; }
+.sensor-summary > :nth-child(2) { color: #9fb4c5; margin-bottom: 6px; }
+.signal-ok { color: #39e7b6; }
+.signal-warn { color: #fbbf55; }
+.review-list { display: grid; max-height: 45vh; overflow: auto; gap: 6px; }
+.review-list button { display: grid; gap: 4px; padding: 12px; text-align: left; background: #07131b; color: #cae4ed; border: 1px solid #193440; cursor: pointer; overflow-wrap: anywhere; }
+.review-list small { color: #a6bbc6; }
+.review-list button:hover, .review-list button[aria-pressed=true] { border-color: #00d9ff; background: #08232d; color: #50e3ff; }
+.review-list button:focus-visible { outline: 2px solid white; outline-offset: -3px; }
+@media(max-width: 900px) { .intelligence .soc-grid-equal { grid-template-columns: minmax(0,1fr); } }

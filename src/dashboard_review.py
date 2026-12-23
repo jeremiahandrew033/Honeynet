@@ -102,3 +102,25 @@ class Reviews:
 
 
 reviews = Reviews()
+
+
+def model_status():
+    """Probe only the configured loopback inventory. Never run inference."""
+    from src.ml import local_attack_llm as llm
+    from src.ml.attack_stix import SHA256
+
+    config = settings()
+    if not config:
+        return {"status": "disabled"}
+    model, digest, _, _ = config
+    if not llm.MODEL_NAME.fullmatch(model) or "cloud" in model.lower() or not SHA256.fullmatch(digest):
+        return {"status": "misconfigured"}
+    try:
+        inventory = llm._request("GET", "/api/tags", timeout=4)
+    except llm.ModelUnavailable:
+        return {"status": "unavailable", "model": model}
+    try:
+        llm.validate_inventory(inventory, model, digest)
+    except llm.ModelUnavailable:
+        return {"status": "unverified", "model": model}
+    return {"status": "verified", "model": model}

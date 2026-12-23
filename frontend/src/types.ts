@@ -126,6 +126,7 @@ export interface SystemHealthData {
     component: string;
     watermark_offset: string | null;
     last_synced?: string;
+    age_seconds?: number | null;
   };
   container: {
     status: string;

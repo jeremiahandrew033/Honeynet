@@ -78,7 +78,7 @@ function SessionMapping({ mapping }: { mapping?: AttackMapping }) {
               {candidate.evidence_sample_truncated ? ' · Additional matching events exist' : ''}</p>
           </details>)}
         {review && mapping.candidates.length > 0 && <div style={{ marginBlock: 10 }}>
-          {review.enabled ? <button type="button" disabled={state === 'running'} onClick={start}>
+          {review.enabled ? <button className="soc-btn-refresh" type="button" disabled={state === 'running'} onClick={start}>
             Review with local AI
           </button> : <small>Local AI review disabled</small>}
           <div role="status">{messages[state]}</div>

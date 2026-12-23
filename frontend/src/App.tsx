@@ -1,3 +1,4 @@
+import { Intelligence, SensorStatus } from './Intelligence';
 import { AttackMappingPanel } from './AttackMappingPanel';
 import { lazy, Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import {
@@ -360,6 +361,7 @@ function WorkspaceApp() {
     {
       title: 'INTELLIGENCE',
       items: [
+        { id: 'ai-review', label: 'AI Intelligence', icon: Cpu },
         { id: 'attackers', label: 'Threat Origins', icon: Users },
         { id: 'analytics', label: 'Behavior Analytics', icon: ShieldAlert },
         {
@@ -567,7 +569,7 @@ function WorkspaceApp() {
           </div>
 
           <div className="soc-header-right">
-            <button type="button" className="viewer-button" onClick={()=>setSecurityOpen(true)}>Account security</button>
+            <button type="button" className="soc-btn-refresh" onClick={()=>setSecurityOpen(true)}>Account security</button>
             <UtcClock />
             <span className="soc-tag soc-tag-primary" style={{ textTransform: 'uppercase' }}>
               {operator.username} [{operator.role}]
@@ -758,17 +760,6 @@ function WorkspaceApp() {
                 />
               </div>
 
-              <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
-
               <div className="soc-panel">
                 <div className="soc-panel-header">
                   <span className="soc-panel-title">Event Log</span>
@@ -880,17 +871,6 @@ function WorkspaceApp() {
                   placeholder="Filter by Source IP..."
                   value={sessionSearchIp}
                   onChange={(e) => setSessionSearchIp(e.target.value)}
-                />
-              </div>
-
-              <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
                 />
               </div>
 
@@ -1127,17 +1107,6 @@ function WorkspaceApp() {
               </div>
 
               <div className="soc-grid-equal">
-                <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
-
               <div className="soc-panel">
                   <div className="soc-panel-header">
                     <span className="soc-panel-title">High-Risk Behavioral Flags</span>
@@ -1172,17 +1141,6 @@ function WorkspaceApp() {
                   </div>
                 </div>
 
-                <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
-
               <div className="soc-panel">
                   <div className="soc-panel-header">
                     <span className="soc-panel-title">Duration vs Login Attempts</span>
@@ -1207,17 +1165,6 @@ function WorkspaceApp() {
               </div>
 
               {/* Event Type Breakdown */}
-              <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
-
               <div className="soc-panel">
                 <div className="soc-panel-header">
                   <span className="soc-panel-title">Cowrie Event Stream Distribution</span>
@@ -1251,6 +1198,10 @@ function WorkspaceApp() {
           )}
 
           {/* TAB 7: ML PERFORMANCE */}
+          {activeTab === 'ai-review' && <Intelligence sessions={sessions} detail={sessionDetail}
+            notice={sessionNotice} onSelect={handleSelectSession} health={healthData}
+            loaded={Boolean(lastSync)} failed={syncError} />}
+
           {activeTab === 'ml-perf' && (
             <div>
               <div className="soc-page-header">
@@ -1272,17 +1223,6 @@ function WorkspaceApp() {
               {mlData?.available ? (
                 <>
                   <div className="soc-grid-equal">
-                    <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
-
               <div className="soc-panel">
                       <div className="soc-panel-header">
                         <span className="soc-panel-title">Model Hyperparameters</span>
@@ -1292,17 +1232,6 @@ function WorkspaceApp() {
                         {JSON.stringify(mlData.hyperparameters, null, 2)}
                       </pre>
                     </div>
-
-                    <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
 
               <div className="soc-panel">
                       <div className="soc-panel-header">
@@ -1329,17 +1258,6 @@ function WorkspaceApp() {
                       </div>
                     </div>
                   </div>
-
-                  <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
 
               <div className="soc-panel">
                     <div className="soc-panel-header">
@@ -1443,17 +1361,6 @@ function WorkspaceApp() {
                   </div>
 
                   <div className="soc-grid-equal">
-                    <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
-
               <div className="soc-panel">
                       <div className="soc-panel-header">
                         <span className="soc-panel-title">Database Table Row Counts</span>
@@ -1489,17 +1396,6 @@ function WorkspaceApp() {
                       </div>
                     </div>
 
-                    <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
-
               <div className="soc-panel">
                       <div className="soc-panel-header">
                         <span className="soc-panel-title">Ingestion & Container Status</span>
@@ -1508,10 +1404,7 @@ function WorkspaceApp() {
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: '12px' }}>
                         <div>Log Source Status: <strong style={{ color: healthData.ingestion.status === 'Available' ? '#10b981' : '#f59e0b' }}>{healthData.ingestion.status}</strong></div>
                         <div>Watermark Offset: <span className="mono">{healthData.ingestion.watermark_offset ?? 'None'} bytes</span></div>
-                        <div>Last Synced: <span className="mono">{healthData.ingestion.last_synced ?? 'N/A'}</span></div>
-                        <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.06)', color: '#64748b' }}>
-                          Sensor heartbeat: {healthData.container.status} · {healthData.container.note}
-                        </div>
+                        <SensorStatus health={healthData} />
                       </div>
                     </div>
                   </div>

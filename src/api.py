@@ -825,6 +825,13 @@ def read_review(job: str, request: Request, operator: dict = Depends(require_rol
     return result
 
 
+@app.get("/api/local-review-status")
+def local_review_status(operator: dict = Depends(require_role("analyst"))):
+    if DEMO_MODE:
+        return {"status": "disabled"}
+    return review.model_status()
+
+
 @app.get("/api/attackers")
 def api_attackers(_user: Dict[str, Any] = Depends(require_role("analyst"))) -> List[Dict[str, Any]]:
     return get_attacker_summary(db_path=DB_PATH)

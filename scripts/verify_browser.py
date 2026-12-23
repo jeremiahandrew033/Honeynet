@@ -162,6 +162,14 @@ finally:
                         expect(palette.get_by_role("button",name="Behavior Analytics",exact=True)).to_be_focused()
                         page.keyboard.press("Enter")
                         expect(page.get_by_role("heading",name="Attack Behavioral Analytics")).to_be_visible()
+                        for tab, heading in (("ML Classifier", "Machine Learning Architecture & Benchmark"),
+                                             ("System Health", "System Health & Telemetry Diagnostics"),
+                                             ("AI Intelligence", "AI Intelligence")):
+                            page.get_by_role("button", name=tab, exact=True).click()
+                            expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+                            expect(page.get_by_label("Filter attackers by source IP")).to_have_count(0)
+                        expect(page.get_by_text("Local review disabled or configuration incomplete", exact=True)).to_be_visible()
+                        expect(page.get_by_role("heading", name="Session evidence")).to_be_visible()
                         expect(palette).to_have_count(0)
                         page.keyboard.press("Control+k")
                         expect(palette).to_be_visible()

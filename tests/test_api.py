@@ -43,7 +43,7 @@ class TestFastAPIBackend(unittest.TestCase):
         self.auth_headers = {"Authorization": f"Bearer {self.token}"}
 
     def test_role_access_matrix(self):
-        detailed = ["/api/timeline", "/api/events", "/api/sessions", "/api/sessions/missing", "/api/attackers", "/api/distribution", "/api/alerts", "/api/ml-performance", "/api/system-health", "/api/export/sessions"]
+        detailed = ["/api/local-review-status", "/api/timeline", "/api/events", "/api/sessions", "/api/sessions/missing", "/api/attackers", "/api/distribution", "/api/alerts", "/api/ml-performance", "/api/system-health", "/api/export/sessions"]
         admin_only = ["/api/admin/operators", "/api/admin/audit-logs", "/api/admin/stats"]
         for role, token in self.tokens.items():
             headers = {"Authorization": f"Bearer {token}"}

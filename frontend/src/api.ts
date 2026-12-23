@@ -404,3 +404,8 @@ export async function readLocalReview(job: string): Promise<{status: string; sel
   const response = await request(`${API_BASE}/local-reviews/${encodeURIComponent(job)}`);
   return response.json();
 }
+
+export async function fetchReviewStatus(): Promise<{status: string; model?: string}> {
+  const response = await request(`${API_BASE}/local-review-status`, { cache: 'no-store' });
+  return response.json();
+}

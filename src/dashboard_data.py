@@ -439,11 +439,12 @@ def get_system_health(
             }
 
             # Ingestion watermark offset from system_state
-            cur.execute("SELECT key, value, updated_at FROM system_state WHERE key LIKE 'cowrie_log_offset:%' ORDER BY updated_at DESC LIMIT 1;")
+            cur.execute("SELECT key, value, updated_at, unixepoch('now') - unixepoch(updated_at) AS age FROM system_state WHERE key=?", (f"cowrie_log_offset:{Path(target_log).resolve()}",))
             offset_row = cur.fetchone()
             if offset_row:
                 health["ingestion"]["watermark_offset"] = offset_row["value"]
                 health["ingestion"]["last_synced"] = offset_row["updated_at"]
+                health["ingestion"]["age_seconds"] = offset_row["age"]
         finally:
             conn.close()
     else:

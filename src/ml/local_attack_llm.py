@@ -87,11 +87,11 @@ def snapshot(db_path, session_id):
     return evidence, baseline
 
 
-def _request(method, path, body=None):
+def _request(method, path, body=None, *, timeout=60):
     """Only local HTTP; http.client does not follow redirects or use proxies."""
     if (method, path) not in (("GET", "/api/tags"), ("POST", "/api/generate")):
         raise ValueError("Unsupported model API operation")
-    conn = http.client.HTTPConnection(HOST, PORT, timeout=60)
+    conn = http.client.HTTPConnection(HOST, PORT, timeout=timeout)
     try:
         conn.request(method, path, body=None if body is None else json.dumps(body).encode("utf-8"),
                      headers={"Content-Type": "application/json", "Accept": "application/json",
@@ -113,7 +113,10 @@ def _verify_installed_model(model, expected_digest):
     if (not isinstance(model, str) or not MODEL_NAME.fullmatch(model) or "cloud" in model.lower()
             or not isinstance(expected_digest, str) or not SHA256.fullmatch(expected_digest)):
         raise ValueError("Explicit local model tag and trusted SHA-256 digest required")
-    data = _request("GET", "/api/tags")
+    validate_inventory(_request("GET", "/api/tags"), model, expected_digest)
+
+
+def validate_inventory(data, model, expected_digest):
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
         raise ModelUnavailable("Invalid local model inventory")
     rows = [m for m in data["models"] if isinstance(m, dict) and m.get("name") == model]
