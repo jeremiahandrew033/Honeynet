@@ -12,7 +12,7 @@ MONITOR_KEY = "live_lab_monitor_v1"
 STALE_SECONDS = 30
 
 
-def lab_environment(root, inherited):
+def lab_environment(root, inherited, *, cowrie_log=None):
     """Give all lab processes the same local paths, independent of the normal stores."""
     root = Path(root).resolve()
     data, logs = root / ".live-lab" / "data", root / ".live-lab" / "logs"
@@ -22,13 +22,27 @@ def lab_environment(root, inherited):
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     env = dict(inherited)
     env.pop("HONEYNET_TOTP_KEY_PATH", None)
+    source = logs / "cowrie.json"
+    telemetry = data / "telemetry.db"
+    if cowrie_log is not None:
+        source = Path(cowrie_log).expanduser()
+        if source.name.lower() != "cowrie.json" or source.is_symlink() or not source.is_file():
+            raise RuntimeError("--cowrie-log requires an existing regular cowrie.json file.")
+        source = source.resolve(strict=True)
+        with source.open("rb") as stream:
+            stream.read(1)
+        # Bind the event history to the pathname, not the file identity. Rotation
+        # replaces files in place. Switching sensors must not mix session IDs.
+        source_id = uuid.uuid5(uuid.NAMESPACE_URL, os.path.normcase(str(source))).hex
+        telemetry = data / f"external-{source_id}.db"
     env.update(
+        HONEYNET_LAB_EXTERNAL_LOG="1" if cowrie_log is not None else "0",
         HONEYNET_LAB_RUN=uuid.uuid4().hex, HONEYNET_DEMO="0", HONEYNET_COMBINED="0",
         HONEYNET_ALLOW_REGISTRATION="0", HONEYPOT_DATA_DIR=str(data),
-        HONEYPOT_DB_PATH=str(data / "telemetry.db"),
+        HONEYPOT_DB_PATH=str(telemetry),
         HONEYNET_AUTH_DB_PATH=str(data / "auth" / "auth.db"),
         HONEYPOT_HMAC_KEY_PATH=str(data / ".hmac_key"),
-        HONEYPOT_LOGS_DIR=str(logs), COWRIE_LOG_PATH=str(logs / "cowrie.json"),
+        HONEYPOT_LOGS_DIR=str(logs), COWRIE_LOG_PATH=str(source),
         HONEYPOT_MODEL_PATH=str(root / "data" / "model-v3.joblib"),
     )
     return env
@@ -101,7 +115,7 @@ def wait_for_monitor(env, process, timeout=45):
     raise RuntimeError("Timed out waiting for the first lab monitor pass.")
 
 
-def diagnostics(conn, run, health):
+def diagnostics(conn, run, health, *, external_log=False):
     """Keep sensor liveness, processing and recency independent. Never return payloads."""
     monitor = monitor_status(conn, run)
     latest = conn.execute("""
@@ -112,7 +126,7 @@ def diagnostics(conn, run, health):
     """).fetchone()
     if monitor != "running":
         state = "monitor_" + monitor
-    elif health["container"]["status"] != "Available":
+    elif not external_log and health["container"]["status"] != "Available":
         state = "no_heartbeat"
     elif health["ingestion"]["status"] != "Available":
         state = "no_log"
@@ -124,6 +138,6 @@ def diagnostics(conn, run, health):
         state = "quiet"
     else:
         state = "recent"
-    return {"state": state, "monitor": monitor,
+    return {"state": state, "monitor": monitor, "external_log": external_log,
             "event_at": latest[0] if latest else None,
             "ingested_at": latest[1] if latest else None}

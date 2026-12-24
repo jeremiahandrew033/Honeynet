@@ -8,7 +8,7 @@ const states = {
   monitor_error: ['Monitor error', 'Check the monitor output and log permissions.'],
   no_heartbeat: ['No current sensor heartbeat', 'Check the isolated Cowrie service. Prior records remain available.'],
   no_log: ['Waiting for Cowrie log', 'Check that the sensor can write its JSON log and the monitor can read it.'],
-  waiting: ['Waiting for events', 'The monitor and sensor are reporting. No events have arrived yet.'],
+  waiting: ['Waiting for events', 'The monitor can read the log. No complete events have arrived yet.'],
   invalid_time: ['Check timestamps', 'The newest record has a missing, invalid or future time. Check the sensor clock.'],
   quiet: ['Quiet or historical', 'The latest record has an event or arrival time over a minute old.'],
   recent: ['Recent activity', 'The latest record was observed and received within the past minute.'],
@@ -47,6 +47,7 @@ export function LiveLab({ health, paused, failed, onOpen }: Props) {
       <div><dt>Last record · UTC</dt><dd>{lab.event_at ?? 'No valid time'}</dd></div>
       <div><dt>Received · UTC</dt><dd>{lab.ingested_at ?? 'No records'}</dd></div>
     </dl>
-    <p>Records persist across restarts. Open Threat Monitoring to inspect individual events.</p>
+    <p>{lab.external_log ? 'External Cowrie log · Listener health is unknown.' : 'Records persist across restarts.'}
+      {' '}Open Threat Monitoring to inspect individual events.</p>
   </section>;
 }

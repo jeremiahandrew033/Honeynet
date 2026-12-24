@@ -108,6 +108,7 @@ export interface MLPerformanceData {
 
 export interface SystemHealthData {
   live_lab?: {
+    external_log?: boolean;
     state: 'monitor_starting' | 'monitor_stale' | 'monitor_error' | 'no_heartbeat' |
       'no_log' | 'waiting' | 'invalid_time' | 'quiet' | 'recent';
     monitor: 'starting' | 'running' | 'stale' | 'error';

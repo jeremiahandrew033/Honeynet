@@ -85,6 +85,53 @@ class LiveLabTests(unittest.TestCase):
         self.heartbeat(age=90)
         self.assertEqual(self.state(), "no_heartbeat")
 
+    def test_existing_file_is_read_only_and_survives_rotation(self):
+        source = self.root / "existing sensor" / "cowrie.json"
+        source.parent.mkdir()
+        old = {"eventid": "cowrie.session.connect", "session": "first",
+               "timestamp": "2001-01-01T00:00:00Z", "src_ip": "192.0.2.1"}
+        original = (json.dumps(old) + "\n").encode()
+        source.write_bytes(original)
+        external = lab_environment(self.root, self.env, cowrie_log=source)
+        self.assertNotEqual(external["HONEYPOT_DB_PATH"], str(self.db))
+        self.assertEqual(external["HONEYNET_AUTH_DB_PATH"], self.env["HONEYNET_AUTH_DB_PATH"])
+        self.assertEqual(external["HONEYPOT_HMAC_KEY_PATH"], self.env["HONEYPOT_HMAC_KEY_PATH"])
+        self.db, self.log = Path(external["HONEYPOT_DB_PATH"]), Path(external["COWRIE_LOG_PATH"])
+        with patch.dict(os.environ, external):
+            self.monitor()
+            self.assertEqual(self.state(), "quiet")
+            self.assertEqual(source.read_bytes(), original)
+            self.assertEqual(list(source.parent.iterdir()), [source])
+            health = get_system_health(db_path=self.db, log_path=source, hmac_key_path=self.key, model_path=self.model)
+            self.assertTrue(health["live_lab"]["external_log"])
+            self.assertEqual(health["container"]["status"], "Not monitored")
+            self.assertNotIn(str(source.parent), json.dumps(health))
+            new = dict(old, session="second", timestamp=datetime.now(timezone.utc).isoformat())
+            with source.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(new) + "\n")
+            self.monitor()
+            self.assertEqual(self.state(), "recent")
+            source.rename(source.with_suffix(".json.1"))
+            self.monitor()
+            self.assertEqual(self.state(), "no_log")
+            source.write_text(json.dumps(dict(new, session="third")) + "\n", encoding="utf-8")
+            self.monitor()
+            self.monitor()
+            with closing(get_connection(self.db)) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM raw_events").fetchone()[0], 3)
+            restarted = lab_environment(self.root, external, cowrie_log=source)
+            self.assertEqual(restarted["HONEYPOT_DB_PATH"], str(self.db))
+            self.assertEqual(lab_environment(self.root, external)["HONEYNET_LAB_EXTERNAL_LOG"], "0")
+
+    def test_missing_log_directory_and_archives_are_rejected(self):
+        for source in (self.root / "cowrie.json", self.root / "cowrie.json.1", self.root / "nested" / "cowrie.json"):
+            if source.suffix == ".1":
+                source.touch()
+            if source.parent.name == "nested":
+                source.mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "existing regular"):
+                lab_environment(self.root, self.env, cowrie_log=source)
+
     def test_monitor_errors_and_stale_reports(self):
         init_db(self.db)
         with patch("src.monitor.run_pipeline_pass", side_effect=OSError("test failure")), self.assertLogs("honeynet.monitor", level="ERROR"):

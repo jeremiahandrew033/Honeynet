@@ -1,5 +1,6 @@
 """Start Honeynet's local development API and UI together (Windows)."""
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -55,8 +56,11 @@ def main():
     mode.add_argument("--demo", action="store_true", help="Legacy standalone synthetic demo")
     mode.add_argument("--live-lab", action="store_true", help="Isolated Cowrie telemetry, monitor, API and dashboard")
     mode.add_argument("--normal-only", action="store_true", help="Disable demonstration access")
+    parser.add_argument("--cowrie-log", type=Path, help="Read an existing local cowrie.json with --live-lab")
     parser.add_argument("--check", action="store_true", help="Start services, verify readiness, then stop without opening a browser")
     args = parser.parse_args()
+    if args.cowrie_log is not None and not args.live_lab:
+        parser.error("--cowrie-log requires --live-lab")
     demo = args.demo
     combined = not demo and not args.normal_only and not args.live_lab
     api_port, ui_port = (8003, 5175) if demo else (8001, 5173)
@@ -80,7 +84,7 @@ def main():
     scratch = tempfile.TemporaryDirectory(prefix="honeynet-lab-check-") if args.live_lab and args.check else None
     try:
         if args.live_lab:
-            env = lab_environment(scratch.name if scratch else ROOT, env)
+            env = lab_environment(scratch.name if scratch else ROOT, env, cowrie_log=args.cowrie_log)
         if not demo:
             initialize = ("from src.live_lab import bootstrap; bootstrap()" if args.live_lab and not args.check
                           else "from database import init_runtime; init_runtime()")
@@ -93,7 +97,12 @@ def main():
                                        cwd=ROOT, env=env, **process_options)
             children.append(monitor)
             wait_for_monitor(env, monitor)
-            print("Live Lab monitor ready. Cowrie is managed separately. Check System Health for sensor status.")
+            if args.cowrie_log is not None:
+                with closing(sqlite3.connect(env["HONEYPOT_DB_PATH"])) as db:
+                    count = db.execute("SELECT COUNT(*) FROM raw_events").fetchone()[0]
+                print(f"External Cowrie log ready. Stored events: {count}. Sensor heartbeat is not monitored.")
+            else:
+                print("Live Lab monitor ready. Cowrie is managed separately. Check System Health for sensor status.")
         backend = [sys.executable, "-m", "src.demo_server"] if demo else [sys.executable, "-m", "uvicorn", "src.api:app", "--host", HOST, "--port", str(api_port), "--reload"]
         frontend = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", f"npm run dev -- --host {HOST} --port {ui_port} --strictPort"] if os.name == "nt" else [npm, "run", "dev", "--", "--host", HOST, "--port", str(ui_port), "--strictPort"]
         children.append(subprocess.Popen(backend, cwd=ROOT, env=env, **process_options))

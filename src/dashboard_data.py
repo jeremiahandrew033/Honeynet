@@ -408,12 +408,17 @@ def get_system_health(
     target_model = Path(model_path) if model_path is not None else MODEL_PATH
     target_log = Path(log_path) if log_path is not None else COWRIE_LOG_PATH
 
+    run = current_run()
+    external_log = bool(run) and os.getenv("HONEYNET_LAB_EXTERNAL_LOG") == "1"
     health: Dict[str, Any] = {
         "database": {"status": "Unavailable", "component": "SQLite Store", "details": {}},
         "hmac_key": {"status": "Unavailable", "component": "HMAC Security Key"},
         "ml_model": {"status": "Unavailable", "component": "Classifier Artifact", "metadata_status": "Unavailable"},
         "ingestion": {"status": "Unavailable", "component": "Cowrie Log Source", "watermark_offset": None},
-        "container": read_sensor_heartbeat(target_log),
+        "container": {
+            "status": "Not monitored", "component": "Sensor heartbeat",
+            "note": "External Cowrie log. Event timestamps indicate activity, not listener health.",
+        } if external_log else read_sensor_heartbeat(target_log),
     }
 
     # 1. Database Health
@@ -483,11 +488,10 @@ def get_system_health(
     except Exception:
         health["ingestion"]["status"] = "Error"
 
-    run = current_run()
     if run and db_online:
         conn = get_connection(target_db)
         try:
-            health["live_lab"] = diagnostics(conn, run, health)
+            health["live_lab"] = diagnostics(conn, run, health, external_log=external_log)
         finally:
             conn.close()
     return health

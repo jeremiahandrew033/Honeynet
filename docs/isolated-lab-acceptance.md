@@ -22,6 +22,20 @@ The first launch asks for a new password for **lab_analyst**. Sign in at [the lo
 
 The launcher starts the API, UI and incremental monitor. The monitor reads complete JSON lines every three seconds. Data, keys and operator accounts persist under `.live-lab/data`. The sensor writes `.live-lab/logs/cowrie.json` and its heartbeat. Keep these local folders private. Raw sensor logs can contain sensitive input. The UI uses redacted database records. Never use personal credentials with the decoy.
 
+## Use an existing local Cowrie container
+
+If a sensor already writes a host-mounted log, skip the separate sensor setup below. Start the dashboard with the active Windows file path. Replace the example with your own path.
+
+```powershell
+.\start-honeynet.cmd --live-lab --cowrie-log "D:\Lab\var\log\cowrie\cowrie.json"
+```
+
+Keep this option on every launch. The monitor opens the file for reading, imports existing complete lines and follows new ones. It follows the active filename through rotation and leaves dated archives alone. It never starts, stops or reconfigures your existing container. Each external path has its own telemetry database under `.live-lab/data` and uses the existing lab analyst account. Launching without the option returns to the built-in sensor's database.
+
+Use **System Health** to check the latest record time and ingestion time, then **Threat Monitoring** to see the events. **Not monitored** means the external listener has no managed heartbeat. Recent timestamps show activity in the file. They cannot establish whether the sensor is currently online. The bundled sensor helper only checks the separate Compose project.
+
+Adding `--check` to the command reads the selected file into a temporary database, prints the stored event count and stops. It does not update the persistent lab database. Without an explicit log, the temporary check starts empty.
+
 ## Start the isolated sensor
 
 Use Docker Desktop with Linux containers. In a second PowerShell terminal at the repository root, set `COWRIE_IMAGE` to a reviewed compatible Cowrie image pinned by digest. Replace the placeholder below with the full digest from your trusted image source. The launcher checks format only. This project does not supply or attest an image.

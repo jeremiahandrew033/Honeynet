@@ -34,7 +34,16 @@ def main():
         for mode in ([],["--normal-only"],["--live-lab"]):
             subprocess.run([sys.executable,"start.py","--check",*mode],cwd=ROOT,env=env,timeout=150,check=True)
             wait_ports_free((5173,8001,8003))
-    print("Combined, normal-only and Live Lab launcher readiness and port cleanup verified.")
+        source = Path(directory) / "existing sensor" / "cowrie.json"
+        source.parent.mkdir()
+        fixture = b'{"eventid":"cowrie.session.connect","session":"check","timestamp":"2026-01-01T00:00:00Z","src_ip":"192.0.2.1"}\n'
+        source.write_bytes(fixture)
+        result = subprocess.run([sys.executable, "start.py", "--live-lab", "--check", "--cowrie-log", str(source)],
+                                cwd=ROOT, env=env, timeout=150, check=True, stdout=subprocess.PIPE)
+        if b"External Cowrie log ready. Stored events: 1." not in result.stdout or source.read_bytes() != fixture:
+            raise RuntimeError("Live Lab external log readiness failed.")
+        wait_ports_free((5173,8001,8003))
+    print("Combined, normal-only, Live Lab and external Cowrie log checks passed.")
 
 if __name__=="__main__":
     main()
