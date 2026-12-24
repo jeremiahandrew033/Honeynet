@@ -93,6 +93,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
     const q = eventSearchIp.trim().toLowerCase();
     return activeDataset.filter((e) => {
       if (!q) return true;
+      if (q.startsWith('ip:')) return (e.source_ip || '').toLowerCase() === q.slice(3).trim();
       return (
         (e.source_ip || '').toLowerCase().includes(q) ||
         (e.session_id || '').toLowerCase().includes(q) ||

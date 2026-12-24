@@ -39,7 +39,7 @@ export function AttackMappingPanel({
 }: AttackMappingPanelProps) {
   return (
     <SessionMapping
-      key={mapping?.review?.revision ?? 'no-mapping'}
+      key={JSON.stringify([mapping?.review?.session, mapping?.review?.revision])}
       mapping={mapping}
       onSelectEvidence={onSelectEvidence}
       activeEvidenceId={activeEvidenceId}
@@ -104,10 +104,7 @@ function SessionMapping({
   return (
     <section aria-label="MITRE ATT&CK candidates" className="tw-attack-panel">
       <div className="tw-attack-head">
-        <h3 className="tw-section-label" style={{ margin: 0 }}>MITRE ATT&amp;CK candidates</h3>
-        {aiBadge && (
-          <span className={`tw-ai-status ${aiBadge.tone}`}>{aiBadge.label}</span>
-        )}
+        <h3 className="tw-section-label" style={{ margin: 0 }}>Rule findings · MITRE ATT&amp;CK</h3>
       </div>
 
       {!mapping ? (
@@ -130,7 +127,7 @@ function SessionMapping({
             </p>
           ) : (
             mapping.candidates.map((candidate) => {
-              const aiPicked = selected.includes(candidate.technique_id);
+              const aiPicked = state === 'validated' && selected.includes(candidate.technique_id);
               return (
                 <details key={candidate.technique_id} className="tw-finding">
                   <summary>
@@ -192,6 +189,14 @@ function SessionMapping({
 
           {review && mapping.candidates.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
+              <div className="tw-attack-head intel-review">
+                <h3 className="tw-section-label">Local AI review</h3>
+                {aiBadge && <span className={`tw-ai-status ${aiBadge.tone}`}>{aiBadge.label}</span>}
+              </div>
+              {state === 'validated' && <p className="intel-muted">
+                Selected rule candidates · {mapping.candidates.filter(c => selected.includes(c.technique_id))
+                  .map(c => c.technique_id).join(', ') || 'None'}
+              </p>}
               {review.enabled ? (
                 <button
                   className="tw-icon-btn"

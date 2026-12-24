@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { fetchSessionDetail } from './api';
+import { ModelScore } from './SessionQueue';
 import { AttackMappingPanel } from './AttackMappingPanel';
 import { CopyButton, SeverityBadge } from './TablePrimitives';
 import { DETAIL_LIMIT, mergeEvents, sessionStatus, workspaceTime } from './sessionTelemetry';
@@ -101,6 +102,7 @@ function Evidence({ detail, origin }: { detail: SessionDetail; origin?: LiveEven
     <>
       <div className="inv-tags">
         <SeverityBadge label={status} variant={status === 'active' ? 'active' : 'neutral'} />
+        <span>ML label</span>
         <SeverityBadge label={session.predicted_label || 'Unclassified'} variant={mlLabelToBadge(session.predicted_label)} />
         {session.ml_review_required === 1 && <SeverityBadge label="Review required" variant="medium" />}
       </div>
@@ -110,7 +112,7 @@ function Evidence({ detail, origin }: { detail: SessionDetail; origin?: LiveEven
         <div><dt>Started</dt><dd>{workspaceTime(session.start_time)}</dd></div>
         <div><dt>Duration</dt><dd>{session.duration_sec?.toFixed(2) ?? '—'} s</dd></div>
         <div><dt>Login attempts / commands</dt><dd>{session.login_attempts} / {session.commands_count}</dd></div>
-        <div><dt>Uncalibrated model score</dt><dd>{session.ml_score?.toFixed(4) ?? 'Unscored'}</dd></div>
+        <div><dt>Uncalibrated class score</dt><dd><ModelScore value={session.ml_score} /></dd></div>
       </dl>
       {session.ml_review_required === 1 && <p className="inv-warning">{clean(session.ml_review_reasons, 'Review evidence manually.')}</p>}
       <section ref={timeline} tabIndex={-1} aria-label="Session timeline">

@@ -35,6 +35,58 @@ def check_investigation(page, width):
     expect(search).to_have_value("demo-session-01")
 
 
+def check_intelligence(page, width):
+    def navigate(name):
+        if width <= 768:
+            page.get_by_role("button", name="Open navigation menu", exact=True).click()
+        page.get_by_role("button", name=name, exact=True).click()
+
+    def capture(slug):
+        panel = page.locator(".intelligence")
+        assert panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), slug
+        page.screenshot(path=str(OUTPUT / f"{slug}-{width}.png"), animations="disabled")
+
+    navigate("AI Intelligence")
+    queue = page.get_by_role("group", name="Matching sessions")
+    expect(queue.get_by_role("button")).to_have_count(12)
+    page.get_by_role("button", name="Malicious 4", exact=True).click()
+    expect(queue.get_by_role("button")).to_have_count(4)
+    expect(queue.get_by_text("Unscored", exact=True)).to_have_count(4)
+    capture("intelligence")
+    queue.get_by_role("button").filter(has_text="demo-session-03").click()
+    inspector = page.get_by_role("dialog", name="Session evidence")
+    expect(inspector.get_by_text("ML label", exact=True)).to_be_visible()
+    expect(inspector.get_by_role("heading", name="Rule findings · MITRE ATT&CK")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(inspector).to_have_count(0)
+    page.get_by_label("Find session or IP").fill("demo-session-01")
+    expect(page.get_by_text("No matches.", exact=False)).to_be_visible()
+    page.get_by_role("button", name="Reset filters").click()
+    expect(queue.get_by_role("button")).to_have_count(12)
+
+    navigate("Behavior Analytics")
+    page.get_by_role("button", name="7 days", exact=True).click()
+    plot = page.get_by_role("group", name="Session starts in UTC")
+    expect(plot.get_by_role("button")).to_have_count(7)
+    day = plot.get_by_role("button").last
+    day.click()
+    expect(day).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Clear selection").click()
+    page.get_by_role("button", name="Reconnaissance 4", exact=True).click()
+    expect(queue.get_by_role("button")).to_have_count(4)
+    capture("behavior")
+
+    navigate("Threat Origins")
+    page.get_by_role("button", name="Profile for 192.0.2.1", exact=True).click()
+    expect(queue.get_by_role("button")).to_have_count(1)
+    expect(queue.get_by_text("demo-session-01", exact=True)).to_be_visible()
+    capture("origins")
+    page.get_by_role("button", name="View events", exact=True).click()
+    expect(page.get_by_label("Filter loaded events", exact=True)).to_have_value("ip:192.0.2.1")
+    expect(page.get_by_text("192.0.2.1", exact=True).first).to_be_visible()
+    expect(page.get_by_text("192.0.2.10", exact=True)).to_have_count(0)
+
+
 def ready(url, processes, demo=None):
     for _ in range(160):
         if any(p.poll() is not None for p in processes):
@@ -155,6 +207,7 @@ finally:
                             capture_showcase_candidates(page, ROOT / "docs" / "showcase-candidates")
                         if role == "Analyst" and width in (1366, 390):
                             check_investigation(page, width)
+                            check_intelligence(page, width)
                         # On small screens the analyst/admin shell keeps sign-out
                         # in the off-canvas navigation drawer. Use the real mobile
                         # interaction rather than trying to click an off-screen button.

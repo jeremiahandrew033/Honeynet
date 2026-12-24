@@ -58,18 +58,7 @@ import type {
   MLPerformanceData,
   SystemHealthData,
 } from './types';
-import {
-  ResponsiveContainer,
-  CartesianGrid,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ScatterChart,
-  Scatter,
-  ZAxis,
-} from 'recharts';
-import { chartAxisProps, chartMargin, chartPalette } from './chartTheme';
-import { ChartTooltip } from './ChartTooltip';
+import { BehaviorAnalytics } from './BehaviorAnalytics';
 
 const BlackgridWorkspace = lazy(() => import('./BlackgridWorkspace').then(module => ({ default: module.BlackgridWorkspace })));
 const ViewerExperience = lazy(() => import('./ViewerExperience').then(module => ({ default: module.ViewerExperience })));
@@ -653,6 +642,8 @@ function WorkspaceApp() {
           {activeTab === 'attackers' && (
             <AttackersTableView
               attackers={attackers}
+              sessions={sessions}
+              onInspect={id => setInspection({ id })}
               loading={loading}
               lastSync={lastSync}
               syncError={syncError}
@@ -675,104 +666,16 @@ function WorkspaceApp() {
                   );
               }}
               onDrillDownIp={(ip) => {
-                setEventSearchIp(ip);
+                setEventFilterType('ALL');
+                setEventSearchIp('ip:' + ip);
                 navigateToTab('live-events');
               }}
             />
           )}
 
-          {/* TAB 5: ATTACK ANALYTICS */}
           {activeTab === 'analytics' && (
-            <div>
-              <div className="soc-page-header">
-                <h1 className="soc-title">Attack Behavioral Analytics</h1>
-                <p className="soc-subtitle">Correlations and feature distributions across reconstructed sessions</p>
-              </div>
-
-              <div className="soc-grid-equal">
-              <div className="soc-panel">
-                  <div className="soc-panel-header">
-                    <span className="soc-panel-title">High-Risk Behavioral Flags</span>
-                    <span className="soc-panel-meta">INDICATOR TOTALS</span>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
-                    {(() => {
-                      const suspTools = sessions.filter((s) => s.has_suspicious_tool).length;
-                      const rootAttempts = sessions.filter((s) => s.has_root_attempt).length;
-                      const reconCmds = sessions.filter((s) => s.has_recon_command).length;
-                      const downloads = sessions.filter((s) => s.downloads_count > 0).length;
-
-                      const flags = [
-                        { label: 'Suspicious Tool Invocation', count: suspTools, color: '#FF3158' },
-                        { label: 'Root Priv-Esc Attempt', count: rootAttempts, color: '#FF6B2C' },
-                        { label: 'Reconnaissance Command', count: reconCmds, color: '#FFB020' },
-                        { label: 'File Download Execution', count: downloads, color: '#00D9FF' },
-                      ];
-
-                      return flags.map((f) => (
-                        <div key={f.label}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: '11.5px' }}>
-                            <span style={{ color: 'var(--text-muted)' }}>{f.label}</span>
-                            <span className="mono" style={{ fontWeight: 700, color: f.color }}>{f.count}</span>
-                          </div>
-                          <div style={{ height: 6, background: 'rgba(0, 217, 255, 0.08)', borderRadius: 2, overflow: 'hidden' }}>
-                            <div style={{ height: '100%', width: `${Math.min(f.count * 20, 100)}%`, background: f.color }}></div>
-                          </div>
-                        </div>
-                      ));
-                    })()}
-                  </div>
-                </div>
-
-              <div className="soc-panel">
-                  <div className="soc-panel-header">
-                    <span className="soc-panel-title">Duration vs Login Attempts</span>
-                    <span className="soc-panel-meta">SCATTER PLOT</span>
-                  </div>
-                  <div style={{ width: '100%', height: 210 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <ScatterChart margin={chartMargin}>
-                        <CartesianGrid stroke={chartPalette.grid} vertical={false} />
-                        <XAxis type="number" dataKey="duration_sec" name="Duration" unit="s" {...chartAxisProps} />
-                        <YAxis type="number" dataKey="login_attempts" name="Logins" {...chartAxisProps} allowDecimals={false} width={36} />
-                        <ZAxis type="number" dataKey="commands_count" range={[40, 200]} />
-                        <Tooltip
-                          cursor={{ strokeDasharray: '3 3', stroke: 'rgba(148, 163, 184, 0.35)' }}
-                          content={<ChartTooltip />}
-                        />
-                        <Scatter name="Sessions" data={sessions} fill={chartPalette.primaryBlue} isAnimationActive={false} />
-                      </ScatterChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-              </div>
-
-              {/* Event Type Breakdown */}
-              <div className="soc-panel">
-                <div className="soc-panel-header">
-                  <span className="soc-panel-title">Cowrie Event Stream Distribution</span>
-                  <span className="soc-panel-meta">TOP PROTOCOL EVENTS</span>
-                </div>
-                <div className="soc-table-wrapper">
-                  <table className="soc-table">
-                    <thead>
-                      <tr>
-                        <th>Event Type</th>
-                        <th>Observed Count</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {distribution.map((d) => (
-                        <tr key={d.event_type}>
-                          <td className="mono" style={{ color: '#38bdf8' }}>{d.event_type}</td>
-                          <td className="mono">{d.count.toLocaleString()}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
+            <BehaviorAnalytics sessions={sessions} distribution={distribution} loaded={Boolean(lastSync)}
+              failed={syncError} onInspect={id => setInspection({ id })} />
           )}
 
           {/* TAB 6: SECURITY ALERTS */}
@@ -781,8 +684,8 @@ function WorkspaceApp() {
           )}
 
           {/* TAB 7: ML PERFORMANCE */}
-          {activeTab === 'ai-review' && <Intelligence sessions={sessions} detail={sessionDetail}
-            notice={sessionNotice} onSelect={handleSelectSession} health={healthData}
+          {activeTab === 'ai-review' && <Intelligence demo={demoMode} sessions={sessions} onInspect={id => setInspection({ id })}
+            health={healthData}
             loaded={Boolean(lastSync)} failed={syncError} />}
 
           {activeTab === 'ml-perf' && (

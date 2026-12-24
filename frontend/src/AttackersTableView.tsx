@@ -6,16 +6,18 @@ import {
   SeverityBadge,
   TableSkeleton,
 } from './TablePrimitives';
-import {
-  formatUtcTimestamp,
-  sanitizeTelemetryText,
-} from './tableUtils';
-import type { AttackerSummary } from './types';
+import { sanitizeTelemetryText } from './tableUtils';
+import { SessionQueue, ModelScore } from './SessionQueue';
+import { indicators } from './threatAnalytics';
+import { workspaceTime } from './sessionTelemetry';
+import type { AttackerSummary, SessionRecord } from './types';
 
 type AttackerSort = 'session_count' | 'total_login_attempts' | 'total_commands' | 'total_downloads' | 'max_ml_score' | 'last_seen';
 
 interface AttackersTableViewProps {
   attackers: AttackerSummary[];
+  sessions: SessionRecord[];
+  onInspect: (id: string) => void;
   loading: boolean;
   lastSync: string;
   syncError: boolean;
@@ -28,6 +30,8 @@ interface AttackersTableViewProps {
 
 export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(({
   attackers,
+  sessions,
+  onInspect,
   loading,
   lastSync,
   syncError,
@@ -37,6 +41,8 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
   onExportCsv,
   onDrillDownIp,
 }) => {
+  const [selectedIp, setSelectedIp] = useState<string | null>(null);
+  const [scope, setScope] = useState('all');
   const [sortField, setSortField] = useState<AttackerSort>('total_login_attempts');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
@@ -51,7 +57,9 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
 
   const filteredAndSorted = useMemo(() => {
     const q = searchIp.trim().toLowerCase();
-    const list = attackers.filter((a) => !q || (a.source_ip || '').toLowerCase().includes(q));
+    const list = attackers.filter(a => (scope !== 'repeat' || a.session_count > 1) &&
+      (scope !== 'malicious' || a.has_malicious === 1) &&
+      (!q || (a.source_ip || '').toLowerCase().includes(q)));
     list.sort((a, b) => {
       let cmp = 0;
       if (sortField === 'last_seen') {
@@ -64,20 +72,22 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
       return sortDir === 'asc' ? cmp : -cmp;
     });
     return list;
-  }, [attackers, searchIp, sortField, sortDir]);
+  }, [attackers, searchIp, sortField, sortDir, scope]);
 
+  const selected = filteredAndSorted.find(a => a.source_ip === selectedIp);
+  const recent = selected ? sessions.filter(s => s.source_ip === selected.source_ip) : [];
   const initialLoading = !lastSync && loading && attackers.length === 0;
   const renderSortIcon = (f: AttackerSort) => (sortField !== f ? null : sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />);
   const ariaSort = (f: AttackerSort): 'ascending' | 'descending' | 'none' =>
     sortField !== f ? 'none' : sortDir === 'asc' ? 'ascending' : 'descending';
 
   return (
-    <div>
+    <div className="intelligence intel-sources">
       <div className="soc-page-header">
         <div>
-          <h1 className="soc-title">Observed Source IPs &amp; Activity Profiles</h1>
+          <h1 className="soc-title">Threat Origins</h1>
           <p className="soc-subtitle">
-            Aggregated honeypot interactions grouped by observed origin IP (observation summary, not confirmed attribution)
+            Select an IP to inspect its activity across retained sessions. An observed address alone cannot identify a person.
           </p>
         </div>
         {canExport && (
@@ -99,7 +109,7 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
             />
           </div>
           <span className="soc-toolbar-meta">
-            Showing {filteredAndSorted.length} of {attackers.length} observed source profiles
+            {lastSync ? `${syncError ? 'Stale · ' : ''}${filteredAndSorted.length} of ${attackers.length} source profiles` : syncError ? 'Profiles unavailable' : 'Loading profiles…'}
           </span>
         </div>
 
@@ -115,6 +125,30 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
         )}
       </div>
 
+      {selected && <section className="soc-panel" aria-label="Source profile">
+        <div className="soc-panel-header">
+          <h2 className="soc-panel-title mono">{sanitizeTelemetryText(selected.source_ip)}</h2>
+          <div className="intel-controls">
+            <button className="soc-btn-refresh" type="button" onClick={() => onDrillDownIp(selected.source_ip)}>View events</button>
+            <button className="soc-btn-refresh" type="button" onClick={() => setSelectedIp(null)}>Close profile</button>
+          </div>
+        </div>
+        <dl className="intel-facts">
+          <div><dt>Sessions</dt><dd>{selected.session_count}</dd></div>
+          <div><dt>Login attempts</dt><dd>{selected.total_login_attempts}</dd></div>
+          <div><dt>Commands</dt><dd>{selected.total_commands}</dd></div>
+          <div><dt>Downloads</dt><dd>{selected.total_downloads}</dd></div>
+          <div><dt>Peak class score</dt><dd><ModelScore value={selected.max_ml_score} /></dd></div>
+        </dl>
+        <p className="intel-muted">First start · {workspaceTime(selected.first_seen)} · Last end · {workspaceTime(selected.last_seen)}</p>
+        <h3>Recent activity · {recent.length} of {sessions.length} loaded sessions match this IP</h3>
+        {recent.length ? <>
+          <p className="intel-muted">{Array.from(new Set(recent.map(s => sanitizeTelemetryText(s.protocol)))).join(', ')}
+            {' · '}{indicators.map(i => i.name + ' ' + recent.filter(i.matches).length).join(' · ')}</p>
+          <SessionQueue rows={recent} onInspect={onInspect} />
+        </> : <p role="status">No recent sessions from this address are in the loaded sample.</p>}
+      </section>}
+      <p className="intel-muted">Peak score is the highest uncalibrated score for any predicted class, including benign. Only the ML label column indicates a malicious prediction.</p>
       <div className="soc-ent-panel">
         <div className="soc-ent-scroll">
           <table className="soc-ent-table">
@@ -141,16 +175,16 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
                     <span>Downloads</span>{renderSortIcon('total_downloads')}
                   </button>
                 </th>
-                <th>Flagged Session</th>
+                <th>ML malicious</th>
                 <th aria-sort={ariaSort('max_ml_score')} className="num soc-hide-tablet">
                   <button type="button" className="soc-sort-btn" onClick={() => handleSort('max_ml_score')}>
-                    <span>Max Uncal. Score</span>{renderSortIcon('max_ml_score')}
+                    <span>Peak score</span>{renderSortIcon('max_ml_score')}
                   </button>
                 </th>
                 <th className="soc-hide-tablet">First Seen (UTC)</th>
                 <th aria-sort={ariaSort('last_seen')}>
                   <button type="button" className="soc-sort-btn" onClick={() => handleSort('last_seen')}>
-                    <span>Last Seen (UTC)</span>{renderSortIcon('last_seen')}
+                    <span>Last end (UTC)</span>{renderSortIcon('last_seen')}
                   </button>
                 </th>
               </tr>
@@ -163,7 +197,7 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
                   <td colSpan={9} style={{ padding: '28px 16px', textAlign: 'center', color: 'var(--ds-text-secondary)' }}>
                     {syncError && attackers.length === 0
                       ? 'Source IP profiles unavailable. Check backend connection.'
-                      : searchIp.trim()
+                      : (searchIp.trim() || scope !== 'all')
                         ? 'No observed source IPs match this filter.'
                         : 'No source IP activity recorded yet.'}
                   </td>
@@ -178,8 +212,10 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
                           <button
                             type="button"
                             className="session-link"
-                            onClick={() => onDrillDownIp(att.source_ip)}
-                            title="View events from this origin IP"
+                            aria-label={`Profile for ${safeIp}`}
+                            aria-expanded={selectedIp === att.source_ip}
+                            onClick={() => setSelectedIp(selectedIp === att.source_ip ? null : att.source_ip)}
+                            title="Inspect source profile"
                           >
                             {safeIp}
                           </button>
@@ -192,18 +228,18 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
                       <td className="mono num soc-hide-tablet">{att.total_downloads}</td>
                       <td>
                         <SeverityBadge
-                          label={att.has_malicious ? 'Flagged' : 'None'}
+                          label={att.has_malicious ? 'Yes' : 'None'}
                           variant={att.has_malicious ? 'critical' : 'neutral'}
                         />
                       </td>
                       <td className="mono num soc-hide-tablet">
-                        {att.max_ml_score !== null ? att.max_ml_score.toFixed(4) : 'N/A'}
+                        <ModelScore value={att.max_ml_score} />
                       </td>
                       <td className="mono soc-hide-tablet" style={{ color: 'var(--ds-text-secondary)', whiteSpace: 'nowrap' }}>
-                        {formatUtcTimestamp(att.first_seen)}
+                        {workspaceTime(att.first_seen)}
                       </td>
                       <td className="mono" style={{ color: 'var(--ds-text-secondary)', whiteSpace: 'nowrap' }}>
-                        {formatUtcTimestamp(att.last_seen)}
+                        {workspaceTime(att.last_seen)}
                       </td>
                     </tr>
                   );

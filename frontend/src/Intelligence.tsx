@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { fetchReviewStatus } from './api';
-import { AttackMappingPanel } from './AttackMappingPanel';
-import type { SessionDetail, SessionRecord, SystemHealthData } from './types';
+import { Activity, Cpu, Layers } from 'lucide-react';
+import { SessionQueue, SessionState } from './SessionQueue';
+import { classes, modelScore } from './threatAnalytics';
+import { sanitizeTelemetryText as clean } from './tableUtils';
+import type { SessionRecord, SystemHealthData } from './types';
 import './Intelligence.css';
 
 const states: Record<string, string> = {
@@ -32,16 +35,15 @@ export function SensorStatus({ health }: { health: SystemHealthData | null }) {
 }
 
 interface Props {
+  demo: boolean;
   sessions: SessionRecord[];
-  detail: SessionDetail | null;
-  notice: string;
-  onSelect: (id: string) => void;
+  onInspect: (id: string) => void;
   health: SystemHealthData | null;
   loaded: boolean;
   failed: boolean;
 }
 
-export function Intelligence({ sessions, detail, notice, onSelect, health, loaded, failed }: Props) {
+export function Intelligence({ demo, sessions, onInspect, health, loaded, failed }: Props) {
   const [probe, setProbe] = useState(0);
   const [inventory, setInventory] = useState<{status: string; model?: string}>({status: 'checking'});
   useEffect(() => {
@@ -50,38 +52,71 @@ export function Intelligence({ sessions, detail, notice, onSelect, health, loade
       .catch(() => { if (active) setInventory({status: 'error'}); });
     return () => { active = false; };
   }, [probe]);
+  const [filter, setFilter] = useState('All');
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLowerCase();
+  const matches = sessions.filter(s => (!reviewOnly || s.ml_review_required === 1) &&
+    (!query || [s.source_ip, s.session_id].some(field => clean(field, '').toLowerCase().includes(query))));
+  const groups = classes.map(c => ({ ...c, rows: matches.filter(s => s.predicted_label === c.value) }));
+  const rows = groups.find(g => g.label === filter)?.rows ?? matches;
+  const scored = sessions.filter(s => modelScore(s.ml_score) !== null).length;
+  const reset = () => { setFilter('All'); setReviewOnly(false); setSearch(''); };
+
   return <div className="intelligence">
-    <div className="soc-page-header"><h1 className="soc-title">AI Intelligence</h1>
-      <p className="soc-subtitle">Select a session to inspect ATT&amp;CK evidence. AI review runs only on request.</p></div>
+    <div className="soc-page-header">
+      <div>
+        <h1 className="soc-title">AI Intelligence</h1>
+        <p className="soc-subtitle">Review classifier labels, inspect rule evidence and request a local AI review.</p>
+      </div>
+      {loaded && <span className="intel-tag">{failed ? 'Stale snapshot' : 'Latest sessions'} · {sessions.length} loaded</span>}
+    </div>
+    <section className="soc-panel">
+      <div className="soc-panel-header">
+        <h2 className="soc-panel-title"><Layers size={17} /> ML classification</h2>
+        {sessions.length > 0 && <span className="intel-muted">{scored} of {sessions.length} scored</span>}
+      </div>
+      {sessions.length > 0 ? <>
+        {demo && <p className="signal-warn">Demo labels are scripted examples. The classifier did not generate them.</p>}
+        <div className="intel-controls">
+          <input className="soc-search-input" type="search" aria-label="Find session or IP"
+            placeholder="Search session ID or source IP" value={search} onChange={e => setSearch(e.target.value)} />
+          <label><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)} /> Needs review</label>
+          <button type="button" className="soc-btn-refresh" onClick={reset} disabled={!search && !reviewOnly && filter === 'All'}>Reset filters</button>
+        </div>
+        <div className="intel-classes" role="group" aria-label="Filter by ML label">
+          {groups.map(group => (
+            <button type="button" key={group.label} data-label={group.value} aria-pressed={filter === group.label}
+              onClick={() => setFilter(filter === group.label ? 'All' : group.label)}>
+              <span>{group.label}</span><strong>{group.rows.length}</strong>
+              <span className="intel-track"><span style={{ width: (group.rows.length * 100 / (matches.length || 1)) + '%' }} /></span>
+            </button>
+          ))}
+        </div>
+        <p className="intel-muted">The 0–1 score shows how strongly the random forest supports its predicted class.
+          Scores are uncalibrated and cannot estimate the probability of an attack.</p>
+      </> : <SessionState loaded={loaded} failed={failed} />}
+    </section>
+    <section className="soc-panel">
+      <div className="soc-panel-header">
+        <h2 className="soc-panel-title">Session evidence</h2>
+        {loaded && <span role="status">{rows.length} matching sessions</span>}
+      </div>
+      {rows.length > 0 ? <SessionQueue key={JSON.stringify([filter, search, reviewOnly])} rows={rows} onInspect={onInspect} /> :
+        <p className="intel-muted">{sessions.length ? 'No matches. Clear a filter or reset the search.' : 'Evidence appears when a session is available.'}</p>}
+    </section>
     <div className="soc-grid-equal">
       <section className="soc-panel">
-        <div className="soc-panel-header"><h2 className="soc-panel-title">Local model</h2>
+        <div className="soc-panel-header"><h2 className="soc-panel-title"><Cpu size={17} /> Local AI review</h2>
           <button className="soc-btn-refresh" type="button" disabled={inventory.status === 'checking'}
             onClick={() => { setInventory({status: 'checking'}); setProbe(n => n + 1); }}>Check status</button></div>
-        {inventory.model && <p className="mono">{inventory.model}</p>}
-        <p role="status" className={inventory.status === 'verified' ? 'signal-ok' : 'signal-warn'}>{states[inventory.status]}</p>
+        {inventory.model && <p className="mono">{clean(inventory.model)}</p>}
+        <p role="status" className={inventory.status === 'verified' ? 'signal-ok' : 'signal-warn'}>{states[inventory.status] ?? states.error}</p>
+        <p className="intel-muted">Only an analyst request starts a review. The model can select ATT&amp;CK candidates supplied by the rules.</p>
       </section>
       <section className="soc-panel">
-        <div className="soc-panel-header"><h2 className="soc-panel-title">Sensor &amp; ingestion</h2></div>
-        <SensorStatus health={health} />
-      </section>
-    </div>
-    {failed && <p role="alert">Sync failed. Displayed telemetry may be out of date.</p>}
-    <div className="soc-grid-equal">
-      <section className="soc-panel">
-        <div className="soc-panel-header"><h2 className="soc-panel-title">Recorded sessions</h2></div>
-        {!sessions.length && !failed && <p>{loaded ? 'No recorded sessions yet.' : 'Loading sessions…'}</p>}
-        <div className="review-list">{sessions.map(s => <button key={s.session_id} type="button"
-          aria-pressed={detail?.session.session_id === s.session_id} onClick={() => onSelect(s.session_id)}>
-          <span className="mono">{s.session_id}</span>
-          <small>{s.status} · {s.login_attempts} login attempts · {s.commands_count} commands · {s.downloads_count} downloads</small>
-        </button>)}</div>
-      </section>
-      <section className="soc-panel">
-        <div className="soc-panel-header"><h2 className="soc-panel-title">Session evidence</h2></div>
-        {detail ? <><div className="mono">{detail.session.session_id}</div>
-          <AttackMappingPanel mapping={detail.attack_mapping} /></> :
-          <p role="status">{notice || 'Select a recorded session to see its evidence.'}</p>}
+        <div className="soc-panel-header"><h2 className="soc-panel-title"><Activity size={17} /> Sensor &amp; ingestion</h2></div>
+        {!loaded && !failed ? <p role="status">Loading sensor status…</p> : <SensorStatus health={health} />}
       </section>
     </div>
   </div>;
