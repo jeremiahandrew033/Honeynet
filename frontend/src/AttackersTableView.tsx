@@ -101,6 +101,12 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
       <div className="soc-toolbar-card">
         <div className="soc-toolbar-row">
           <div className="soc-toolbar-controls">
+            <select className="soc-select" aria-label="Profile type" value={scope}
+              onChange={e => { setScope(e.target.value); setSelectedIp(null); }}>
+              <option value="all">All sources</option>
+              <option value="repeat">Repeat sources</option>
+              <option value="malicious">ML malicious label</option>
+            </select>
             <SearchInput
               value={searchIp}
               onChange={onChangeSearchIp}

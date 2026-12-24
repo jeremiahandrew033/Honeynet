@@ -77,6 +77,12 @@ def check_intelligence(page, width):
     capture("behavior")
 
     navigate("Threat Origins")
+    scope = page.get_by_label("Profile type", exact=True)
+    scope.select_option("malicious")
+    expect(page.get_by_role("button", name="Profile for ")).to_have_count(4)
+    scope.select_option("repeat")
+    expect(page.get_by_text("No observed source IPs match this filter.", exact=True)).to_be_visible()
+    scope.select_option("all")
     page.get_by_role("button", name="Profile for 192.0.2.1", exact=True).click()
     expect(queue.get_by_role("button")).to_have_count(1)
     expect(queue.get_by_text("demo-session-01", exact=True)).to_be_visible()
