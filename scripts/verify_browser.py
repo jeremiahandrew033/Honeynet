@@ -55,7 +55,7 @@ def check_intelligence(page, width):
     capture("intelligence")
     queue.get_by_role("button").filter(has_text="demo-session-03").click()
     inspector = page.get_by_role("dialog", name="Session evidence")
-    expect(inspector.get_by_text("ML label", exact=True)).to_be_visible()
+    expect(inspector.get_by_text("Scripted label", exact=True)).to_be_visible()
     expect(inspector.get_by_role("heading", name="Rule findings · MITRE ATT&CK")).to_be_visible()
     page.keyboard.press("Escape")
     expect(inspector).to_have_count(0)
@@ -66,6 +66,7 @@ def check_intelligence(page, width):
 
     navigate("Behavior Analytics")
     page.get_by_role("button", name="7 days", exact=True).click()
+    expect(page.get_by_text("Scripted suspicious or malicious", exact=True)).to_be_visible()
     plot = page.get_by_role("group", name="Session starts in UTC")
     expect(plot.get_by_role("button")).to_have_count(7)
     day = plot.get_by_role("button").last
@@ -86,6 +87,8 @@ def check_intelligence(page, width):
     page.get_by_role("button", name="Profile for 192.0.2.1", exact=True).click()
     expect(queue.get_by_role("button")).to_have_count(1)
     expect(queue.get_by_text("demo-session-01", exact=True)).to_be_visible()
+    if width == 1366:
+        assert page.locator(".intel-sources .soc-ent-scroll").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     capture("origins")
     page.get_by_role("button", name="View events", exact=True).click()
     expect(page.get_by_label("Filter loaded events", exact=True)).to_have_value("ip:192.0.2.1")

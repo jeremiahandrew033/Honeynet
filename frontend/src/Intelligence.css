@@ -116,6 +116,7 @@ p.intel-muted { margin: 10px 0; line-height: 1.5; }
 .intel-facts dt { color: #a3b5c9; font-size: 12px; }
 .intel-facts dd { font: 600 18px var(--font-mono); margin: 4px 0; }
 .intel-sources .soc-ent-scroll { max-height: 60dvh; }
+.intel-sources .soc-ent-table :is(th, td) { padding-inline: 9px; }
 .intel-sources .session-link[aria-expanded=true] { color: white; }
 @container intelligence (max-width: 825px) {
   .intelligence .soc-grid-equal { grid-template-columns: minmax(0,1fr); }

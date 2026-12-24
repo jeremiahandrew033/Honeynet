@@ -641,6 +641,7 @@ function WorkspaceApp() {
           {/* TAB 4: ATTACKER ANALYSIS */}
           {activeTab === 'attackers' && (
             <AttackersTableView
+              demo={demoMode}
               attackers={attackers}
               sessions={sessions}
               onInspect={id => setInspection({ id })}
@@ -674,7 +675,7 @@ function WorkspaceApp() {
           )}
 
           {activeTab === 'analytics' && (
-            <BehaviorAnalytics sessions={sessions} distribution={distribution} loaded={Boolean(lastSync)}
+            <BehaviorAnalytics demo={demoMode} sessions={sessions} distribution={distribution} loaded={Boolean(lastSync)}
               failed={syncError} onInspect={id => setInspection({ id })} />
           )}
 
@@ -901,7 +902,7 @@ function WorkspaceApp() {
             </motion.div>
           </AnimatePresence>
         </div>
-        {inspection && <SessionInspector key={inspection.id} target={inspection} onClose={() => setInspection(null)} />}
+        {inspection && <SessionInspector demo={demoMode} key={inspection.id} target={inspection} onClose={() => setInspection(null)} />}
       </main>
     </div>
   );

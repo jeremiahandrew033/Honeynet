@@ -23,7 +23,7 @@ export function SessionQueue({ rows, onInspect }: Props) {
     {rows.map(s => (
       <button key={s.session_id} type="button" className="intel-row" onClick={() => onInspect(s.session_id)}>
         <span><strong className="mono">{clean(s.source_ip)}</strong><small>{clean(s.session_id)}</small></span>
-        <span>{s.login_attempts} login attempts · {s.commands_count} commands · {s.downloads_count} downloads
+        <span>Login attempts {s.login_attempts} · Commands {s.commands_count} · Downloads {s.downloads_count}
           <small>{workspaceTime(s.start_time)} · {clean(s.protocol)}</small>
         </span>
         <span data-label={s.predicted_label}>

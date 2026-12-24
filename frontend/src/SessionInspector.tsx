@@ -16,12 +16,13 @@ export interface Inspection {
 }
 
 interface InspectorProps {
+  demo: boolean;
   target: Inspection;
   onClose: () => void;
 }
 
 // Keep the inspected snapshot independent of the workspace and AI review selection.
-export function SessionInspector({ target, onClose }: InspectorProps) {
+export function SessionInspector({ demo, target, onClose }: InspectorProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -73,7 +74,7 @@ export function SessionInspector({ target, onClose }: InspectorProps) {
                 onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry</button>
             </div>
           ) : detail ? (
-            <Evidence detail={detail} origin={target.event} />
+            <Evidence demo={demo} detail={detail} origin={target.event} />
           ) : <p role="status">Loading session evidence…</p>}
         </div>
       </div>
@@ -81,7 +82,7 @@ export function SessionInspector({ target, onClose }: InspectorProps) {
   );
 }
 
-function Evidence({ detail, origin }: { detail: SessionDetail; origin?: LiveEvent }) {
+function Evidence({ demo, detail, origin }: { demo: boolean; detail: SessionDetail; origin?: LiveEvent }) {
   const { session, attack_mapping: mapping } = detail;
   const [rows] = useState(() => mergeEvents(session.session_id, detail.events, origin ? [origin] : []));
   const [selection, setSelection] = useState(() => origin ? { id: origin.id } : null);
@@ -102,7 +103,7 @@ function Evidence({ detail, origin }: { detail: SessionDetail; origin?: LiveEven
     <>
       <div className="inv-tags">
         <SeverityBadge label={status} variant={status === 'active' ? 'active' : 'neutral'} />
-        <span>ML label</span>
+        <span>{demo ? 'Scripted label' : 'ML label'}</span>
         <SeverityBadge label={session.predicted_label || 'Unclassified'} variant={mlLabelToBadge(session.predicted_label)} />
         {session.ml_review_required === 1 && <SeverityBadge label="Review required" variant="medium" />}
       </div>

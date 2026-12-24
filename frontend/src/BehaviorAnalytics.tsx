@@ -18,6 +18,7 @@ import { sanitizeTelemetryText as clean } from './tableUtils';
 import type { EventTypeDistribution, SessionRecord } from './types';
 
 interface Props {
+  demo: boolean;
   sessions: SessionRecord[];
   distribution: EventTypeDistribution[];
   loaded: boolean;
@@ -30,7 +31,8 @@ function stamp(start: number, interval: Interval) {
   return interval === 'hour' ? date.slice(0, 13).replace('T', ' ') + ':00' : date.slice(0, 10);
 }
 
-export function BehaviorAnalytics({ sessions, distribution, loaded, failed, onInspect }: Props) {
+export function BehaviorAnalytics({ demo, sessions, distribution, loaded, failed, onInspect }: Props) {
+  const flagDescription = demo ? 'with scripted flags' : 'flagged by ML';
   const [interval, setIntervalSize] = useState<Interval>('hour');
   const [start, setStart] = useState<number | null>(null);
   const [indicator, setIndicator] = useState('');
@@ -63,13 +65,13 @@ export function BehaviorAnalytics({ sessions, distribution, loaded, failed, onIn
               ))}
             </div>
           </div>
-          <div className="intel-legend"><span>Other sessions</span><span>ML suspicious or malicious</span></div>
+          <div className="intel-legend"><span>Other sessions</span><span>{demo ? 'Scripted' : 'ML'} suspicious or malicious</span></div>
           <div className="intel-plot" role="group" aria-label="Session starts in UTC">
             {trend.map(bucket => {
               const total = bucket.rows.length;
               const flagged = bucket.rows.filter(isFlagged).length;
               const time = stamp(bucket.start, interval);
-              const caption = time + ' UTC · ' + total + ' sessions · ' + flagged + ' flagged by ML';
+              const caption = time + ' UTC · ' + total + ' sessions · ' + flagged + ' ' + flagDescription;
               return <button type="button" key={bucket.start} title={caption} aria-label={caption}
                 disabled={!total && start !== bucket.start} aria-pressed={start === bucket.start}
                 onClick={() => setStart(start === bucket.start ? null : bucket.start)}>
@@ -85,7 +87,7 @@ export function BehaviorAnalytics({ sessions, distribution, loaded, failed, onIn
           </div>
           <p className="intel-muted">{stamp(trend[0].start, interval)} – {stamp(trend[trend.length - 1].start, interval)} UTC
             <br />{windowRows.length} of {sessions.length} loaded sessions in these {interval === 'hour' ? 'hours' : 'days'}.
-            {' '}{windowRows.filter(isFlagged).length} flagged by ML.</p>
+            {' '}{windowRows.filter(isFlagged).length} {flagDescription}.</p>
         </section>
         <section className="soc-panel">
           <div className="soc-panel-header"><h2 className="soc-panel-title">Observed behavior</h2>
@@ -110,7 +112,7 @@ export function BehaviorAnalytics({ sessions, distribution, loaded, failed, onIn
           <button type="button" className="soc-btn-refresh" disabled={start === null && !indicator} onClick={reset}>Clear selection</button>
         </div>
         {rows.length ? <>
-          <p className="intel-muted">Open a session to inspect its timeline and ML label. Scores are uncalibrated class support on a 0–1 scale.</p>
+          <p className="intel-muted">Open a session to inspect its timeline. {demo ? 'Labels in this demo are scripted.' : 'ML scores show uncalibrated class support on a 0–1 scale.'}</p>
           <SessionQueue rows={rows} onInspect={onInspect} key={[interval, start, indicator].join('-')} />
         </> : <p className="intel-empty">No matching sessions in this window. Clear the selection to see all sessions in view.</p>}
       </section>

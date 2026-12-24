@@ -9,12 +9,14 @@ import {
 import { sanitizeTelemetryText } from './tableUtils';
 import { SessionQueue, ModelScore } from './SessionQueue';
 import { indicators } from './threatAnalytics';
+import { TableTime } from './InvestigationControls';
 import { workspaceTime } from './sessionTelemetry';
 import type { AttackerSummary, SessionRecord } from './types';
 
 type AttackerSort = 'session_count' | 'total_login_attempts' | 'total_commands' | 'total_downloads' | 'max_ml_score' | 'last_seen';
 
 interface AttackersTableViewProps {
+  demo: boolean;
   attackers: AttackerSummary[];
   sessions: SessionRecord[];
   onInspect: (id: string) => void;
@@ -29,6 +31,7 @@ interface AttackersTableViewProps {
 }
 
 export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(({
+  demo,
   attackers,
   sessions,
   onInspect,
@@ -105,7 +108,7 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
               onChange={e => { setScope(e.target.value); setSelectedIp(null); }}>
               <option value="all">All sources</option>
               <option value="repeat">Repeat sources</option>
-              <option value="malicious">ML malicious label</option>
+              <option value="malicious">Malicious label</option>
             </select>
             <SearchInput
               value={searchIp}
@@ -147,20 +150,21 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
           <div><dt>Peak class score</dt><dd><ModelScore value={selected.max_ml_score} /></dd></div>
         </dl>
         <p className="intel-muted">First start · {workspaceTime(selected.first_seen)} · Last end · {workspaceTime(selected.last_seen)}</p>
-        <h3>Recent activity · {recent.length} of {sessions.length} loaded sessions match this IP</h3>
+        <h3>Recent activity · {recent.length} {recent.length === 1 ? 'match' : 'matches'} across {sessions.length} loaded sessions</h3>
         {recent.length ? <>
           <p className="intel-muted">{Array.from(new Set(recent.map(s => sanitizeTelemetryText(s.protocol)))).join(', ')}
             {' · '}{indicators.map(i => i.name + ' ' + recent.filter(i.matches).length).join(' · ')}</p>
           <SessionQueue rows={recent} onInspect={onInspect} />
         </> : <p role="status">No recent sessions from this address are in the loaded sample.</p>}
       </section>}
-      <p className="intel-muted">Peak score is the highest uncalibrated score for any predicted class, including benign. Only the ML label column indicates a malicious prediction.</p>
+      <p className="intel-muted">{demo ? 'Labels are scripted examples. Demo sessions have no model scores.'
+        : 'Peak score is the highest uncalibrated score for any predicted class, including benign. A malicious label means at least one session received that prediction.'}</p>
       <div className="soc-ent-panel">
         <div className="soc-ent-scroll">
           <table className="soc-ent-table">
             <thead>
               <tr>
-                <th>Observed Source IP</th>
+                <th>Source IP</th>
                 <th aria-sort={ariaSort('session_count')} className="num">
                   <button type="button" className="soc-sort-btn" onClick={() => handleSort('session_count')}>
                     <span>Sessions</span>{renderSortIcon('session_count')}
@@ -168,7 +172,7 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
                 </th>
                 <th aria-sort={ariaSort('total_login_attempts')} className="num">
                   <button type="button" className="soc-sort-btn" onClick={() => handleSort('total_login_attempts')}>
-                    <span>Auth Probes</span>{renderSortIcon('total_login_attempts')}
+                    <span>Login attempts</span>{renderSortIcon('total_login_attempts')}
                   </button>
                 </th>
                 <th aria-sort={ariaSort('total_commands')} className="num soc-hide-mobile">
@@ -181,7 +185,7 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
                     <span>Downloads</span>{renderSortIcon('total_downloads')}
                   </button>
                 </th>
-                <th>ML malicious</th>
+                <th>Malicious label</th>
                 <th aria-sort={ariaSort('max_ml_score')} className="num soc-hide-tablet">
                   <button type="button" className="soc-sort-btn" onClick={() => handleSort('max_ml_score')}>
                     <span>Peak score</span>{renderSortIcon('max_ml_score')}
@@ -242,10 +246,10 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
                         <ModelScore value={att.max_ml_score} />
                       </td>
                       <td className="mono soc-hide-tablet" style={{ color: 'var(--ds-text-secondary)', whiteSpace: 'nowrap' }}>
-                        {workspaceTime(att.first_seen)}
+                        <TableTime value={att.first_seen} />
                       </td>
                       <td className="mono" style={{ color: 'var(--ds-text-secondary)', whiteSpace: 'nowrap' }}>
-                        {workspaceTime(att.last_seen)}
+                        <TableTime value={att.last_seen} />
                       </td>
                     </tr>
                   );
