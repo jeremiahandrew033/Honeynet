@@ -11,6 +11,7 @@ import {
   formatUtcTimestamp,
   sanitizeTelemetryText,
 } from './tableUtils';
+import { useArrivalHighlights } from './useTelemetryMotion';
 import type { LiveEvent } from './types';
 
 interface LiveEventsViewProps {
@@ -46,39 +47,6 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
   const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set());
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(50);
-
-  // Track baseline max ID so only genuinely new arrivals receive 1s highlight
-  const baselineMaxIdRef = useRef<number | null>(null);
-  const [highlightedIds, setHighlightedIds] = useState<Set<number>>(() => new Set());
-
-  useEffect(() => {
-    if (events.length === 0) return;
-    const currentMax = events.reduce((acc, e) => (e.id > acc ? e.id : acc), 0);
-    if (baselineMaxIdRef.current === null) {
-      baselineMaxIdRef.current = currentMax;
-      return;
-    }
-    if (currentMax > baselineMaxIdRef.current) {
-      const prevMax = baselineMaxIdRef.current;
-      baselineMaxIdRef.current = currentMax;
-      const fresh = events.filter((e) => e.id > prevMax).map((e) => e.id);
-      if (fresh.length > 0) {
-        setHighlightedIds((old) => {
-          const next = new Set(old);
-          fresh.forEach((id) => next.add(id));
-          return next;
-        });
-        const timer = window.setTimeout(() => {
-          setHighlightedIds((old) => {
-            const next = new Set(old);
-            fresh.forEach((id) => next.delete(id));
-            return next;
-          });
-        }, 1150);
-        return () => window.clearTimeout(timer);
-      }
-    }
-  }, [events]);
 
   // Freeze snapshot while analyst scrolled down or on page > 0 so incoming events never jump rows
   const shouldFreeze = !isPinnedTop || page > 0;
@@ -149,6 +117,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
 
   const hasFilters = eventFilterType !== 'ALL' || eventSearchIp.trim().length > 0;
   const initialLoading = !lastSync && loading && events.length === 0;
+  useArrivalHighlights(scrollRef, events, !shouldFreeze && !isLivePaused, Boolean(lastSync));
 
   return (
     <div>
@@ -282,13 +251,12 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
               ) : (
                 visibleRows.map((ev) => {
                   const isExpanded = expandedIds.has(ev.id);
-                  const isNew = highlightedIds.has(ev.id);
                   const badgeInfo = eventTypeToBadge(ev.event_type || '');
                   const safeIp = sanitizeTelemetryText(ev.source_ip);
                   const safeSession = sanitizeTelemetryText(ev.session_id);
                   return (
                     <React.Fragment key={ev.id}>
-                      <tr className={`soc-ent-row ${isExpanded ? 'selected' : ''} ${isNew ? 'soc-row-new' : ''}`}>
+                      <tr data-event-id={ev.id} className={`soc-ent-row${isExpanded ? ' selected' : ''}`}>
                         <td>
                           <button
                             type="button"

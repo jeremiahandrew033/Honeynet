@@ -233,22 +233,6 @@
   vertical-align: middle;
 }
 
-/* Genuinely new SSE event highlight (1000ms subtle fade) */
-@keyframes socNewEventTint {
-  0% { background-color: rgba(56, 189, 248, 0.20); }
-  100% { background-color: transparent; }
-}
-
-.soc-ent-table tbody tr.soc-row-new {
-  animation: socNewEventTint 1000ms ease-out 1;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .soc-ent-table tbody tr.soc-row-new {
-    animation: none;
-  }
-}
-
 /* New Events Floating Banner (when scrolled down) */
 .soc-new-events-bar {
   display: flex;

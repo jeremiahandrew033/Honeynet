@@ -128,6 +128,10 @@ finally:
                             expect(log.get_by_text("cowrie.session.connect", exact=True)).to_be_visible()
                             expect(log.get_by_text("cowrie.session.closed", exact=True)).to_be_visible()
                             assert log.evaluate("el => el.scrollWidth <= el.clientWidth")
+                            # Polling should leave the manual refresh control quiet.
+                            sync = page.get_by_role("button", name="Sync", exact=True)
+                            expect(sync).to_have_attribute("aria-busy", "false")
+                            expect(sync.locator(".spin")).to_have_count(0)
                         page.screenshot(path=str(OUTPUT/f"{role.lower()}-{width}x{height}.png"),full_page=True)
                         if role == "Analyst" and width == 1920:
                             capture_showcase_candidates(page, ROOT / "docs" / "showcase-candidates")
@@ -168,6 +172,7 @@ finally:
                         page.keyboard.press("Control+k")
                         palette=page.get_by_role("dialog",name="Workspace commands")
                         expect(palette).to_be_visible()
+                        expect(palette).to_have_css("animation-name", "none")
                         field=palette.get_by_label("Search workspace commands")
                         expect(field).to_be_focused()
                         field.fill("Behavior Analytics")
@@ -184,9 +189,13 @@ finally:
                         expect(page.get_by_text("Local review disabled or configuration incomplete", exact=True)).to_be_visible()
                         expect(page.get_by_role("heading", name="Session evidence")).to_be_visible()
                         expect(palette).to_have_count(0)
+                        # Check the same dialog with motion enabled, independent of frame timing.
+                        page.emulate_media(reduced_motion="no-preference")
                         page.keyboard.press("Control+k")
                         expect(palette).to_be_visible()
+                        expect(palette).not_to_have_css("animation-name", "none")
                         page.keyboard.press("Escape")
+                        page.emulate_media(reduced_motion="reduce")
                         expect(palette).to_have_count(0)
                         page.get_by_role("button", name="Threat Monitoring", exact=True).click()
                         expect(page.get_by_text(marker, exact=True)).to_be_visible(timeout=30000)

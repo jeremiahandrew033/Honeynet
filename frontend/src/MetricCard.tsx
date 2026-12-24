@@ -1,4 +1,5 @@
 import React from 'react';
+import { useReadingHighlight } from './useTelemetryMotion';
 import type { LucideIcon } from 'lucide-react';
 
 export type MetricTone = 'default' | 'info' | 'success' | 'warning' | 'critical';
@@ -22,6 +23,7 @@ export const MetricCard: React.FC<MetricCardProps> = React.memo(({
   loading = false,
   definition,
 }) => {
+  const valueRef = useReadingHighlight(loading ? null : value);
   return (
     <article
       className={`soc-metric-card tone-${tone}`}
@@ -35,7 +37,7 @@ export const MetricCard: React.FC<MetricCardProps> = React.memo(({
       {loading ? (
         <div className="soc-skeleton soc-skeleton-val" aria-hidden="true" />
       ) : (
-        <div className="soc-metric-value">
+        <div ref={valueRef} className="soc-metric-value">
           {value === null || value === undefined ? '—' : value}
         </div>
       )}

@@ -12,6 +12,7 @@ import {
   eventTypeToBadge,
   sanitizeTelemetryText,
 } from './tableUtils';
+import { useArrivalHighlights } from './useTelemetryMotion';
 import { DETAIL_LIMIT, FEED_LIMIT, mergeEvents, workspaceTime } from './sessionTelemetry';
 import type { LiveEvent, SessionDetail, SessionRecord } from './types';
 
@@ -41,10 +42,9 @@ function categoryClass(eventType: string): 'cat-high' | 'cat-medium' | 'cat-low'
   return 'cat-neutral';
 }
 
-const RecordRow = React.memo(function RecordRow({ event, highlighted, incoming }: {
+const RecordRow = React.memo(function RecordRow({ event, highlighted }: {
   event: LiveEvent;
   highlighted: boolean;
-  incoming: boolean;
 }) {
   const type = sanitizeTelemetryText(event.event_type, 'unknown');
   const category = categoryClass(type);
@@ -53,7 +53,7 @@ const RecordRow = React.memo(function RecordRow({ event, highlighted, incoming }
     <div
       tabIndex={-1}
       data-event-id={event.id}
-      className={`tw-term-row ${category}${incoming ? ' incoming' : ''} ${highlighted ? 'highlighted' : ''}`}
+      className={`tw-term-row ${category} ${highlighted ? 'highlighted' : ''}`}
     >
       <span className="tw-term-id">#{event.id}</span>
       <time className="tw-term-ts" title={time}>{time.replace(' UTC', '')}</time>
@@ -97,7 +97,7 @@ export const SessionTerminalViewer: React.FC<SessionTerminalViewerProps> = ({
     setEvents(previous => mergeEvents(sessionId, initial ?? [], globalEvents, previous));
   }, [sessionId, initial, globalEvents]);
 
-  const [openingIds] = useState(() => new Set(orderedEvents.map(entry => entry.id)));
+  useArrivalHighlights(scrollRef, orderedEvents, activeTab === 'terminal' && !evidence, sessionId !== null);
   const previousEvents = useRef(orderedEvents);
   const hasEvidence = highlightedEventId !== null && orderedEvents.some(row => row.id === highlightedEventId);
   const partial = (initial?.length ?? 0) >= DETAIL_LIMIT || orderedEvents.length >= FEED_LIMIT;
@@ -129,6 +129,9 @@ export const SessionTerminalViewer: React.FC<SessionTerminalViewerProps> = ({
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || !evidence || evidence.id === null) return;
+    // The inspector may have scrolled the outer workspace on a phone.
+    // Reveal the log and return control even when the evidence is unavailable.
+    el.closest('.tw-workbench')?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     returnPoint.current ??= { top: el.scrollTop, following: following.current };
     following.current = false;
     const target = el.querySelector<HTMLElement>(`[data-event-id="${evidence.id}"]`);
@@ -257,7 +260,6 @@ export const SessionTerminalViewer: React.FC<SessionTerminalViewerProps> = ({
                 <RecordRow
                   key={ev.id}
                   event={ev}
-                  incoming={!openingIds.has(ev.id)}
                   highlighted={highlightedEventId === ev.id}
                 />
               ))

@@ -151,7 +151,9 @@ html, body {
     animation: none !important;
   }
   *, *::before, *::after {
-    transition-duration: 0.01ms !important;
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -611,7 +613,7 @@ html, body {
   font-family: var(--font-mono);
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 }
 
 .soc-btn-refresh:hover:not(:disabled) {
@@ -1564,4 +1566,61 @@ html, body {
     background-color: #20435a;
   }
   .tw-grid > section > .tw-bar button:active { transform: translateY(1px); }
+}
+
+/* Shared by lazy-loaded tables and monitoring panels, even on a deep link. */
+.soc-skeleton {
+  display: inline-block;
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--ds-surface-elevated);
+}
+.soc-sync[aria-busy="true"] { color: var(--ds-info); cursor: progress; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes soc-reveal {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes soc-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes soc-mark {
+    from { opacity: 0.4; transform: scaleY(0.25); }
+    to { opacity: 1; transform: scaleY(1); }
+  }
+  @keyframes soc-loading {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(100%); }
+  }
+  .soc-skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, var(--ds-surface-hover), transparent);
+    animation: soc-loading 1.35s ease-in-out 3;
+    transform: translateX(-100%);
+  }
+  .soc-nav-indicator { animation: soc-mark var(--transition-fast); }
+  .accessible-command[open] { animation: soc-reveal 170ms ease-out; }
+  .accessible-command[open]::backdrop { animation: soc-fade 140ms ease-out; }
+  .soc-mobile-backdrop { animation: soc-fade 160ms ease-out; }
+  .soc-row-detail, .tw-finding[open] .tw-finding-body, .tw-tl-item[open] .tw-tl-meta,
+  .tw-evidence-nav, .tw-scroll-banner, .soc-new-events-bar {
+    animation: soc-reveal var(--transition-fast);
+  }
+  .tw-inspector-body, .soc-timeline-plot, .soc-copy-btn.copied svg {
+    animation: soc-fade 180ms ease-out;
+  }
+  .app-container :is(.tw-icon-btn, .soc-btn-refresh, .soc-toggle-btn, .soc-copy-btn,
+                      .soc-expand-btn, .tw-center-tab, .tw-filter-pill, .soc-cmd-btn) {
+    transition: color var(--transition-fast), background-color var(--transition-fast),
+                border-color var(--transition-fast), translate 100ms ease-out;
+  }
+  .app-container :is(.tw-icon-btn, .soc-btn-refresh, .soc-toggle-btn, .soc-copy-btn,
+                      .soc-expand-btn, .tw-center-tab, .tw-filter-pill, .soc-cmd-btn):active:enabled:not([aria-disabled="true"]) {
+    translate: 0 1px;
+  }
 }

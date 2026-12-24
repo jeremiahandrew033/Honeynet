@@ -8,7 +8,6 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useReducedMotion } from 'motion/react';
 import { chartAxisProps, chartMargin, chartPalette } from './chartTheme';
 import { ChartTooltip } from './ChartTooltip';
 import type { TimelineBucket } from './types';
@@ -39,7 +38,6 @@ export const AttackTimelineChart: React.FC<AttackTimelineChartProps> = React.mem
   loading,
   syncError,
 }) => {
-  const prefersReduced = useReducedMotion();
   const [hidden, setHidden] = useState<Record<SeriesKey, boolean>>({
     malicious_count: false,
     suspicious_count: false,
@@ -109,7 +107,8 @@ export const AttackTimelineChart: React.FC<AttackTimelineChartProps> = React.mem
         </span>
       </div>
 
-      <div style={{ width: '100%', height: 220 }}>
+      {/* Fade in the chart once. Never interpolate or replay the series during polling. */}
+      <div className="soc-timeline-plot" style={{ width: '100%', height: 220 }}>
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={chronological} margin={{ ...chartMargin, right: 22 }}>
             <CartesianGrid stroke={chartPalette.grid} vertical={false} />
@@ -122,6 +121,7 @@ export const AttackTimelineChart: React.FC<AttackTimelineChartProps> = React.mem
             />
             <YAxis {...chartAxisProps} allowDecimals={false} width={36} />
             <Tooltip
+              isAnimationActive={false}
               cursor={{ stroke: 'rgba(148, 163, 184, 0.35)', strokeDasharray: '3 3' }}
               content={<ChartTooltip labelFormatter={formatBucketLabel} />}
             />
@@ -137,8 +137,7 @@ export const AttackTimelineChart: React.FC<AttackTimelineChartProps> = React.mem
                   fill={s.color}
                   fillOpacity={0.1}
                   activeDot={{ r: 4, strokeWidth: 0 }}
-                  isAnimationActive={!prefersReduced && chronological.length <= 40}
-                  animationDuration={350}
+                  isAnimationActive={false}
                 />
               ),
             )}

@@ -359,15 +359,6 @@ button.soc-dash-row[aria-pressed='true'] {
   color: var(--ds-text-primary, #F1F5F9);
 }
 
-/* Skeleton Loaders */
-.soc-skeleton {
-  display: inline-block;
-  border-radius: var(--radius-sm, 4px);
-  background: linear-gradient(90deg, var(--ds-surface-elevated) 25%, var(--ds-surface-hover) 50%, var(--ds-surface-elevated) 75%);
-  background-size: 200% 100%;
-  animation: soc-shimmer 1.4s ease-in-out infinite;
-}
-
 .soc-skeleton-val { width: 72px; height: 32px; }
 .soc-skeleton-ctx { width: 140px; height: 14px; }
 
@@ -394,15 +385,6 @@ button.soc-dash-row[aria-pressed='true'] {
 .soc-chart-empty span {
   font-size: 12px;
   color: var(--ds-text-muted, #7C8DA3);
-}
-
-@keyframes soc-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .soc-skeleton { animation: none; }
 }
 
 /* Responsive Breakpoints */

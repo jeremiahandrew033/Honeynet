@@ -266,7 +266,7 @@ export const CircularMlGauge: React.FC<{
                 onMouseLeave={() => setHoveredKey(null)}
                 initial={prefersReduced ? false : { strokeDasharray: `0 ${circumference}` }}
                 animate={{ strokeDasharray: `${dashLength} ${circumference}` }}
-                transition={{ duration: 0.4, ease: motionTokens.ease.standard }}
+                transition={{ duration: prefersReduced ? 0 : 0.24, ease: motionTokens.ease.standard }}
               />
             );
           })}
@@ -582,7 +582,7 @@ export const PulsingBadge: React.FC<{ color?: string; label?: string; size?: num
               borderRadius: '50%',
               backgroundColor: color,
               opacity: 0.75,
-              animation: 'ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite',
+              animation: 'ping 900ms ease-out 1 forwards',
             }}
           />
         )}

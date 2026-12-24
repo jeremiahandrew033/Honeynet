@@ -5,7 +5,7 @@ export const motionTokens = {
     micro: 0.14,
     hover: 0.18,
     component: 0.26,
-    page: 0.32,
+    page: 0.18,
     drawer: 0.28,
     modal: 0.24,
     cinematic: 0.65,
@@ -29,7 +29,7 @@ export const motionTokens = {
 };
 
 export const pageVariants = {
-  initial: { opacity: 0, y: 6 },
+  initial: { opacity: 0.65, y: 4 },
   animate: {
     opacity: 1,
     y: 0,
@@ -39,10 +39,9 @@ export const pageVariants = {
     },
   },
   exit: {
-    opacity: 0,
-    y: -4,
+    opacity: 0.6,
     transition: {
-      duration: 0.15,
+      duration: 0.075,
       ease: motionTokens.ease.productive,
     },
   },

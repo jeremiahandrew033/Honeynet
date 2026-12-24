@@ -99,7 +99,9 @@ function WorkspaceApp() {
   const [registrationEnabled, setRegistrationEnabled] = useState(false);
   const [activeTab, setActiveTab] = useState<string>('viewer');
   const [lastSync, setLastSync] = useState<string>('');
-  const [loading, setLoading] = useState<boolean>(false);
+  const [syncMode, setSyncMode] = useState<'idle' | 'manual' | 'automatic'>('idle');
+  const loading = syncMode !== 'idle';
+  const manualSync = syncMode === 'manual';
   const [syncError, setSyncError] = useState(false);
   const syncGeneration = useRef(0);
   const syncing = useRef(false);
@@ -153,11 +155,11 @@ function WorkspaceApp() {
   const [sessionSearchIp, setSessionSearchIp] = useState<string>('');
   const [attackerSearchIp, setAttackerSearchIp] = useState<string>('');
 
-  const loadAllData = useCallback(async () => {
+  const loadAllData = useCallback(async (mode: 'manual' | 'automatic' = 'automatic') => {
     if (syncing.current || !['viewer', 'analyst', 'admin'].includes(roleRef.current)) return;
     const generation = syncGeneration.current;
     syncing.current = true;
-    setLoading(true);
+    setSyncMode(mode);
     try {
       if (roleRef.current === 'viewer') {
         const ov = await fetchOverview();
@@ -199,7 +201,7 @@ function WorkspaceApp() {
     } finally {
       if (generation === syncGeneration.current) {
         syncing.current = false;
-        setLoading(false);
+        setSyncMode('idle');
       }
     }
   }, []);
@@ -286,7 +288,8 @@ function WorkspaceApp() {
       setSessionNotice('');
       setEventFilterType('ALL');setEventSearchIp('');setSessionLabelFilter('ALL');setSessionSearchIp('');setAttackerSearchIp('');setIsLivePaused(false);setMobileNavOpen(false);
       syncing.current = false;
-      setLoading(false); setOperator(null); setDemoMode(false); setSecurityOpen(false);
+      setSyncMode('idle');
+      setOperator(null); setDemoMode(false); setSecurityOpen(false);
       setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
       setAttackers([]); setDistribution([]); setAlerts([]); setMlData(null); setHealthData(null);
       setSyncError(false); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
@@ -444,8 +447,8 @@ function WorkspaceApp() {
           </div>
 
           <div className="soc-header-right">
-            <span className={`soc-tag ${dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
-              <PulsingBadge color={dbOnline ? '#22C55E' : '#F43F5E'} size={5} />
+            <span className={`soc-tag ${!healthData ? '' : dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
+              <PulsingBadge key={healthData?.database.status ?? 'waiting'} color={!healthData ? 'var(--ds-text-muted)' : dbOnline ? '#22C55E' : '#F43F5E'} size={5} />
               <span>DB: {healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : '…'}</span>
             </span>
             <span className={`soc-tag ${logOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
@@ -470,16 +473,17 @@ function WorkspaceApp() {
               <Maximize2 size={14} />
               <span>Fullscreen</span>
             </button>
-            <button type="button" className="soc-btn-refresh" onClick={loadAllData} disabled={loading} title={`Last synced: ${lastSync || 'Pending'}`}>
-              <RefreshCw size={14} className={loading ? 'spin' : ''} />
-              <span>{loading ? 'Syncing…' : 'Sync'}</span>
+            <button type="button" className="soc-btn-refresh soc-sync" onClick={() => void loadAllData('manual')}
+              aria-disabled={loading} aria-busy={manualSync} title={`Last synced: ${lastSync || 'Pending'}`}>
+              <RefreshCw size={14} className={manualSync ? 'spin' : ''} />
+              <span>Sync</span>
             </button>
           </div>
         </header>
 
         {cmdOpen && <Suspense fallback={<WorkspaceLoading />}><CommandPalette items={allNavItems} activeTab={activeTab}
           onClose={()=>setCmdOpen(false)} onNavigate={navigateToTab}
-          onFullscreen={()=>setCommandCenterMode(p=>!p)} onSync={()=>void loadAllData()}/></Suspense>}
+          onFullscreen={()=>setCommandCenterMode(p=>!p)} onSync={()=>void loadAllData('manual')}/></Suspense>}
         {(syncError || sessionNotice || (!lastSync && loading)) && <div className="workspace-notices">
           {syncError ? <div className="workspace-notice" role="status"><span>{lastSync?'Connection interrupted. Showing the last successful snapshot ('+lastSync+').':'Telemetry is unavailable. No snapshot has been loaded.'}</span><button type="button" className="viewer-button" disabled={loading} onClick={()=>void loadAllData()}>Retry connection</button></div> : !lastSync&&loading ? <div className="workspace-notice" role="status">Loading telemetry…</div>:null}
           {sessionNotice&&<div className="workspace-notice" role="status">{sessionNotice}<button className="viewer-button" type="button" onClick={closeSessionDetail}>Dismiss</button></div>}
@@ -490,10 +494,10 @@ function WorkspaceApp() {
           {commandCenterMode && (
             <motion.div
               className="command-center-overlay blackgrid-bg"
-              initial={{ opacity: 0, scale: 0.99 }}
+              initial={prefersReduced ? false : { opacity: 0, scale: 0.995 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.99 }}
-              transition={{ duration: 0.22 }}
+              exit={prefersReduced ? undefined : { opacity: 0 }}
+              transition={{ duration: prefersReduced ? 0 : 0.18 }}
             >
               <div className="fui-scanlines" />
               <div
@@ -508,7 +512,7 @@ function WorkspaceApp() {
                 }}
               >
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
-                  <HoneynetLogo size={26} animated={!prefersReduced} />
+                  <HoneynetLogo size={26} animated={false} />
                   <span className="mono" style={{ fontSize: '13px', fontWeight: 800, color: '#fff', letterSpacing: '0.1em' }}>
                     Honeynet
                   </span>
@@ -524,11 +528,12 @@ function WorkspaceApp() {
                   <UtcClock />
                   <button
                     type="button"
-                    onClick={loadAllData}
-                    disabled={loading}
-                    className="soc-btn-refresh"
+                    onClick={() => void loadAllData('manual')}
+                    aria-disabled={loading}
+                    aria-busy={manualSync}
+                    className="soc-btn-refresh soc-sync"
                   >
-                    <RefreshCw size={12} className={loading ? 'spin' : ''} />
+                    <RefreshCw size={12} className={manualSync ? 'spin' : ''} />
                     <span>SYNC</span>
                   </button>
                   <button
@@ -571,7 +576,7 @@ function WorkspaceApp() {
 
         {/* Viewport Router */}
         <div inert={commandCenterMode} className={`soc-content ${activeTab === 'overview' ? 'blackgrid-viewport' : ''}`}>
-          <AnimatePresence mode="wait">
+          <AnimatePresence initial={false} mode="wait">
             <motion.div
               key={activeTab}
               variants={prefersReduced ? undefined : pageVariants}
@@ -735,7 +740,7 @@ function WorkspaceApp() {
                           cursor={{ strokeDasharray: '3 3', stroke: 'rgba(148, 163, 184, 0.35)' }}
                           content={<ChartTooltip />}
                         />
-                        <Scatter name="Sessions" data={sessions} fill={chartPalette.primaryBlue} isAnimationActive={!prefersReduced} animationDuration={350} />
+                        <Scatter name="Sessions" data={sessions} fill={chartPalette.primaryBlue} isAnimationActive={false} />
                       </ScatterChart>
                     </ResponsiveContainer>
                   </div>

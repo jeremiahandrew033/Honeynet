@@ -967,10 +967,3 @@
 }
 
 .tw-workbench.map-expanded { height: max(420px, 100cqh - 80px); }
-@media (prefers-reduced-motion: no-preference) {
-  @keyframes tw-incoming {
-    from { background-color: rgb(56 189 248 / 14%); }
-    to { background-color: transparent; }
-  }
-  .tw-term-row.incoming:not(.highlighted) { animation: tw-incoming 850ms ease-out; }
-}
