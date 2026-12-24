@@ -13,8 +13,8 @@ from PIL import Image
 from playwright.sync_api import expect
 
 VIEWS = (
-    ("Threat Monitoring", "Live Sensor Monitoring", "monitoring"),
-    ("Investigations", "Threat Detection & Session Drill-Down", "investigations"),
+    ("Threat Monitoring", "Threat Monitoring", "monitoring"),
+    ("Investigations", "Investigations", "investigations"),
     ("ML Classifier", "Machine Learning Architecture & Benchmark", "classifier"),
 )
 
