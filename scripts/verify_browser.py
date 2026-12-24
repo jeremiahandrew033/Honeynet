@@ -140,6 +140,7 @@ finally:
                         expect(sign_out).to_be_in_viewport()
                         sign_out.click()
                         expect(page.get_by_role("heading",name="Welcome back")).to_be_visible(timeout=30000)
+                        assert page.evaluate("location.hash") == "", "Previous operator's workspace route persisted"
                     page.get_by_label("Username",exact=True).fill("browser_admin_"+str(width))
                     page.get_by_label("Password",exact=True).fill(password)
                     page.get_by_role("button",name="Sign in",exact=True).click()

@@ -290,6 +290,10 @@ function WorkspaceApp() {
       setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
       setAttackers([]); setDistribution([]); setAlerts([]); setMlData(null); setHealthData(null);
       setSyncError(false); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
+      // A new operator must not inherit this workspace's route on reload.
+      if (window.location.hash) {
+        window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+      }
   }, []);
   useEffect(() => {
     const expire = () => { clearSession(); setSessionMessage('Your session has expired or was revoked. Please sign in again.'); };
