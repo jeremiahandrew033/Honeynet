@@ -1,3 +1,4 @@
+import { SessionInspector, type Inspection } from './SessionInspector';
 import { Intelligence, SensorStatus } from './Intelligence';
 import { LiveEventsView } from './LiveEventsView';
 import { SessionsTableView } from './SessionsTableView';
@@ -106,6 +107,7 @@ function WorkspaceApp() {
   const syncGeneration = useRef(0);
   const syncing = useRef(false);
   const sessionRequest = useRef(0);
+  const [inspection, setInspection] = useState<Inspection | null>(null);
   const [sessionNotice,setSessionNotice] = useState('');
   const roleRef = useRef('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -238,7 +240,7 @@ function WorkspaceApp() {
       });
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('.viewer-presenting') || !['admin', 'analyst'].includes(roleRef.current)) return;
+      if (document.querySelector('.viewer-presenting, .inv-drawer[open]') || !['admin', 'analyst'].includes(roleRef.current)) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdOpen((prev) => !prev);
@@ -289,6 +291,7 @@ function WorkspaceApp() {
       setEventFilterType('ALL');setEventSearchIp('');setSessionLabelFilter('ALL');setSessionSearchIp('');setAttackerSearchIp('');setIsLivePaused(false);setMobileNavOpen(false);
       syncing.current = false;
       setSyncMode('idle');
+      setInspection(null);
       setOperator(null); setDemoMode(false); setSecurityOpen(false);
       setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
       setAttackers([]); setDistribution([]); setAlerts([]); setMlData(null); setHealthData(null);
@@ -348,6 +351,7 @@ function WorkspaceApp() {
     const onHash = () => {
       const h = window.location.hash.replace(/^#/, '');
       if (h && allNavItems.some((i) => i.id === h)) {
+        setInspection(null);
         setActiveTab(h);
       }
     };
@@ -625,10 +629,8 @@ function WorkspaceApp() {
               onChangeFilterType={setEventFilterType}
               eventSearchIp={eventSearchIp}
               onChangeSearchIp={setEventSearchIp}
-              onInspectSession={(sessId) => {
-                navigateToTab('threat-detection');
-                void handleSelectSession(sessId);
-              }}
+              inspecting={!!inspection}
+              onInspectSession={event => setInspection({ id: event.session_id, event })}
             />
           )}
 
@@ -636,7 +638,6 @@ function WorkspaceApp() {
           {activeTab === 'threat-detection' && (
             <SessionsTableView
               sessions={sessions}
-              sessionDetail={sessionDetail}
               loading={loading}
               lastSync={lastSync}
               syncError={syncError}
@@ -644,8 +645,7 @@ function WorkspaceApp() {
               onChangeLabelFilter={setSessionLabelFilter}
               searchIp={sessionSearchIp}
               onChangeSearchIp={setSessionSearchIp}
-              onSelectSession={(sessId) => void handleSelectSession(sessId)}
-              onCloseSessionDetail={closeSessionDetail}
+              onSelectSession={id => setInspection({ id })}
             />
           )}
 
@@ -777,7 +777,7 @@ function WorkspaceApp() {
 
           {/* TAB 6: SECURITY ALERTS */}
           {activeTab === 'alerts' && operator && (
-            <Suspense fallback={<WorkspaceLoading />}><AlertWorkspace key={operator.username} operator={operator} onChanged={() => void loadAllData()} onInspectSession={id=>{setSessionDetail(null);setActiveTab("threat-detection");void handleSelectSession(id);}} /></Suspense>
+            <Suspense fallback={<WorkspaceLoading />}><AlertWorkspace key={operator.username} operator={operator} onChanged={() => void loadAllData()} onInspectSession={id => setInspection({ id })} /></Suspense>
           )}
 
           {/* TAB 7: ML PERFORMANCE */}
@@ -998,6 +998,7 @@ function WorkspaceApp() {
             </motion.div>
           </AnimatePresence>
         </div>
+        {inspection && <SessionInspector key={inspection.id} target={inspection} onClose={() => setInspection(null)} />}
       </main>
     </div>
   );

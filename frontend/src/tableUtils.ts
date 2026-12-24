@@ -35,7 +35,7 @@ export function formatUtcTimestamp(raw: string | null | undefined): string {
 
 export function eventTypeToBadge(eventType: string): { variant: BadgeVariant; category: string } {
   const lower = eventType.toLowerCase();
-  if (lower.includes('download') || lower.includes('malware')) {
+  if (lower.includes('download') || lower.includes('upload') || lower.includes('malware')) {
     return { variant: 'high', category: 'Payload / Transfer' };
   }
   if (lower.includes('command.input') || lower.includes('command')) {

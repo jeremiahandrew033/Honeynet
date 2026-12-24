@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, ChevronRight, Pause, Play, X } from 'lucide-react';
+import { ScopeBar, TableTime } from './InvestigationControls';
+import { Activity, KeyRound, Terminal, Download, ArrowUp, ChevronDown, ChevronRight, Pause, Play, X } from 'lucide-react';
 import {
   CopyButton,
   SearchInput,
@@ -8,11 +9,17 @@ import {
 } from './TablePrimitives';
 import {
   eventTypeToBadge,
-  formatUtcTimestamp,
   sanitizeTelemetryText,
 } from './tableUtils';
 import { useArrivalHighlights } from './useTelemetryMotion';
 import type { LiveEvent } from './types';
+
+const scopes = [
+  { label: 'All events', icon: Activity, matches: () => true },
+  { label: 'Failed logins', icon: KeyRound, matches: (e: LiveEvent) => e.event_type === 'cowrie.login.failed' },
+  { label: 'Commands', icon: Terminal, matches: (e: LiveEvent) => e.event_type === 'cowrie.command.input' },
+  { label: 'Transfers', icon: Download, matches: (e: LiveEvent) => /download|upload/i.test(e.event_type) },
+];
 
 interface LiveEventsViewProps {
   events: LiveEvent[];
@@ -25,7 +32,8 @@ interface LiveEventsViewProps {
   onChangeFilterType: (val: string) => void;
   eventSearchIp: string;
   onChangeSearchIp: (val: string) => void;
-  onInspectSession: (sessionId: string) => void;
+  inspecting: boolean;
+  onInspectSession: (event: LiveEvent) => void;
 }
 
 export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
@@ -39,8 +47,10 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
   onChangeFilterType,
   eventSearchIp,
   onChangeSearchIp,
+  inspecting,
   onInspectSession,
 }) => {
+  const [scope, setScope] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isPinnedTop, setIsPinnedTop] = useState(true);
   const [frozenSnapshot, setFrozenSnapshot] = useState<LiveEvent[] | null>(null);
@@ -49,7 +59,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
   const [pageSize, setPageSize] = useState(50);
 
   // Freeze snapshot while analyst scrolled down or on page > 0 so incoming events never jump rows
-  const shouldFreeze = !isPinnedTop || page > 0;
+  const shouldFreeze = !isPinnedTop || page > 0 || inspecting;
   useEffect(() => {
     if (!shouldFreeze) {
       setFrozenSnapshot(null);
@@ -68,30 +78,46 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
     [events, frozenSnapshot, frozenMaxId],
   );
 
+  // Keep the triggering row in place if data arrives while the dialog owns focus.
+  useEffect(() => {
+    if (inspecting && pendingNewCount > 0) setIsPinnedTop(false);
+  }, [inspecting, pendingNewCount]);
+
   const eventTypes = useMemo(
-    () => Array.from(new Set(events.map((e) => e.event_type))).filter(Boolean).sort(),
-    [events],
+    () => Array.from(new Set([...activeDataset.map(e => e.event_type), eventFilterType]))
+      .filter(type => type && type !== 'ALL').sort(),
+    [activeDataset, eventFilterType],
   );
 
-  const filtered = useMemo(() => {
+  const searched = useMemo(() => {
     const q = eventSearchIp.trim().toLowerCase();
     return activeDataset.filter((e) => {
-      if (eventFilterType !== 'ALL' && e.event_type !== eventFilterType) return false;
       if (!q) return true;
       return (
         (e.source_ip || '').toLowerCase().includes(q) ||
         (e.session_id || '').toLowerCase().includes(q) ||
-        String(e.source_port ?? '').includes(q)
+        String(e.source_port ?? '').includes(q) ||
+        (e.event_type || '').toLowerCase().includes(q) ||
+        (e.sensor || '').toLowerCase().includes(q)
       );
     });
-  }, [activeDataset, eventFilterType, eventSearchIp]);
+  }, [activeDataset, eventSearchIp]);
 
+  const filtered = useMemo(() => searched.filter(row =>
+    scopes[scope].matches(row) && (eventFilterType === 'ALL' || row.event_type === eventFilterType)
+  ), [searched, scope, eventFilterType]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, pageCount - 1);
   const visibleRows = useMemo(
     () => filtered.slice(safePage * pageSize, safePage * pageSize + pageSize),
     [filtered, safePage, pageSize],
   );
+
+  const goToPage = (next: number) => {
+    setPage(next);
+    setIsPinnedTop(true);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  };
 
   const toggleExpand = (id: number) => {
     setExpandedIds((prev) => {
@@ -109,29 +135,27 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
   };
 
   const jumpToLatest = () => {
-    setPage(0);
+    goToPage(0);
     setFrozenSnapshot(null);
-    setIsPinnedTop(true);
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
   };
 
-  const hasFilters = eventFilterType !== 'ALL' || eventSearchIp.trim().length > 0;
+  const hasFilters = scope !== 0 || eventFilterType !== 'ALL' || eventSearchIp.trim().length > 0;
   const initialLoading = !lastSync && loading && events.length === 0;
   useArrivalHighlights(scrollRef, events, !shouldFreeze && !isLivePaused, Boolean(lastSync));
 
   return (
-    <div>
+    <div className="inv-list inv-events">
       <div className="soc-page-header">
         <div>
-          <h1 className="soc-title">Live Sensor Monitoring</h1>
+          <h1 className="soc-title">Threat Monitoring</h1>
           <p className="soc-subtitle">
-            Sanitized Cowrie telemetry stream · Credential fields redacted before storage
+            Cowrie events · Times in UTC · Credentials redacted
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <SeverityBadge
-            label={syncError ? 'Stale snapshot' : isLivePaused ? 'Stream paused' : 'Live SSE + 8s sync'}
-            variant={syncError ? 'medium' : isLivePaused ? 'neutral' : 'active'}
+            label={syncError ? 'Stale snapshot' : isLivePaused ? 'Stream paused' : lastSync ? 'Auto-refresh on' : 'Connecting'}
+            variant={syncError ? 'medium' : isLivePaused || !lastSync ? 'neutral' : 'active'}
           />
           <button type="button" className="viewer-button" onClick={onToggleLivePause}>
             {isLivePaused ? <Play size={14} /> : <Pause size={14} />}
@@ -140,21 +164,22 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
         </div>
       </div>
 
-      {/* Filter Toolbar */}
+      <ScopeBar scopes={scopes} rows={searched} ready={!!lastSync || !!events.length} active={eventFilterType === 'ALL' ? scope : -1}
+        onSelect={index => { setScope(index); onChangeFilterType('ALL'); goToPage(0); }} />
       <div className="soc-toolbar-card">
         <div className="soc-toolbar-row">
           <div className="soc-toolbar-controls">
             <SearchInput
               value={eventSearchIp}
-              onChange={(v) => { onChangeSearchIp(v); setPage(0); }}
-              placeholder="Filter loaded events by IP, port, or session…"
+              onChange={(v) => { onChangeSearchIp(v); goToPage(0); }}
+              placeholder="IP, port, session, event or sensor"
               ariaLabel="Filter loaded events"
             />
             <select
               className="soc-select"
               aria-label="Filter event type"
               value={eventFilterType}
-              onChange={(e) => { onChangeFilterType(e.target.value); setPage(0); }}
+              onChange={(e) => { setScope(0); onChangeFilterType(e.target.value); goToPage(0); }}
             >
               <option value="ALL">All event types</option>
               {eventTypes.map((t) => (
@@ -165,7 +190,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
               className="soc-select"
               aria-label="Rows per page"
               value={pageSize}
-              onChange={(e) => { setPageSize(Number(e.target.value)); setPage(0); }}
+              onChange={(e) => { setPageSize(Number(e.target.value)); goToPage(0); }}
             >
               <option value={50}>50 / page</option>
               <option value={100}>100 / page</option>
@@ -173,7 +198,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
           </div>
 
           <span className="soc-toolbar-meta">
-            Showing {filtered.length === 0 ? 0 : safePage * pageSize + 1}–{Math.min(filtered.length, (safePage + 1) * pageSize)} of {filtered.length} matching ({events.length} in loaded buffer)
+            {filtered.length} of {activeDataset.length} events
           </span>
         </div>
 
@@ -182,7 +207,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
             {eventFilterType !== 'ALL' && (
               <span className="soc-filter-chip">
                 <span>Type: {sanitizeTelemetryText(eventFilterType)}</span>
-                <button type="button" aria-label="Remove event type filter" onClick={() => { onChangeFilterType('ALL'); setPage(0); }}>
+                <button type="button" aria-label="Remove event type filter" onClick={() => { onChangeFilterType('ALL'); goToPage(0); }}>
                   <X size={12} />
                 </button>
               </span>
@@ -190,7 +215,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
             {eventSearchIp.trim() && (
               <span className="soc-filter-chip">
                 <span>Query: {sanitizeTelemetryText(eventSearchIp.trim())}</span>
-                <button type="button" aria-label="Remove search filter" onClick={() => { onChangeSearchIp(''); setPage(0); }}>
+                <button type="button" aria-label="Remove search filter" onClick={() => { onChangeSearchIp(''); goToPage(0); }}>
                   <X size={12} />
                 </button>
               </span>
@@ -199,7 +224,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
               type="button"
               className="session-link"
               style={{ fontSize: '12px' }}
-              onClick={() => { onChangeFilterType('ALL'); onChangeSearchIp(''); setPage(0); }}
+              onClick={() => { setScope(0); onChangeFilterType('ALL'); onChangeSearchIp(''); goToPage(0); }}
             >
               Clear all filters
             </button>
@@ -212,7 +237,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
         {pendingNewCount > 0 && (
           <div className="soc-new-events-bar" role="status" aria-live="polite">
             <span>
-              <strong>{pendingNewCount} new {pendingNewCount === 1 ? 'event' : 'events'}</strong> arrived while reviewing historical rows.
+              <strong>{pendingNewCount} new {pendingNewCount === 1 ? 'event' : 'events'}</strong> since you stopped following.
             </span>
             <button type="button" className="viewer-button primary" onClick={jumpToLatest}>
               <ArrowUp size={14} />
@@ -222,17 +247,17 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
         )}
 
         <div ref={scrollRef} onScroll={handleScroll} className="soc-ent-scroll live-feed-viewport">
-          <table className="soc-ent-table compact">
+          <table className="soc-ent-table compact" aria-label="Recorded events">
             <thead>
               <tr>
                 <th style={{ width: 36 }} aria-label="Expand details" />
-                <th>Timestamp (UTC)</th>
+                <th>Time (UTC)</th>
                 <th>Category</th>
                 <th>Source IP</th>
-                <th className="num soc-hide-mobile">Source Port</th>
+                <th className="num inv-port">Port</th>
                 <th>Event Type</th>
-                <th className="soc-hide-tablet">Session ID</th>
-                <th className="soc-hide-tablet">Sensor</th>
+                <th>Session</th>
+                <th className="inv-sensor">Sensor</th>
               </tr>
             </thead>
             <tbody>
@@ -268,26 +293,26 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
                             {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                           </button>
                         </td>
-                        <td className="mono" style={{ whiteSpace: 'nowrap', color: 'var(--ds-text-secondary)' }} title={sanitizeTelemetryText(ev.timestamp)}>
-                          {formatUtcTimestamp(ev.timestamp)}
-                        </td>
-                        <td>
+                        <td className="inv-when"><TableTime value={ev.timestamp} /></td>
+                        <td className="inv-category">
                           <SeverityBadge label={badgeInfo.category} variant={badgeInfo.variant} />
                         </td>
-                        <td className="mono">
+                        <td className="mono inv-source">
                           <span className="soc-cell-inline">
                             <span>{safeIp}</span>
                             {safeIp !== '—' && <CopyButton value={safeIp} label={`IP ${safeIp}`} />}
                           </span>
                         </td>
-                        <td className="mono num soc-hide-mobile">{ev.source_port ?? '—'}</td>
-                        <td className="mono soc-nowrap">{sanitizeTelemetryText(ev.event_type)}</td>
-                        <td className="mono soc-nowrap soc-hide-tablet">
+                        <td className="mono num inv-port">{ev.source_port ?? '—'}</td>
+                        <td className="mono inv-type">{sanitizeTelemetryText(ev.event_type)}</td>
+                        <td className="mono inv-session">
                           <span className="soc-cell-inline">
                             <button
                               type="button"
-                              className="session-link soc-nowrap"
-                              onClick={() => onInspectSession(ev.session_id)}
+                              className="session-link"
+                              aria-label={`Inspect session ${safeSession} at event ${ev.id}`}
+                              disabled={!ev.session_id}
+                              onClick={() => onInspectSession(ev)}
                               title={`Inspect session ${safeSession}`}
                             >
                               {safeSession.length > 16 ? `${safeSession.slice(0, 16)}…` : safeSession}
@@ -295,7 +320,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
                             {safeSession !== '—' && <CopyButton value={safeSession} label={`session ${safeSession}`} />}
                           </span>
                         </td>
-                        <td className="mono soc-nowrap soc-hide-tablet">{sanitizeTelemetryText(ev.sensor)}</td>
+                        <td className="mono inv-sensor">{sanitizeTelemetryText(ev.sensor)}</td>
                       </tr>
                       {isExpanded && (
                         <tr className="soc-detail-tr">
@@ -318,7 +343,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
                                 <dd className="mono">{safeIp}:{ev.source_port ?? '—'}</dd>
                               </div>
                               <div className="soc-detail-kv">
-                                <dt>Full Session ID</dt>
+                                <dt>Session ID</dt>
                                 <dd className="mono">
                                   <span className="soc-cell-inline">
                                     <span>{safeSession}</span>
@@ -327,9 +352,13 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
                                 </dd>
                               </div>
                               <div className="soc-detail-kv">
+                                <dt>Sensor</dt>
+                                <dd>{sanitizeTelemetryText(ev.sensor)}</dd>
+                              </div>
+                              <div className="soc-detail-kv">
                                 <dt>Investigation</dt>
                                 <dd>
-                                  <button type="button" className="viewer-button" onClick={() => onInspectSession(ev.session_id)}>
+                                  <button type="button" className="viewer-button" disabled={!ev.session_id} onClick={() => onInspectSession(ev)}>
                                     Inspect session timeline
                                   </button>
                                 </dd>
@@ -348,13 +377,13 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
 
         <div className="soc-pagination">
           <span>
-            Page {safePage + 1} of {pageCount} · Sticky live scroll {shouldFreeze ? 'paused while browsing' : 'following newest'}
+            Page {safePage + 1} of {pageCount} · {isLivePaused ? 'Paused' : syncError ? 'Last snapshot' : shouldFreeze ? 'Reviewing history' : 'Newest first'}
           </span>
           <div className="soc-pagination-controls">
-            <button type="button" className="viewer-button" disabled={safePage === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
+            <button type="button" className="viewer-button" disabled={safePage === 0} onClick={() => goToPage(safePage - 1)}>
               Previous
             </button>
-            <button type="button" className="viewer-button" disabled={safePage + 1 >= pageCount} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}>
+            <button type="button" className="viewer-button" disabled={safePage + 1 >= pageCount} onClick={() => goToPage(safePage + 1)}>
               Next
             </button>
           </div>

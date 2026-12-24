@@ -17,6 +17,24 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs" / "screenshots"
 URL = "http://127.0.0.1:5173"
 
+def check_investigation(page, width):
+    if width <= 768:
+        page.get_by_role("button", name="Open navigation menu", exact=True).click()
+    page.get_by_role("button", name="Investigations", exact=True).click()
+    search = page.get_by_label("Filter loaded sessions", exact=True)
+    search.fill("demo-session-01")
+    trigger = page.get_by_role("button", name="Inspect session demo-session-01", exact=True)
+    trigger.click()
+    inspector = page.get_by_role("dialog", name="Session evidence")
+    expect(inspector).to_be_visible()
+    expect(inspector.get_by_text("cowrie.session.connect", exact=True).first).to_be_visible()
+    assert inspector.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.keyboard.press("Escape")
+    expect(inspector).to_have_count(0)
+    expect(trigger).to_be_focused()
+    expect(search).to_have_value("demo-session-01")
+
+
 def ready(url, processes, demo=None):
     for _ in range(160):
         if any(p.poll() is not None for p in processes):
@@ -135,6 +153,8 @@ finally:
                         page.screenshot(path=str(OUTPUT/f"{role.lower()}-{width}x{height}.png"),full_page=True)
                         if role == "Analyst" and width == 1920:
                             capture_showcase_candidates(page, ROOT / "docs" / "showcase-candidates")
+                        if role == "Analyst" and width in (1366, 390):
+                            check_investigation(page, width)
                         # On small screens the analyst/admin shell keeps sign-out
                         # in the off-canvas navigation drawer. Use the real mobile
                         # interaction rather than trying to click an off-screen button.
