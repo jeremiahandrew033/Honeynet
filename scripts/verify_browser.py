@@ -119,7 +119,15 @@ finally:
                             page.keyboard.press("Escape")
                             expect(page.get_by_role("dialog")).not_to_be_visible()
                         else:
-                            expect(page.get_by_text("HONEYNET // BLACKGRID",exact=True).first).to_be_visible()
+                            expect(page.get_by_role("heading", name="Technical Workspace", exact=True)).to_be_visible()
+                            explorer = page.get_by_role("complementary", name="Session Explorer")
+                            expect(explorer).to_be_visible()
+                            explorer.get_by_role("button").filter(has_text="demo-session-01").click()
+                            log = page.get_by_role("log", name="Session telemetry log")
+                            expect(log).to_be_visible()
+                            expect(log.get_by_text("cowrie.session.connect", exact=True)).to_be_visible()
+                            expect(log.get_by_text("cowrie.session.closed", exact=True)).to_be_visible()
+                            assert log.evaluate("el => el.scrollWidth <= el.clientWidth")
                         page.screenshot(path=str(OUTPUT/f"{role.lower()}-{width}x{height}.png"),full_page=True)
                         if role == "Analyst" and width == 1920:
                             capture_showcase_candidates(page, ROOT / "docs" / "showcase-candidates")
@@ -127,7 +135,7 @@ finally:
                         # in the off-canvas navigation drawer. Use the real mobile
                         # interaction rather than trying to click an off-screen button.
                         if width <= 768 and role != "Viewer":
-                            page.get_by_role("button", name="Toggle navigation menu", exact=True).click()
+                            page.get_by_role("button", name="Open navigation menu", exact=True).click()
                         sign_out = page.get_by_role("button", name="Sign out", exact=True)
                         expect(sign_out).to_be_in_viewport()
                         sign_out.click()
@@ -146,7 +154,9 @@ finally:
                     assert "honeynet_session=" not in page.evaluate("document.cookie")
                     page.reload()
                     expect(page.get_by_role("heading",name="Identity & Access Management")).to_be_visible(timeout=30000)
-                    page.get_by_role("button",name="Account security",exact=True).click()
+                    if width <= 768:
+                        page.get_by_role("button", name="Open navigation menu", exact=True).click()
+                    page.get_by_role("button", name="Account security settings", exact=True).click()
                     expect(page.get_by_role("heading",name="Account security",exact=True)).to_be_visible()
                     expect(page.get_by_role("button",name="Regenerate recovery codes",exact=True)).to_be_visible()
                     page.get_by_role("button",name="Back to dashboard",exact=True).click()
