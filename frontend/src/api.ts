@@ -404,12 +404,19 @@ export async function startLocalReview(session: string, revision: string): Promi
   return response.json();
 }
 
-export async function readLocalReview(job: string): Promise<{status: string; selected: string[]}> {
+export interface LocalReviewResult {
+  status: string;
+  selected: string[];
+  offered?: string[];
+  model_ms?: number;
+}
+
+export async function readLocalReview(job: string): Promise<LocalReviewResult> {
   const response = await request(`${API_BASE}/local-reviews/${encodeURIComponent(job)}`);
   return response.json();
 }
 
-export async function fetchReviewStatus(): Promise<{status: string; model?: string}> {
+export async function fetchReviewStatus(): Promise<{status: string; model?: string; reason?: string}> {
   const response = await request(`${API_BASE}/local-review-status`, { cache: 'no-store' });
   return response.json();
 }

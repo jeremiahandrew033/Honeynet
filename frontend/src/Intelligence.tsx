@@ -17,6 +17,16 @@ const states: Record<string, string> = {
   error: 'Unable to reach the review status service',
 };
 
+const guidance: Record<string, string> = {
+  empty_inventory: 'Ollama lists no models. Check OLLAMA_MODELS in the terminal that starts Ollama, then restart it with the folder containing your models.',
+  missing_tag: 'Ollama cannot find this tag. Compare the full name and version with ollama list.',
+  duplicate_tag: 'Multiple entries match this tag. Check the local model inventory before retrying.',
+  remote_model: 'This tag points to a remote model. Choose a locally installed model for review.',
+  digest_mismatch: 'The installed model differs from the trusted digest. Verify its source and version before updating the configuration.',
+  invalid_size: 'Ollama reported an invalid model size. Check that the local model files are complete.',
+  invalid_inventory: 'Ollama returned an unexpected model list. Check the local Ollama service.',
+};
+
 export function SensorStatus({ health }: { health: SystemHealthData | null }) {
   if (!health) return <p>Sensor diagnostics unavailable.</p>;
   const age = health.ingestion.age_seconds;
@@ -46,7 +56,7 @@ interface Props {
 
 export function Intelligence({ demo, sessions, onInspect, health, loaded, failed }: Props) {
   const [probe, setProbe] = useState(0);
-  const [inventory, setInventory] = useState<{status: string; model?: string}>({status: 'checking'});
+  const [inventory, setInventory] = useState<Awaited<ReturnType<typeof fetchReviewStatus>>>({status: 'checking'});
   useEffect(() => {
     let active = true;
     fetchReviewStatus().then(data => { if (active) setInventory(data); })
@@ -95,7 +105,8 @@ export function Intelligence({ demo, sessions, onInspect, health, loaded, failed
           ))}
         </div>
         <p className="intel-muted">The 0–1 score shows how strongly the random forest supports its predicted class.
-          Scores are uncalibrated and cannot estimate the probability of an attack.</p>
+          Scores are uncalibrated and cannot estimate the probability of an attack.
+          {' '}“Needs review” flags a session for a human analyst, independently of local AI.</p>
       </> : <SessionState loaded={loaded} failed={failed} />}
     </section>
     <section className="soc-panel">
@@ -112,8 +123,14 @@ export function Intelligence({ demo, sessions, onInspect, health, loaded, failed
           <button className="soc-btn-refresh" type="button" disabled={inventory.status === 'checking'}
             onClick={() => { setInventory({status: 'checking'}); setProbe(n => n + 1); }}>Check status</button></div>
         {inventory.model && <p className="mono">{clean(inventory.model)}</p>}
-        <p role="status" className={inventory.status === 'verified' ? 'signal-ok' : 'signal-warn'}>{states[inventory.status] ?? states.error}</p>
-        <p className="intel-muted">Only an analyst request starts a review. The model can select ATT&amp;CK candidates supplied by the rules.</p>
+        <p role="status" className={inventory.status === 'verified' ? 'signal-ok' : 'signal-warn'}>
+          {inventory.status === 'unverified' ? guidance[inventory.reason ?? ''] ?? states.unverified : states[inventory.status] ?? states.error}
+        </p>
+        {inventory.status === 'verified' && <p className="intel-muted">
+          This check only reads the model list. Open a session with rule findings and select <strong>Review with local AI</strong> to run the model.
+        </p>}
+        {inventory.status === 'unavailable' && <p className="intel-muted">Check that Ollama is running on 127.0.0.1:11434, then retry.</p>}
+        {!demo && <p className="intel-muted">Monitoring and rule findings stay available when local AI is offline.</p>}
       </section>
       <section className="soc-panel">
         <div className="soc-panel-header"><h2 className="soc-panel-title"><Activity size={17} /> Sensor &amp; ingestion</h2></div>

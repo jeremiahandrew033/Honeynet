@@ -137,6 +137,9 @@ def _review(model, digest, evidence, baseline):
         validator=sem.validate_proposals)
     for candidate in report["validated_candidates"]:
         candidate["cited_evidence_origin"] = "locally_selected_rule_evidence"
+    if report["status"] in ("validated", "abstained"):
+        # A rule can match outside the sample. Only these IDs were offered.
+        report["offered"] = [option["technique_id"] for option in options]
     report["model_ms"] = (time.perf_counter_ns() - before) / 1_000_000
     return report
 

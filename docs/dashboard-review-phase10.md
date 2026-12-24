@@ -30,10 +30,32 @@ review and a five-second interval between starts. A restart clears jobs.
 Audit entries record operator, job ID, request and outcome through the
 existing audit logger. A shutdown may interrupt pending reviews.
 
-Model availability is checked on demand. Review uses the Phase 9 pinned
-catalog and model checks, bounded abstractions and strict selection validation.
-Only selected technique IDs and status are returned. Selections refer to the
-displayed snapshot. They do not affect alerts or prove malicious intent.
+Opening AI Intelligence or choosing **Check status** reads the local model list.
+It does not load the model, check the STIX catalog or start inference. If the
+inventory is empty, compare `ollama list` with the server's `OLLAMA_MODELS`
+setting. On Windows, if the model is in the default directory, quit the previous
+Ollama process and run the following in a dedicated PowerShell window.
+
+```powershell
+$env:OLLAMA_MODELS = "$env:USERPROFILE\.ollama\models"
+$env:OLLAMA_HOST = "127.0.0.1:11434"
+$env:OLLAMA_NO_CLOUD = "1"
+ollama serve
+```
+
+These settings apply to this terminal only. Restart the native Live Lab
+launcher in a separate terminal with the trusted review settings above.
+For a digest mismatch, verify the model's origin before changing its pin.
+
+The ML review flag asks for human inspection. A session with only connection
+events has no rule finding to offer to the model. Eligible reviews use the
+pinned catalog and model checks, bounded abstractions and strict selection
+validation. Completed reviews return selected and offered technique IDs and
+elapsed model review time in milliseconds. This time includes model checks
+and any retry, and excludes catalog loading. Findings outside the sample were
+never offered. An abstention leaves all rule findings intact. The analyst
+checks in each expanded finding are fixed guidance written for that technique.
+Selections refer to the displayed snapshot and never change labels or alerts.
 Test with an offline server to confirm the rules remain visible, then with
 the pinned server to check selections. No automatic model request occurs
 on session open. Never use real credentials or sensitive telemetry for tests.

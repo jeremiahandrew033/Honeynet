@@ -82,6 +82,9 @@ class Reviews:
                 report = worker.submit(evidence, rules).result()
                 result = {"status": report["status"],
                           "selected": [m["technique_id"] for m in report["validated_candidates"]]}
+                if report["status"] in ("validated", "abstained") and "offered" in report:
+                    result["offered"] = report["offered"]
+                    result["model_ms"] = round(report["model_ms"])
         except Exception:
             # Never expose transport, file, or model errors to clients.
             pass
@@ -121,6 +124,8 @@ def model_status():
         return {"status": "unavailable", "model": model}
     try:
         llm.validate_inventory(inventory, model, digest)
+    except llm.InventoryMismatch as exc:
+        return {"status": "unverified", "model": model, "reason": exc.reason}
     except llm.ModelUnavailable:
         return {"status": "unverified", "model": model}
     return {"status": "verified", "model": model}

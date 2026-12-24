@@ -1,0 +1,25 @@
+.review-breakdown {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  margin: 2px 0 4px;
+  border: 1px solid var(--ds-border);
+  border-radius: 6px;
+  background: var(--ds-surface-elevated);
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.review-breakdown strong { color: var(--ds-text-primary); }
+.review-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.review-group > span { flex: 0 0 120px; }
+.review-group .tw-evidence-chip { min-height: 28px; }
+.review-group button:focus-visible, .tw-finding summary:focus-visible {
+  outline: 2px solid var(--ds-info);
+  outline-offset: -2px;
+}

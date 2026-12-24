@@ -51,6 +51,14 @@ class ModelUnavailable(RuntimeError):
     pass
 
 
+class InventoryMismatch(ModelUnavailable):
+    """A fixed reason code, never a value from Ollama's response."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
 class ProposalRejected(ValueError):
     """Stable, non-sensitive reason code for research reporting."""
 
@@ -118,14 +126,21 @@ def _verify_installed_model(model, expected_digest):
 
 def validate_inventory(data, model, expected_digest):
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
-        raise ModelUnavailable("Invalid local model inventory")
+        raise InventoryMismatch("invalid_inventory")
+    if not data["models"]:
+        raise InventoryMismatch("empty_inventory")
     rows = [m for m in data["models"] if isinstance(m, dict) and m.get("name") == model]
+    if not rows:
+        raise InventoryMismatch("missing_tag")
     if len(rows) != 1:
-        raise ModelUnavailable("Pinned local model not installed")
+        raise InventoryMismatch("duplicate_tag")
     row = rows[0]
-    if (row.get("digest") != expected_digest or type(row.get("size")) is not int or row["size"] <= 0
-            or row.get("remote_model") or row.get("remote_host")):
-        raise ModelUnavailable("Local model identity or locality check failed")
+    if row.get("remote_model") or row.get("remote_host"):
+        raise InventoryMismatch("remote_model")
+    if row.get("digest") != expected_digest:
+        raise InventoryMismatch("digest_mismatch")
+    if type(row.get("size")) is not int or row["size"] <= 0:
+        raise InventoryMismatch("invalid_size")
 
 
 def model_proposals(model, digest, evidence, *, correction=False):

@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react';
-import { readLocalReview, startLocalReview } from './api';
+import { useEffect, useRef, useState } from 'react';
+import { readLocalReview, startLocalReview, type LocalReviewResult } from './api';
 import type { AttackMapping } from './types';
+import { reviewBreakdown, nextCheck } from './reviewEvidence';
+import './ReviewEvidence.css';
 
 const messages: Record<string, string> = {
   running: 'Local AI review in progress…',
   unavailable: 'Local AI unavailable. Rule findings remain available.',
   rejected: 'Review failed evidence validation. Rule findings retained.',
-  abstained: 'The model selected no candidates.',
-  validated: 'Review complete. AI selections use evidence supplied by the rules.',
+  abstained: 'The model selected no candidates. The rule findings still need human review.',
+  validated: 'Rules supplied the evidence. An AI selection does not confirm a compromise.',
   skipped_no_supported_candidates: 'No eligible evidence for AI review.',
   busy: 'Local review is busy. Try again shortly.',
   changed: 'Session evidence changed. Reopen the session to refresh.',
@@ -16,7 +18,7 @@ const messages: Record<string, string> = {
 
 const aiStatusLabels: Record<string, { label: string; tone: string }> = {
   running: { label: 'In progress', tone: 'running' },
-  validated: { label: 'Validated', tone: 'validated' },
+  validated: { label: 'Review complete', tone: 'validated' },
   rejected: { label: 'Rejected', tone: 'rejected' },
   abstained: { label: 'Abstained', tone: '' },
   unavailable: { label: 'Unavailable', tone: 'unavailable' },
@@ -54,8 +56,28 @@ function SessionMapping({
 }: AttackMappingPanelProps) {
   const [job, setJob] = useState('');
   const [state, setState] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
+  const [result, setResult] = useState<LocalReviewResult | null>(null);
+  const panel = useRef<HTMLElement>(null);
   const review = mapping?.review;
+  const breakdown = reviewBreakdown(mapping?.candidates ?? [], result);
+
+  function showFinding(id: string) {
+    const finding = Array.from(panel.current?.querySelectorAll('details') ?? [])
+      .find(item => item.dataset.technique === id);
+    if (!finding) return;
+    finding.open = true;
+    finding.querySelector('summary')?.focus({ preventScroll: true });
+    finding.scrollIntoView({ block: 'center' });
+  }
+
+  function group(label: string, ids: string[]) {
+    if (!ids.length) return null;
+    return <div className="review-group">
+      <span>{label}</span>
+      {ids.map(id => <button key={id} type="button" className="tw-evidence-chip"
+        aria-label={`Show finding ${id} · ${label}`} onClick={() => showFinding(id)}>{id}</button>)}
+    </div>;
+  }
 
   useEffect(() => {
     if (!job) return;
@@ -70,7 +92,7 @@ function SessionMapping({
           timer = setTimeout(poll, 1500);
           return;
         }
-        setSelected(result.selected);
+        setResult(result);
         setState(result.status === 'running' ? 'interrupted' : result.status);
       } catch {
         if (!stopped) setState('interrupted');
@@ -83,7 +105,7 @@ function SessionMapping({
   async function start() {
     if (!review?.enabled || state === 'running') return;
     setState('running');
-    setSelected([]);
+    setResult(null);
     setJob('');
     try {
       setJob((await startLocalReview(review.session, review.revision)).job);
@@ -102,7 +124,7 @@ function SessionMapping({
       : null;
 
   return (
-    <section aria-label="MITRE ATT&CK candidates" className="tw-attack-panel">
+    <section ref={panel} aria-label="MITRE ATT&CK candidates" className="tw-attack-panel">
       <div className="tw-attack-head">
         <h3 className="tw-section-label" style={{ margin: 0 }}>Rule findings · MITRE ATT&amp;CK</h3>
       </div>
@@ -124,12 +146,14 @@ function SessionMapping({
           {mapping.candidates.length === 0 ? (
             <p style={{ margin: 0, fontSize: 12, color: 'var(--ds-text-secondary, #94A3B8)' }}>
               No supported technique candidates in retained events.
+              {review?.enabled && ' Local AI only reviews rule findings. A connection and disconnect alone do not qualify.'}
             </p>
           ) : (
             mapping.candidates.map((candidate) => {
-              const aiPicked = state === 'validated' && selected.includes(candidate.technique_id);
+              const id = candidate.technique_id;
+              const aiPicked = breakdown.selected.includes(id);
               return (
-                <details key={candidate.technique_id} className="tw-finding">
+                <details key={candidate.technique_id} data-technique={id} className="tw-finding">
                   <summary>
                     <div className="tw-finding-top">
                       <span className="tw-finding-id">{candidate.technique_id}</span>
@@ -139,11 +163,14 @@ function SessionMapping({
                       {candidate.technique_name}
                     </strong>
                     <span style={{ fontSize: 11, color: aiPicked ? '#86EFAC' : 'var(--ds-text-muted, #7C8DA3)' }}>
-                      {aiPicked ? 'Rule supported · Selected by local AI' : 'Rule supported'}
+                      Rule supported{aiPicked ? ' · Selected by local AI'
+                        : breakdown.unselected.includes(id) ? ' · AI did not select'
+                        : breakdown.excluded.includes(id) ? ' · Outside the AI sample' : ''}
                     </span>
                   </summary>
                   <div className="tw-finding-body">
                     <p style={{ margin: 0 }}>{candidate.rationale}</p>
+                    {nextCheck[id] && <p style={{ margin: 0 }}><strong>Analyst check</strong> · {nextCheck[id]}</p>}
                     <div>
                       <div style={{ marginBottom: 4, fontSize: 11, color: 'var(--ds-text-muted, #7C8DA3)' }}>
                         Supporting evidence ({candidate.evidence.length})
@@ -193,10 +220,18 @@ function SessionMapping({
                 <h3 className="tw-section-label">Local AI review</h3>
                 {aiBadge && <span className={`tw-ai-status ${aiBadge.tone}`}>{aiBadge.label}</span>}
               </div>
-              {state === 'validated' && <p className="intel-muted">
-                Selected rule candidates · {mapping.candidates.filter(c => selected.includes(c.technique_id))
-                  .map(c => c.technique_id).join(', ') || 'None'}
-              </p>}
+              {breakdown.complete && <div className="review-breakdown">
+                <div className="tw-attack-head">
+                  <strong>AI selected {breakdown.selected.length} of {breakdown.selected.length + breakdown.unselected.length} offered findings</strong>
+                  {result?.model_ms != null && <span className="mono">{(result.model_ms / 1000).toFixed(1)} s</span>}
+                </div>
+                {group('Selected', breakdown.selected)}
+                {group('Not selected', breakdown.unselected)}
+                {group('Outside the sample', breakdown.excluded)}
+              </div>}
+              {review.enabled && !state && <small className="intel-muted">
+                The model receives event categories and rule options. Raw commands, IPs and credentials stay out of the request.
+              </small>}
               {review.enabled ? (
                 <button
                   className="tw-icon-btn"
