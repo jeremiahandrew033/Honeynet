@@ -398,10 +398,10 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
       ctx.font = '700 10px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('HONEYNET', cx, cy - 5);
+      ctx.fillText('HONEYNET', cx, cy - 8);
       ctx.font = '700 8px "JetBrains Mono", monospace';
       ctx.fillStyle = '#82c5de';
-      ctx.fillText('SESSIONS', cx, cy + 7);
+      ctx.fillText('CORE', cx, cy + 8);
 
       // 6. Real Observed Sensor Relays (Inner Ring)
       sensorNodes.forEach(({ sensor, sx, sy }) => {
@@ -421,7 +421,7 @@ export const CyberCoreVisualizer: React.FC<CyberCoreProps> = ({
         ctx.font = '700 8.5px "JetBrains Mono", monospace';
         ctx.fillStyle = '#00FF9C';
         ctx.textAlign = 'center';
-        ctx.fillText(`SENSOR:${sensor.toUpperCase()}`, sx, sy + 15);
+        ctx.fillText(sensor.toUpperCase(), sx, sy - 13);
       });
 
       // 7. Real Observed Session / Attacker Nodes (Outer Ring)

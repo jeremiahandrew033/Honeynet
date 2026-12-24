@@ -36,6 +36,8 @@
 .login-v2-card form { display: grid; gap: 8px; }
 .login-v2-card label { color: #d4e7ee; font-size: 13px; font-weight: 600; }
 .login-v2-card input { width: 100%; min-width: 0; border: 1px solid #365967; border-radius: 7px; padding: 12px; background: #0a202b; color: #e6f4fa; font: inherit; font-size: 14px; margin-bottom: 8px; }
+.login-demo-choice { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; cursor: pointer; font-weight: 500; }
+.login-demo-choice input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex-shrink: 0; accent-color: #00d9ff; }
 .login-v2-card input::placeholder { color: #8ca6b8; }
 .login-v2-password { position: relative; }
 .login-v2-password input { padding-right: 46px; }

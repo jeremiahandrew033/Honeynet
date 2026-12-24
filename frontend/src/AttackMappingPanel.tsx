@@ -14,11 +14,44 @@ const messages: Record<string, string> = {
   interrupted: 'Review status unavailable. Rule findings retained.',
 };
 
-export function AttackMappingPanel({ mapping }: { mapping?: AttackMapping }) {
-  return <SessionMapping key={mapping?.review?.revision} mapping={mapping} />;
+const aiStatusLabels: Record<string, { label: string; tone: string }> = {
+  running: { label: 'In progress', tone: 'running' },
+  validated: { label: 'Validated', tone: 'validated' },
+  rejected: { label: 'Rejected', tone: 'rejected' },
+  abstained: { label: 'Abstained', tone: '' },
+  unavailable: { label: 'Unavailable', tone: 'unavailable' },
+  busy: { label: 'Busy', tone: 'unavailable' },
+  changed: { label: 'Stale evidence', tone: 'rejected' },
+  interrupted: { label: 'Interrupted', tone: 'unavailable' },
+  skipped_no_supported_candidates: { label: 'Skipped', tone: '' },
+};
+
+export interface AttackMappingPanelProps {
+  mapping?: AttackMapping;
+  onSelectEvidence?: (rawEventId: number) => void;
+  activeEvidenceId?: number | null;
 }
 
-function SessionMapping({ mapping }: { mapping?: AttackMapping }) {
+export function AttackMappingPanel({
+  mapping,
+  onSelectEvidence,
+  activeEvidenceId,
+}: AttackMappingPanelProps) {
+  return (
+    <SessionMapping
+      key={mapping?.review?.revision ?? 'no-mapping'}
+      mapping={mapping}
+      onSelectEvidence={onSelectEvidence}
+      activeEvidenceId={activeEvidenceId}
+    />
+  );
+}
+
+function SessionMapping({
+  mapping,
+  onSelectEvidence,
+  activeEvidenceId,
+}: AttackMappingPanelProps) {
   const [job, setJob] = useState('');
   const [state, setState] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -60,31 +93,131 @@ function SessionMapping({ mapping }: { mapping?: AttackMapping }) {
     }
   }
 
+  const aiBadge = state
+    ? aiStatusLabels[state]
+    : review
+      ? review.enabled
+        ? { label: 'Not yet analyzed', tone: '' }
+        : { label: 'AI disabled', tone: '' }
+      : null;
+
   return (
-    <section aria-label="MITRE ATT&CK candidates" style={{ marginBlock: 12, overflowWrap: 'anywhere' }}>
-      <h3 style={{ fontSize: '0.85rem', marginBottom: 6 }}>MITRE ATT&amp;CK candidates</h3>
-      {!mapping ? <p>Technique mapping unavailable.</p> : <>
-        <p style={{ fontSize: '0.75rem', opacity: 0.85 }}>{mapping.disclaimer}</p>
-        {mapping.sample_truncated && <p>Only a sample of retained events was analyzed.</p>}
-        {mapping.candidates.length === 0 ? <p>No supported technique candidates in retained events.</p> :
-          mapping.candidates.map(candidate => <details key={candidate.technique_id} style={{ marginBlock: 6 }}>
-            <summary style={{ cursor: 'pointer' }}>
-              <strong>{candidate.technique_id}</strong> · {candidate.technique_name} — {candidate.tactic}
-              <small style={{ display: 'block' }}>{selected.includes(candidate.technique_id) ? 'Rule supported · Selected by local AI' : 'Rule supported'}</small>
-            </summary>
-            <p>{candidate.rationale}</p>
-            <p className="mono" style={{ fontSize: '0.75rem' }}>Evidence: {candidate.evidence.map(event =>
-              `#${event.raw_event_id} (${event.event_type}${event.feature ? ' · ' + event.feature.replaceAll('_', ' ') : ''})`).join(', ')}
-              {candidate.evidence_sample_truncated ? ' · Additional matching events exist' : ''}</p>
-          </details>)}
-        {review && mapping.candidates.length > 0 && <div style={{ marginBlock: 10 }}>
-          {review.enabled ? <button className="soc-btn-refresh" type="button" disabled={state === 'running'} onClick={start}>
-            Review with local AI
-          </button> : <small>Local AI review disabled</small>}
-          <div role="status">{messages[state]}</div>
-        </div>}
-        <small>Ruleset: {mapping.ruleset_version}</small>
-      </>}
+    <section aria-label="MITRE ATT&CK candidates" className="tw-attack-panel">
+      <div className="tw-attack-head">
+        <h3 className="tw-section-label" style={{ margin: 0 }}>MITRE ATT&amp;CK candidates</h3>
+        {aiBadge && (
+          <span className={`tw-ai-status ${aiBadge.tone}`}>{aiBadge.label}</span>
+        )}
+      </div>
+
+      {!mapping ? (
+        <p style={{ margin: 0, fontSize: 12, color: 'var(--ds-text-muted, #7C8DA3)' }}>
+          Technique mapping unavailable.
+        </p>
+      ) : (
+        <>
+          <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.45, color: 'var(--ds-text-muted, #7C8DA3)' }}>
+            {mapping.disclaimer}
+          </p>
+          {mapping.sample_truncated && (
+            <p className="tw-review-warning" style={{ margin: 0 }}>
+              Only a sample of retained events was analyzed.
+            </p>
+          )}
+          {mapping.candidates.length === 0 ? (
+            <p style={{ margin: 0, fontSize: 12, color: 'var(--ds-text-secondary, #94A3B8)' }}>
+              No supported technique candidates in retained events.
+            </p>
+          ) : (
+            mapping.candidates.map((candidate) => {
+              const aiPicked = selected.includes(candidate.technique_id);
+              return (
+                <details key={candidate.technique_id} className="tw-finding">
+                  <summary>
+                    <div className="tw-finding-top">
+                      <span className="tw-finding-id">{candidate.technique_id}</span>
+                      <span className="tw-finding-tactic">{candidate.tactic}</span>
+                    </div>
+                    <strong style={{ color: 'var(--ds-text-primary, #F1F5F9)', fontWeight: 500 }}>
+                      {candidate.technique_name}
+                    </strong>
+                    <span style={{ fontSize: 11, color: aiPicked ? '#86EFAC' : 'var(--ds-text-muted, #7C8DA3)' }}>
+                      {aiPicked ? 'Rule supported · Selected by local AI' : 'Rule supported'}
+                    </span>
+                  </summary>
+                  <div className="tw-finding-body">
+                    <p style={{ margin: 0 }}>{candidate.rationale}</p>
+                    <div>
+                      <div style={{ marginBottom: 4, fontSize: 11, color: 'var(--ds-text-muted, #7C8DA3)' }}>
+                        Supporting evidence ({candidate.evidence.length})
+                      </div>
+                      <div className="tw-evidence-chips">
+                        {candidate.evidence.map((event) => {
+                          const label = `#${event.raw_event_id} ${event.event_type}${event.feature ? ' · ' + event.feature.replaceAll('_', ' ') : ''}`;
+                          if (onSelectEvidence) {
+                            return (
+                              <button
+                                key={`${candidate.technique_id}-${event.raw_event_id}`}
+                                type="button"
+                                className={`tw-evidence-chip ${activeEvidenceId === event.raw_event_id ? 'active' : ''}`}
+                                onClick={() => onSelectEvidence(event.raw_event_id)}
+                                title={`Jump to event #${event.raw_event_id} in terminal`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          }
+                          return (
+                            <span
+                              key={`${candidate.technique_id}-${event.raw_event_id}`}
+                              className="tw-evidence-chip"
+                              style={{ cursor: 'default' }}
+                            >
+                              {label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      {candidate.evidence_sample_truncated && (
+                        <small style={{ display: 'block', marginTop: 4, color: 'var(--ds-text-muted, #7C8DA3)' }}>
+                          Additional matching events exist in retained telemetry.
+                        </small>
+                      )}
+                    </div>
+                  </div>
+                </details>
+              );
+            })
+          )}
+
+          {review && mapping.candidates.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
+              {review.enabled ? (
+                <button
+                  className="tw-icon-btn"
+                  type="button"
+                  disabled={state === 'running'}
+                  onClick={start}
+                  style={{ alignSelf: 'flex-start' }}
+                >
+                  {state === 'running' ? 'Reviewing…' : 'Review with local AI'}
+                </button>
+              ) : (
+                <small style={{ color: 'var(--ds-text-muted, #7C8DA3)' }}>Local AI review disabled</small>
+              )}
+              {state && messages[state] && (
+                <div role="status" style={{ fontSize: 11.5, color: 'var(--ds-text-secondary, #94A3B8)' }}>
+                  {messages[state]}
+                </div>
+              )}
+            </div>
+          )}
+
+          <small className="mono" style={{ fontSize: 11, color: 'var(--ds-text-muted, #7C8DA3)' }}>
+            Ruleset: {mapping.ruleset_version}
+          </small>
+        </>
+      )}
     </section>
   );
 }

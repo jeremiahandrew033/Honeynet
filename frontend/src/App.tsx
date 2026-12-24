@@ -1,21 +1,12 @@
 import { Intelligence, SensorStatus } from './Intelligence';
-import { AttackMappingPanel } from './AttackMappingPanel';
-import { lazy, Suspense, useEffect, useState, useCallback, useRef } from 'react';
+import { LiveEventsView } from './LiveEventsView';
+import { SessionsTableView } from './SessionsTableView';
+import { AttackersTableView } from './AttackersTableView';
+import { lazy, Suspense, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
-  ShieldAlert,
-  Activity,
-  Radar,
-  Users,
-  BarChart3,
-  Bell,
-  Cpu,
-  HeartPulse,
-  RefreshCw,
   LogOut,
-  Download,
+  RefreshCw,
   Search,
-  PanelLeftClose,
-  PanelLeft,
   Maximize2,
   Minimize2,
   Menu,
@@ -45,13 +36,15 @@ import type { DemoAccount } from './LoginView';
 import type { OperatorIdentity } from './api';
 
 import { HoneynetLogo, PulsingBadge, UtcClock } from './MotionPrimitives';
+import { SidebarNav } from './SidebarNav';
+import { buildNavCategories, resolveNavRoute } from './navConfig';
 
 
 
 
 
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { motionTokens, pageVariants } from './motion';
+import { pageVariants } from './motion';
 import type {
   OverviewData,
   TimelineBucket,
@@ -66,6 +59,7 @@ import type {
 } from './types';
 import {
   ResponsiveContainer,
+  CartesianGrid,
   XAxis,
   YAxis,
   Tooltip,
@@ -73,6 +67,8 @@ import {
   Scatter,
   ZAxis,
 } from 'recharts';
+import { chartAxisProps, chartMargin, chartPalette } from './chartTheme';
+import { ChartTooltip } from './ChartTooltip';
 
 const BlackgridWorkspace = lazy(() => import('./BlackgridWorkspace').then(module => ({ default: module.BlackgridWorkspace })));
 const ViewerExperience = lazy(() => import('./ViewerExperience').then(module => ({ default: module.ViewerExperience })));
@@ -110,15 +106,37 @@ function WorkspaceApp() {
   const sessionRequest = useRef(0);
   const [sessionNotice,setSessionNotice] = useState('');
   const roleRef = useRef('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => window.innerWidth < 1000);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('honeynet_sidebar_collapsed');
+      if (saved !== null) return saved === '1';
+    } catch { /* ignore storage errors */ }
+    return window.innerWidth < 1024;
+  });
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const handleToggleCollapse = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try { localStorage.setItem('honeynet_sidebar_collapsed', next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  const navigateToTab = useCallback((tabId: string) => {
+    setActiveTab(tabId);
+    if (window.location.hash !== `#${tabId}`) {
+      window.history.pushState(null, '', `#${tabId}`);
+    }
+  }, []);
   const [cmdOpen, setCmdOpen] = useState<boolean>(false);
   const [commandCenterMode, setCommandCenterMode] = useState<boolean>(false);
   const [isLivePaused, setIsLivePaused] = useState<boolean>(false);
 
   // Data states
   const [overview, setOverview] = useState<OverviewData | null>(null);
-  const [_timeline, setTimeline] = useState<TimelineBucket[]>([]);
+  const [timeline, setTimeline] = useState<TimelineBucket[]>([]);
   const [events, setEvents] = useState<LiveEvent[]>([]);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
@@ -200,7 +218,11 @@ function WorkspaceApp() {
         if (!active || !res) return;
         roleRef.current = accountRestricted(res.operator) ? '' : res.operator.role;
         setOperator(res.operator);
-        setActiveTab(res.operator.role === 'admin' ? 'admin' : res.operator.role === 'analyst' ? 'overview' : 'viewer');
+        const initialHash = window.location.hash.replace(/^#/, '');
+        const defaultTab = res.operator.role === 'admin' ? 'admin' : res.operator.role === 'analyst' ? 'overview' : 'viewer';
+        const allowedAnalyst = ['overview', 'live-events', 'threat-detection', 'ai-review', 'attackers', 'analytics', 'alerts', 'ml-perf', 'system-health'];
+        const allowed = res.operator.role === 'admin' ? [...allowedAnalyst, 'admin'] : res.operator.role === 'analyst' ? allowedAnalyst : ['viewer'];
+        setActiveTab(allowed.includes(initialHash) ? initialHash : defaultTab);
         loadAllData();
       })
       .catch((err:unknown) => {
@@ -306,6 +328,30 @@ function WorkspaceApp() {
     setCommandCenterMode((prev) => !prev);
   };
 
+  const criticalAlertCount = useMemo(() => alerts.filter((a) => a.severity === 'CRITICAL').length, [alerts]);
+  const operatorRole = operator?.role ?? 'viewer';
+  const navCategories = useMemo(
+    () => buildNavCategories(operatorRole, events.length, criticalAlertCount),
+    [operatorRole, events.length, criticalAlertCount],
+  );
+  const allNavItems = useMemo(() => navCategories.flatMap((c) => c.items), [navCategories]);
+  const currentRoute = useMemo(() => resolveNavRoute(activeTab, navCategories), [activeTab, navCategories]);
+
+  useEffect(() => {
+    const onHash = () => {
+      const h = window.location.hash.replace(/^#/, '');
+      if (h && allNavItems.some((i) => i.id === h)) {
+        setActiveTab(h);
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    window.addEventListener('popstate', onHash);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('popstate', onHash);
+    };
+  }, [allNavItems]);
+
   if (checkingAuth) {
     return <StartupScreen />;
   }
@@ -348,250 +394,87 @@ function WorkspaceApp() {
   const mlOnline = healthData?.ml_model.status === 'Available';
   const logOnline = healthData?.ingestion.status === 'Available';
 
-  const navCategories = [
-    {
-      title: 'COMMAND',
-      items: [
-        { id: 'overview', label: 'Technical Workspace', icon: BarChart3 },
-        { id: 'live-events', label: 'Threat Monitoring', icon: Activity, badge: events.length > 0 ? `${events.length}` : undefined },
-        { id: 'threat-detection', label: 'Investigations', icon: Radar },
-      ],
-    },
-    {
-      title: 'INTELLIGENCE',
-      items: [
-        { id: 'ai-review', label: 'AI Intelligence', icon: Cpu },
-        { id: 'attackers', label: 'Threat Origins', icon: Users },
-        { id: 'analytics', label: 'Behavior Analytics', icon: ShieldAlert },
-        {
-          id: 'alerts',
-          label: 'Security Alerts',
-          icon: Bell,
-          badge: alerts.filter((a) => a.severity === 'CRITICAL').length > 0 ? 'CRIT' : undefined,
-        },
-      ],
-    },
-    {
-      title: 'DIAGNOSTICS',
-      items: [
-        { id: 'ml-perf', label: 'ML Classifier', icon: Cpu },
-        { id: 'system-health', label: 'System Health', icon: HeartPulse },
-      ],
-    },
-  ];
-
-  if (operator.role === 'admin') navCategories.unshift({
-    title: 'ADMINISTRATION',
-    items: [{ id: 'admin', label: 'Administration', icon: Users, badge: undefined }],
-  });
-  const allNavItems = navCategories.flatMap((c) => c.items);
-
   return (
     <div className="app-container blackgrid-bg">
       <div className="fui-scanlines" />
-      {mobileNavOpen && (
-        <div className="soc-mobile-backdrop" onClick={() => setMobileNavOpen(false)} />
-      )}
 
-      {/* Compact Collapsible Sidebar (66px collapsed / 224px expanded) */}
-      <motion.aside
-        className={`soc-sidebar ${sidebarCollapsed ? 'collapsed' : 'expanded'} ${mobileNavOpen ? 'mobile-open' : ''}`}
-        initial={false}
-        animate={{ width: sidebarCollapsed ? 66 : 224 }}
-        transition={prefersReduced ? { duration: 0 } : motionTokens.spring.snappy}
-      >
-        <div className="soc-brand">
-          <div className="soc-brand-main">
-            <HoneynetLogo size={28} animated={!prefersReduced} />
-            {!sidebarCollapsed && (
-              <div className="soc-brand-text">
-                <span className="soc-brand-title">
-                  HONEYNET <span className="soc-brand-badge">BG</span>
-                </span>
-                <span className="soc-brand-sub">Cyber Intel SOC</span>
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            className="soc-toggle-btn"
-            onClick={() => setSidebarCollapsed((p) => !p)}
-            title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
-            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            aria-expanded={!sidebarCollapsed}
-          >
-            {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
-          </button>
-        </div>
-
-        <nav className="soc-nav-container" aria-label="Primary SOC Navigation">
-          {navCategories.map((cat) => (
-            <div key={cat.title} className="soc-nav-group">
-              {!sidebarCollapsed && <div className="soc-nav-section-title">{cat.title}</div>}
-              {cat.items.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <motion.button
-                    type="button"
-                    key={item.id}
-                    className={`soc-nav-item ${isActive ? 'active' : ''}`}
-                    onClick={() => { setActiveTab(item.id); setMobileNavOpen(false); }}
-                    whileTap={prefersReduced ? undefined : { scale: 0.98 }}
-                    aria-label={item.label}
-                    aria-current={isActive ? 'page' : undefined}
-                    title={sidebarCollapsed ? item.label : undefined}
-                    style={{ background: isActive ? undefined : 'transparent', textAlign: 'left', width: '100%' }}
-                  >
-                    {isActive && (
-                      <motion.div
-                        layoutId="activeNavIndicator"
-                        style={{
-                          position: 'absolute',
-                          left: 0,
-                          top: '12%',
-                          bottom: '12%',
-                          width: '3px',
-                          backgroundColor: '#00D9FF',
-                          boxShadow: '0 0 8px #00D9FF',
-                        }}
-                        transition={prefersReduced ? { duration: 0 } : motionTokens.spring.snappy}
-                      />
-                    )}
-                    <Icon className="soc-nav-icon" />
-                    {!sidebarCollapsed && (
-                      <>
-                        <span style={{ flex: 1 }}>{item.label}</span>
-                        {item.badge && <span className="soc-nav-badge">{item.badge}</span>}
-                      </>
-                    )}
-                  </motion.button>
-                );
-              })}
-            </div>
-          ))}
-        </nav>
-
-        <div className="soc-sidebar-footer">
-          <div className="soc-operator-card" title={`${operator.username} (${operator.role})`}>
-            <div className="soc-operator-avatar">
-              {operator.username.substring(0, 2).toUpperCase()}
-            </div>
-            {!sidebarCollapsed && (
-              <div className="soc-operator-info" style={{ flex: 1 }}>
-                <span className="soc-operator-name">{operator.username}</span>
-                <span className="soc-operator-role">{operator.role}</span>
-              </div>
-            )}
-          </div>
-
-          {!sidebarCollapsed && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-              <div className="soc-telemetry-item">
-                <span>DATABASE:</span>
-                <span className="soc-telemetry-val" style={{ color: technicalView ? '#b0c3d2' : dbOnline ? '#00FF9C' : '#FF3158' }}>
-                  {technicalView ? (healthData?.database.status || '—') : healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : 'SYNCING'}
-                </span>
-              </div>
-              <div className="soc-telemetry-item">
-                <span>RF ENGINE:</span>
-                <span className="soc-telemetry-val" style={{ color: technicalView ? '#b0c3d2' : mlOnline ? '#00FF9C' : '#FFB020' }}>
-                  {technicalView ? (healthData?.ml_model.status || '—') : healthData ? (mlOnline ? 'READY' : 'UNLOADED') : 'SYNCING'}
-                </span>
-              </div>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="mono"
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '6px',
-              padding: '5px',
-              backgroundColor: 'rgba(255, 49, 88, 0.1)',
-              border: '1px solid rgba(255, 49, 88, 0.35)',
-              borderRadius: '2px',
-              color: '#FF3158',
-              fontSize: '10.5px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-            title="Sign Out"
-            aria-label="Sign out"
-          >
-            <LogOut size={12} />
-            {!sidebarCollapsed && <span>SIGN OUT</span>}
-          </button>
-        </div>
-      </motion.aside>
+      <SidebarNav
+        categories={navCategories}
+        activeTab={activeTab}
+        collapsed={sidebarCollapsed}
+        mobileOpen={mobileNavOpen}
+        operator={operator}
+        dbOnline={dbOnline}
+        mlOnline={mlOnline}
+        healthLoaded={Boolean(healthData)}
+        onSelectTab={navigateToTab}
+        onToggleCollapse={handleToggleCollapse}
+        onCloseMobile={() => setMobileNavOpen(false)}
+        onOpenSecurity={() => setSecurityOpen(true)}
+        onSignOut={() => void handleLogout()}
+        mobileTriggerRef={mobileMenuBtnRef}
+      />
 
       {/* Main Content Area */}
       <main className="soc-main">
         {demoMode && <DemoBanner />}
-        {/* Slim Technical HUD Header */}
+        {/* Top Navigation Bar (56px) */}
         <header className="soc-header">
           <div className="soc-header-left">
             <button
+              ref={mobileMenuBtnRef}
               type="button"
               className="soc-toggle-btn soc-mobile-menu-btn"
               onClick={() => setMobileNavOpen((p) => !p)}
-              aria-label="Toggle navigation menu"
+              aria-label="Open navigation menu"
+              aria-expanded={mobileNavOpen}
+              aria-controls="soc-primary-sidebar"
             >
-              <Menu size={15} />
+              <Menu size={18} />
             </button>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span className="mono" style={{ fontSize: '12px', fontWeight: 800, color: '#fff', letterSpacing: '0.1em' }}>
-                HONEYNET // BLACKGRID
-              </span>
-              <span className={`soc-tag ${technicalView ? '' : dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
-                {!technicalView && <PulsingBadge color={dbOnline ? '#00FF9C' : '#FF3158'} size={5} />}
-                <span>DB: {technicalView ? (healthData?.database.status || '—') : healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : '...'}</span>
-              </span>
-              <span className={`soc-tag ${technicalView ? '' : logOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
-                <span>LOG: {technicalView ? (healthData?.ingestion.status || '—') : healthData ? (logOnline ? 'AVAILABLE' : 'UNAVAILABLE') : '...'}</span>
-              </span>
-              <span className={`soc-tag ${technicalView ? '' : mlOnline ? 'soc-tag-success' : 'soc-tag-warning'}`}>
-                <span>RF: {technicalView ? (healthData?.ml_model.status || '—') : healthData ? (mlOnline ? 'LOADED' : 'MISSING') : '...'}</span>
-              </span>
-            </div>
-
-            <button type="button" className="soc-cmd-btn" onClick={() => setCmdOpen(true)} style={{ whiteSpace: 'nowrap' }}>
-              <Search size={12} />
-              <span>SEARCH</span>
-              <span className="soc-kbd">Ctrl+K</span>
-            </button>
+            <nav className="soc-breadcrumb" aria-label="Breadcrumb">
+              <span>{currentRoute.category}</span>
+              <span className="soc-breadcrumb-sep" aria-hidden="true">/</span>
+              <span className="soc-breadcrumb-current">{currentRoute.label}</span>
+            </nav>
           </div>
 
           <div className="soc-header-right">
-            <button type="button" className="soc-btn-refresh" onClick={()=>setSecurityOpen(true)}>Account security</button>
-            <UtcClock />
-            <span className="soc-tag soc-tag-primary" style={{ textTransform: 'uppercase' }}>
-              {operator.username} [{operator.role}]
+            <span className={`soc-tag ${dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
+              <PulsingBadge color={dbOnline ? '#22C55E' : '#F43F5E'} size={5} />
+              <span>DB: {healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : '…'}</span>
             </span>
+            <span className={`soc-tag ${logOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
+              <span>LOG: {healthData ? (logOnline ? 'ACTIVE' : 'OFFLINE') : '…'}</span>
+            </span>
+            <span className={`soc-tag ${mlOnline ? 'soc-tag-success' : 'soc-tag-warning'}`}>
+              <span>ML: {healthData ? (mlOnline ? 'LOADED' : 'UNLOADED') : '…'}</span>
+            </span>
+            <UtcClock />
+            <button type="button" className="soc-cmd-btn" onClick={() => setCmdOpen(true)} aria-label="Open command palette">
+              <Search size={14} />
+              <span>Search</span>
+              <span className="soc-kbd">Ctrl+K</span>
+            </button>
             <button
               type="button"
               onClick={toggleFullscreenCommandCenter}
               className="soc-btn-refresh"
-              style={{ borderColor: 'rgba(0, 217, 255, 0.45)', color: '#00D9FF' }}
               title="Toggle Fullscreen Command Center"
+              aria-label="Toggle Fullscreen Command Center"
             >
-              <Maximize2 size={12} />
-              <span>FULLSCREEN</span>
+              <Maximize2 size={14} />
+              <span>Fullscreen</span>
             </button>
             <button type="button" className="soc-btn-refresh" onClick={loadAllData} disabled={loading} title={`Last synced: ${lastSync || 'Pending'}`}>
-              <RefreshCw size={12} className={loading ? 'spin' : ''} />
-              <span>{loading ? 'SYNCING' : 'SYNC'}</span>
+              <RefreshCw size={14} className={loading ? 'spin' : ''} />
+              <span>{loading ? 'Syncing…' : 'Sync'}</span>
             </button>
           </div>
         </header>
 
         {cmdOpen && <Suspense fallback={<WorkspaceLoading />}><CommandPalette items={allNavItems} activeTab={activeTab}
-          onClose={()=>setCmdOpen(false)} onNavigate={id=>setActiveTab(id)}
+          onClose={()=>setCmdOpen(false)} onNavigate={navigateToTab}
           onFullscreen={()=>setCommandCenterMode(p=>!p)} onSync={()=>void loadAllData()}/></Suspense>}
         {(syncError || sessionNotice || (!lastSync && loading)) && <div className="workspace-notices">
           {syncError ? <div className="workspace-notice" role="status"><span>{lastSync?'Connection interrupted. Showing the last successful snapshot ('+lastSync+').':'Telemetry is unavailable. No snapshot has been loaded.'}</span><button type="button" className="viewer-button" disabled={loading} onClick={()=>void loadAllData()}>Retry connection</button></div> : !lastSync&&loading ? <div className="workspace-notice" role="status">Loading telemetry…</div>:null}
@@ -664,6 +547,8 @@ function WorkspaceApp() {
                 <Suspense fallback={<WorkspaceLoading />}><BlackgridWorkspace
                   syncError={syncError} lastSync={lastSync}
                   overview={overview}
+                  timeline={timeline}
+                  distribution={distribution}
                   events={events}
                   sessions={sessions}
                   attackers={attackers}
@@ -702,6 +587,8 @@ function WorkspaceApp() {
                 <Suspense fallback={<WorkspaceLoading />}><BlackgridWorkspace
                   syncError={syncError} lastSync={lastSync}
                   overview={overview}
+                  timeline={timeline}
+                  distribution={distribution}
                   events={events}
                   sessions={sessions}
                   attackers={attackers}
@@ -718,372 +605,71 @@ function WorkspaceApp() {
 
           {/* TAB 2: LIVE MONITORING */}
           {activeTab === 'live-events' && (
-            <div>
-              <div className="soc-page-header">
-                <h1 className="soc-title">Live Sensor Monitoring</h1>
-                <p className="soc-subtitle">Safe Cowrie event stream • Raw payloads and credential fields strictly excluded</p>
-              </div>
-
-              {/* Filter controls */}
-              <div className="soc-filter-bar">
-                <select
-                  className="soc-select"
-                  aria-label="Filter event type"
-                  value={eventFilterType}
-                  onChange={(e) => setEventFilterType(e.target.value)}
-                >
-                  <option value="ALL">All Event Types</option>
-                  {Array.from(new Set(events.map((e) => e.event_type))).map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
-                </select>
-
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter source IP"
-                  placeholder="Filter by Source IP..."
-                  value={eventSearchIp}
-                  onChange={(e) => setEventSearchIp(e.target.value)}
-                />
-              </div>
-
-              <div className="soc-panel">
-                <div className="soc-panel-header">
-                  <span className="soc-panel-title">Event Log</span>
-                  <span className="soc-panel-meta">FETCHED RECORDS ({events.length})</span>
-                </div>
-                <div className="soc-table-wrapper">
-                  <table className="soc-table">
-                    <thead>
-                      <tr>
-                        <th>ID</th>
-                        <th>Timestamp</th>
-                        <th>Event Type</th>
-                        <th>Source IP</th>
-                        <th>Port</th>
-                        <th>Session</th>
-                        <th>Sensor</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {lastSync&&!events.some(e=>(eventFilterType==='ALL'||e.event_type===eventFilterType)&&(!eventSearchIp||(e.source_ip||'').includes(eventSearchIp)))&&<tr><td colSpan={7}>No recorded events match these filters in the fetched snapshot.</td></tr>}
-                      {events
-                        .filter((e) => eventFilterType === 'ALL' || e.event_type === eventFilterType)
-                        .filter((e) => !eventSearchIp || (e.source_ip || '').includes(eventSearchIp))
-                        .map((ev) => (
-                          <tr key={ev.id}>
-                            <td className="mono">{ev.id}</td>
-                            <td className="mono" style={{ color: '#8CA6B8' }}>{ev.timestamp}</td>
-                            <td>
-                              <span
-                                className="badge"
-                                style={{
-                                  background: ev.event_type.includes('download') || ev.event_type.includes('command')
-                                    ? 'rgba(255, 49, 88, 0.12)'
-                                    : ev.event_type.includes('login.failed')
-                                      ? 'rgba(255, 176, 32, 0.12)'
-                                      : 'rgba(0, 217, 255, 0.10)',
-                                  color: ev.event_type.includes('download') || ev.event_type.includes('command')
-                                    ? '#FF3158'
-                                    : ev.event_type.includes('login.failed')
-                                      ? '#FFB020'
-                                      : '#00D9FF',
-                                  borderColor: 'rgba(0, 217, 255, 0.28)',
-                                }}
-                              >
-                                {ev.event_type}
-                              </span>
-                            </td>
-                            <td className="mono" style={{ color: '#00FF9C' }}>{ev.source_ip}</td>
-                            <td className="mono">{ev.source_port}</td>
-                            <td className="mono">
-                              <button
-                                type="button"
-                                className="session-link"
-                                onClick={() => {
-                                  setActiveTab('threat-detection');
-                                  void handleSelectSession(ev.session_id);
-                                }}
-                                title="Inspect session details"
-                              >
-                                {ev.session_id.substring(0, 12)}...
-                              </button>
-                            </td>
-                            <td className="mono">{ev.sensor}</td>
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
+            <LiveEventsView
+              events={events}
+              loading={loading}
+              lastSync={lastSync}
+              syncError={syncError}
+              isLivePaused={isLivePaused}
+              onToggleLivePause={() => setIsLivePaused((p) => !p)}
+              eventFilterType={eventFilterType}
+              onChangeFilterType={setEventFilterType}
+              eventSearchIp={eventSearchIp}
+              onChangeSearchIp={setEventSearchIp}
+              onInspectSession={(sessId) => {
+                navigateToTab('threat-detection');
+                void handleSelectSession(sessId);
+              }}
+            />
           )}
 
           {/* TAB 3: THREAT DETECTION */}
           {activeTab === 'threat-detection' && (
-            <div>
-              <div className="soc-page-header">
-                <h1 className="soc-title">Threat Detection & Session Drill-Down</h1>
-                <p className="soc-subtitle">Reconstructed sessions, 8-feature ML feature vector, and decision score threshold inspection</p>
-              </div>
-
-              <div className="soc-banner">
-                <div>
-                  <div className="soc-banner-title">Model Decision Notice</div>
-                  <div className="soc-banner-desc">
-                    Machine learning scores represent Random Forest tree vote ratios (uncalibrated decision scores),
-                    NOT calibrated real-world probabilities. Current detection thresholds are available in Security Alerts.
-                    Rule severity labels (CRITICAL / HIGH / WARNING) operate independently from ML class labels.
-                  </div>
-                </div>
-              </div>
-
-              {/* Filter controls */}
-              <div className="soc-filter-bar">
-                <select
-                  className="soc-select"
-                  aria-label="Filter suggested session label"
-                  value={sessionLabelFilter}
-                  onChange={(e) => setSessionLabelFilter(e.target.value)}
-                >
-                  <option value="ALL">All Predicted Labels</option>
-                  <option value="BENIGN">BENIGN</option>
-                  <option value="SUSPICIOUS">SUSPICIOUS</option>
-                  <option value="MALICIOUS">MALICIOUS</option>
-                </select>
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter sessions by source IP"
-                  placeholder="Filter by Source IP..."
-                  value={sessionSearchIp}
-                  onChange={(e) => setSessionSearchIp(e.target.value)}
-                />
-              </div>
-
-              <div className="soc-panel">
-                <div className="soc-panel-header">
-                  <span className="soc-panel-title">Session Records (Select a session to inspect)</span>
-                  <span className="soc-panel-meta">8 BEHAVIORAL FEATURES</span>
-                </div>
-                <div className="soc-table-wrapper">
-                  <table className="soc-table">
-                    <thead>
-                      <tr>
-                        <th>Session ID</th>
-                        <th>Source IP</th>
-                        <th>Status</th>
-                        <th>Duration</th>
-                        <th>Logins</th>
-                        <th>Cmds</th>
-                        <th>Downloads</th>
-                        <th>Root Attempt</th>
-                        <th>Predicted Label</th>
-                        <th>Uncalibrated Score</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {lastSync&&!sessions.some(s=>(sessionLabelFilter==='ALL'||s.predicted_label===sessionLabelFilter)&&(!sessionSearchIp||(s.source_ip||'').includes(sessionSearchIp)))&&<tr><td colSpan={10}>No recorded sessions match this filter in the fetched snapshot.</td></tr>}
-                      {sessions
-                        .filter((s) => sessionLabelFilter === 'ALL' || s.predicted_label === sessionLabelFilter)
-                        .filter((s) => !sessionSearchIp || (s.source_ip || '').includes(sessionSearchIp))
-                        .map((s) => (
-                          <tr
-                            key={s.session_id}
-                          >
-                            <td className="mono"><button type="button" className="session-link" onClick={()=>void handleSelectSession(s.session_id)} aria-label={'Inspect session '+s.session_id}>{s.session_id}</button></td>
-                            <td className="mono">{s.source_ip}</td>
-                            <td><span className="badge">{s.status}</span></td>
-                            <td className="mono">{s.duration_sec.toFixed(1)}s</td>
-                            <td className="mono">{s.login_attempts}</td>
-                            <td className="mono">{s.commands_count}</td>
-                            <td className="mono">{s.downloads_count}</td>
-                            <td>{s.has_root_attempt ? 'TRUE' : 'FALSE'}</td>
-                            <td>
-                              <span className={`badge badge-${(s.predicted_label || 'benign').toLowerCase()}`}>
-                                {s.predicted_label || 'UNCLASSIFIED'}{s.ml_review_required === 1 ? ' · REVIEW' : ''}
-                              </span>
-                            </td>
-                            <td className="mono" style={{ fontWeight: 700 }}>
-                              {s.ml_score !== null ? s.ml_score.toFixed(4) : 'N/A'}
-                            </td>
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Deep Inspector if Session Selected */}
-              {sessionDetail && (
-                <div className="soc-panel" style={{ border: '1px solid rgba(14, 165, 233, 0.4)' }}>
-                  <div className="soc-panel-header">
-                    <span className="soc-panel-title">Deep Session Inspector: {sessionDetail.session.session_id}</span>
-                    <button type="button" className="viewer-button" onClick={closeSessionDetail}>Close inspector</button>
-                  </div>
-
-                  <div className="soc-grid-equal" style={{ marginBottom: 12 }}>
-                    <div>
-                      <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: 4 }}>CLASSIFICATION TELEMETRY</div>
-                      <div>
-                        Suggested label:{' '}
-                        <span className={`badge badge-${(sessionDetail.session.predicted_label || 'benign').toLowerCase()}`}>
-                          {sessionDetail.session.predicted_label || 'UNCLASSIFIED'}{sessionDetail.session.ml_review_required === 1 ? ' · REVIEW REQUIRED' : ''}
-                        </span>
-                      </div>
-                      {sessionDetail.session.ml_review_required === 1 && <p style={{color:'#fbbf24'}}>Heuristic review flag: {sessionDetail.session.ml_review_reasons || 'Review evidence manually'}. Rule-based alerts remain independent.</p>}
-                      <div style={{ marginTop: 4 }}>
-                        Uncalibrated ML Score:{' '}
-                        <strong className="mono" style={{ color: '#38bdf8' }}>
-                          {sessionDetail.session.ml_score?.toFixed(4) ?? 'Not classified'}
-                        </strong>
-                      </div>
-                    </div>
-
-                    <div>
-                      <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: 4 }}>SESSION METADATA</div>
-                      <div>Source IP: <span className="mono">{sessionDetail.session.source_ip}</span></div>
-                      <div>Duration: <span className="mono">{sessionDetail.session.duration_sec.toFixed(2)}s</span></div>
-                      <div>Protocol: <span className="mono">{sessionDetail.session.protocol}</span></div>
-                    </div>
-                  </div>
-
-                  <AttackMappingPanel mapping={sessionDetail.attack_mapping} />
-                  <div style={{ fontSize: '11px', fontWeight: 600, color: '#94a3b8', marginBottom: 6 }}>
-                    CHRONOLOGICAL SESSION EVENT LOG ({sessionDetail.events.length} events)
-                  </div>
-                  <div className="soc-table-wrapper">
-                    <table className="soc-table">
-                      <thead>
-                        <tr>
-                          <th>ID</th>
-                          <th>Timestamp</th>
-                          <th>Event Type</th>
-                          <th>Port</th>
-                          <th>Sensor</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {sessionDetail.events.map((ev) => (
-                          <tr key={ev.id}>
-                            <td className="mono">{ev.id}</td>
-                            <td className="mono">{ev.timestamp}</td>
-                            <td><span className="badge">{ev.event_type}</span></td>
-                            <td className="mono">{ev.source_port}</td>
-                            <td className="mono">{ev.sensor}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
+            <SessionsTableView
+              sessions={sessions}
+              sessionDetail={sessionDetail}
+              loading={loading}
+              lastSync={lastSync}
+              syncError={syncError}
+              labelFilter={sessionLabelFilter}
+              onChangeLabelFilter={setSessionLabelFilter}
+              searchIp={sessionSearchIp}
+              onChangeSearchIp={setSessionSearchIp}
+              onSelectSession={(sessId) => void handleSelectSession(sessId)}
+              onCloseSessionDetail={closeSessionDetail}
+            />
           )}
 
           {/* TAB 4: ATTACKER ANALYSIS */}
           {activeTab === 'attackers' && (
-            <div>
-              <div className="soc-page-header">
-                <h1 className="soc-title">Attacker Analysis & Threat Origins</h1>
-                <p className="soc-subtitle">Aggregated threat activity grouped by verified origin IP address</p>
-              </div>
-
-              <div className="soc-filter-bar">
-                <input
-                  type="text"
-                  className="soc-input"
-                  aria-label="Filter attackers by source IP"
-                  placeholder="Filter origin IP..."
-                  value={attackerSearchIp}
-                  onChange={(e) => setAttackerSearchIp(e.target.value)}
-                />
-              </div>
-
-              <div className="soc-panel">
-                <div className="soc-panel-header">
-                  <span className="soc-panel-title">Attacker Profiles</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    {(operator.role === 'analyst' || operator.role === 'admin') && (
-                      <button
-                        type="button"
-                        onClick={() => { void downloadExport('attackers', 'csv').then(result => { if (result.truncated) window.alert(`Export limited to ${result.rowCount ?? '1000'} rows. The file contains a subset of the records.`); }).catch(error => window.alert(error instanceof Error && error.message.includes('HTTP 413') ? 'Export exceeds the size limit. Use the API with a smaller row limit.' : 'Export failed. Check your connection and permissions.')); }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '3px 8px',
-                          backgroundColor: 'rgba(14, 165, 233, 0.15)',
-                          border: '1px solid rgba(14, 165, 233, 0.4)',
-                          borderRadius: '4px',
-                          color: '#38bdf8',
-                          fontSize: '11px',
-                          textDecoration: 'none',
-                          fontWeight: 600,
-                        }}
-                      >
-                        <Download size={11} />
-                        <span>Export CSV</span>
-                      </button>
-                    )}
-                    <span className="soc-panel-meta">ORIGIN IP AGGREGATION</span>
-                  </div>
-                </div>
-                <div className="soc-table-wrapper">
-                  <table className="soc-table">
-                    <thead>
-                      <tr>
-                        <th>Source IP</th>
-                        <th>Sessions</th>
-                        <th>Login Probes</th>
-                        <th>Total Commands</th>
-                        <th>Total Downloads</th>
-                        <th>Malicious Flags</th>
-                        <th>Max ML Score</th>
-                        <th>First Seen</th>
-                        <th>Last Seen</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {attackers
-                        .filter((att) => !attackerSearchIp || att.source_ip.includes(attackerSearchIp.trim()))
-                        .map((att) => (
-                        <tr key={att.source_ip}>
-                          <td className="mono" style={{ fontWeight: 600 }}>
-                            <button
-                              type="button"
-                              className="session-link"
-                              onClick={() => {
-                                setEventSearchIp(att.source_ip);
-                                setActiveTab('live-events');
-                              }}
-                              title="View live events from this origin IP"
-                            >
-                              {att.source_ip}
-                            </button>
-                          </td>
-                          <td className="mono">{att.session_count}</td>
-                          <td className="mono">{att.total_login_attempts}</td>
-                          <td className="mono">{att.total_commands}</td>
-                          <td className="mono">{att.total_downloads}</td>
-                          <td>
-                            {att.has_malicious ? (
-                              <span className="badge badge-malicious">YES</span>
-                            ) : (
-                              <span className="badge badge-benign">NO</span>
-                            )}
-                          </td>
-                          <td className="mono">{att.max_ml_score !== null ? att.max_ml_score.toFixed(4) : 'N/A'}</td>
-                          <td className="mono" style={{ color: '#94a3b8' }}>{att.first_seen}</td>
-                          <td className="mono" style={{ color: '#94a3b8' }}>{att.last_seen}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
+            <AttackersTableView
+              attackers={attackers}
+              loading={loading}
+              lastSync={lastSync}
+              syncError={syncError}
+              canExport={operator.role === 'analyst' || operator.role === 'admin'}
+              searchIp={attackerSearchIp}
+              onChangeSearchIp={setAttackerSearchIp}
+              onExportCsv={() => {
+                void downloadExport('attackers', 'csv')
+                  .then((result) => {
+                    if (result.truncated) {
+                      window.alert(`Export limited to ${result.rowCount ?? '1000'} rows. The file contains a subset of the records.`);
+                    }
+                  })
+                  .catch((error) =>
+                    window.alert(
+                      error instanceof Error && error.message.includes('HTTP 413')
+                        ? 'Export exceeds the size limit. Use the API with a smaller row limit.'
+                        : 'Export failed. Check your connection and permissions.',
+                    ),
+                  );
+              }}
+              onDrillDownIp={(ip) => {
+                setEventSearchIp(ip);
+                navigateToTab('live-events');
+              }}
+            />
           )}
 
           {/* TAB 5: ATTACK ANALYTICS */}
@@ -1136,16 +722,16 @@ function WorkspaceApp() {
                   </div>
                   <div style={{ width: '100%', height: 210 }}>
                     <ResponsiveContainer width="100%" height="100%">
-                      <ScatterChart margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                        <XAxis type="number" dataKey="duration_sec" name="Duration" stroke="#64748b" fontSize={10} unit="s" />
-                        <YAxis type="number" dataKey="login_attempts" name="Logins" stroke="#64748b" fontSize={10} />
+                      <ScatterChart margin={chartMargin}>
+                        <CartesianGrid stroke={chartPalette.grid} vertical={false} />
+                        <XAxis type="number" dataKey="duration_sec" name="Duration" unit="s" {...chartAxisProps} />
+                        <YAxis type="number" dataKey="login_attempts" name="Logins" {...chartAxisProps} allowDecimals={false} width={36} />
                         <ZAxis type="number" dataKey="commands_count" range={[40, 200]} />
                         <Tooltip
-                          cursor={{ strokeDasharray: '3 3', stroke: '#00D9FF' }}
-                          contentStyle={{ backgroundColor: '#03070B', borderColor: '#00D9FF', borderRadius: 2, fontSize: 11, fontFamily: 'var(--font-mono)' }}
-                          itemStyle={{ color: '#00D9FF' }}
+                          cursor={{ strokeDasharray: '3 3', stroke: 'rgba(148, 163, 184, 0.35)' }}
+                          content={<ChartTooltip />}
                         />
-                        <Scatter name="Sessions" data={sessions} fill="#00D9FF" />
+                        <Scatter name="Sessions" data={sessions} fill={chartPalette.primaryBlue} isAnimationActive={!prefersReduced} animationDuration={350} />
                       </ScatterChart>
                     </ResponsiveContainer>
                   </div>

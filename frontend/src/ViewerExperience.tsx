@@ -78,7 +78,7 @@ interface ViewerProps {
   demoMode?: boolean;
 }
 
-export function ViewerExperience({ overview, sessions, alerts, lastSync, syncError, onRetry, paused, onOpenAnalyst, demoMode = false }: ViewerProps) {
+export function ViewerExperience({ overview, sessions, alerts, lastSync, syncError, onRetry, paused, onOpenAnalyst, demoMode: _demoMode = false }: ViewerProps) {
   const reduced = useReducedMotion();
   const rootRef = useRef<HTMLElement>(null);
   const [stage, setStage] = useState(0);
@@ -194,7 +194,6 @@ export function ViewerExperience({ overview, sessions, alerts, lastSync, syncErr
 
   return (
     <section ref={rootRef} className={'viewer-experience' + (animate ? '' : ' motion-paused') + (presenting ? ' viewer-presenting' : '')} aria-label={presenting ? 'Honeynet presentation' : 'Honeynet project overview'} role={presenting ? 'dialog' : undefined} aria-modal={presenting ? true : undefined}>
-      {demoMode && <div className="demo-mode-banner">DEMO MODE · Synthetic data only</div>}
       {presenting ? (
         <div className="presentation-shell">
           <header className="presentation-header">

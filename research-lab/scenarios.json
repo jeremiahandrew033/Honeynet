@@ -1,0 +1,170 @@
+{
+  "fixture_version": "synthetic-behavior-v1",
+  "disclaimer": "Synthetic scenario assumptions, not independently annotated or real-world ground truth.",
+  "scenarios": [
+    {
+      "session_id": "synthetic-001",
+      "scenario": "connection_only",
+      "event_types": [
+        "cowrie.session.connect"
+      ]
+    },
+    {
+      "session_id": "synthetic-002",
+      "scenario": "ordinary_login",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.success"
+      ]
+    },
+    {
+      "session_id": "synthetic-003",
+      "scenario": "four_mistyped_logins",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.success"
+      ]
+    },
+    {
+      "session_id": "synthetic-004",
+      "scenario": "five_mistyped_logins",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed"
+      ]
+    },
+    {
+      "session_id": "synthetic-005",
+      "scenario": "assumed_repeated_guessing",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed"
+      ]
+    },
+    {
+      "session_id": "synthetic-006",
+      "scenario": "assumed_repeated_guessing_long",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed"
+      ]
+    },
+    {
+      "session_id": "synthetic-007",
+      "scenario": "ordinary_shell_input",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.success",
+        "cowrie.command.input"
+      ]
+    },
+    {
+      "session_id": "synthetic-008",
+      "scenario": "assumed_shell_abuse",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.success",
+        "cowrie.command.input"
+      ]
+    },
+    {
+      "session_id": "synthetic-009",
+      "scenario": "assumed_rejected_shell_abuse",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.success",
+        "cowrie.command.failed"
+      ]
+    },
+    {
+      "session_id": "synthetic-010",
+      "scenario": "ordinary_file_download",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.success",
+        "cowrie.session.file_download"
+      ]
+    },
+    {
+      "session_id": "synthetic-011",
+      "scenario": "assumed_tool_transfer",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.success",
+        "cowrie.session.file_download"
+      ]
+    },
+    {
+      "session_id": "synthetic-012",
+      "scenario": "assumed_failed_tool_transfer",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.success",
+        "cowrie.session.file_download.failed"
+      ]
+    },
+    {
+      "session_id": "synthetic-013",
+      "scenario": "upload_only",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.success",
+        "cowrie.session.file_upload"
+      ]
+    },
+    {
+      "session_id": "synthetic-014",
+      "scenario": "assumed_shell_and_transfer",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.success",
+        "cowrie.command.input",
+        "cowrie.session.file_download"
+      ]
+    },
+    {
+      "session_id": "synthetic-015",
+      "scenario": "assumed_combined_behaviors",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.failed",
+        "cowrie.login.success",
+        "cowrie.command.input",
+        "cowrie.session.file_download.failed"
+      ]
+    },
+    {
+      "session_id": "synthetic-016",
+      "scenario": "no_supported_behavior",
+      "event_types": [
+        "cowrie.session.connect",
+        "cowrie.login.failed",
+        "cowrie.login.success",
+        "cowrie.session.file_upload"
+      ]
+    }
+  ]
+}

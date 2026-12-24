@@ -213,66 +213,60 @@ export const CircularMlGauge: React.FC<{
   unclassified: number;
 }> = ({ benign, suspicious, malicious, unclassified }) => {
   const prefersReduced = useReducedMotion();
+  const [hoveredKey, setHoveredKey] = React.useState<string | null>(null);
   const total = benign + suspicious + malicious + unclassified;
   const safeTotal = Math.max(total, 1);
 
-  const radius = 46;
+  const radius = 44;
   const circumference = 2 * Math.PI * radius;
 
   const segments = [
-    { key: 'MALICIOUS', count: malicious, color: '#FF3158' },
-    { key: 'SUSPICIOUS', count: suspicious, color: '#FFB020' },
-    { key: 'BENIGN', count: benign, color: '#00FF9C' },
-    { key: 'UNCLASSIFIED', count: unclassified, color: '#526B7D' },
+    { key: 'MALICIOUS', count: malicious, color: '#EF4444' },
+    { key: 'SUSPICIOUS', count: suspicious, color: '#F59E0B' },
+    { key: 'BENIGN', count: benign, color: '#22C55E' },
+    { key: 'UNCLASSIFIED', count: unclassified, color: '#7C8DA3' },
   ].filter((s) => s.count > 0);
 
   let cumulativeFraction = 0;
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-      <div style={{ position: 'relative', width: 118, height: 118, flexShrink: 0 }}>
-        <svg width="118" height="118" viewBox="0 0 118 118">
-          {/* Outer HUD reticle ring */}
+    <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
+      <div style={{ position: 'relative', width: 116, height: 116, flexShrink: 0 }}>
+        <svg width="116" height="116" viewBox="0 0 116 116" role="img" aria-label={`Session classifications: ${malicious} malicious, ${suspicious} suspicious, ${benign} benign, ${unclassified} unclassified`}>
           <circle
-            cx="59"
-            cy="59"
-            r="55"
-            fill="none"
-            stroke="rgba(0, 217, 255, 0.18)"
-            strokeWidth="1"
-            strokeDasharray="2 4"
-          />
-          {/* Base track */}
-          <circle
-            cx="59"
-            cy="59"
+            cx="58"
+            cy="58"
             r={radius}
             fill="none"
-            stroke="rgba(0, 217, 255, 0.08)"
-            strokeWidth="8"
+            stroke="rgba(148, 163, 184, 0.12)"
+            strokeWidth="10"
           />
-          {/* Animated data segments */}
           {segments.map((seg) => {
             const frac = seg.count / safeTotal;
-            const dashLength = frac * circumference;
+            const gap = segments.length > 1 ? 2 : 0;
+            const dashLength = Math.max(0, frac * circumference - gap);
             const dashOffset = -cumulativeFraction * circumference;
             cumulativeFraction += frac;
+            const dimmed = hoveredKey !== null && hoveredKey !== seg.key;
 
             return (
               <motion.circle
                 key={seg.key}
-                cx="59"
-                cy="59"
+                cx="58"
+                cy="58"
                 r={radius}
                 fill="none"
                 stroke={seg.color}
-                strokeWidth="8"
+                strokeWidth="10"
                 strokeDasharray={`${dashLength} ${circumference}`}
                 strokeDashoffset={dashOffset}
-                transform="rotate(-90 59 59)"
+                transform="rotate(-90 58 58)"
+                style={{ opacity: dimmed ? 0.35 : 1, transition: 'opacity 150ms ease', cursor: 'pointer' }}
+                onMouseEnter={() => setHoveredKey(seg.key)}
+                onMouseLeave={() => setHoveredKey(null)}
                 initial={prefersReduced ? false : { strokeDasharray: `0 ${circumference}` }}
                 animate={{ strokeDasharray: `${dashLength} ${circumference}` }}
-                transition={{ duration: 0.7, ease: motionTokens.ease.standard }}
+                transition={{ duration: 0.4, ease: motionTokens.ease.standard }}
               />
             );
           })}
@@ -288,33 +282,51 @@ export const CircularMlGauge: React.FC<{
             pointerEvents: 'none',
           }}
         >
-          <span className="mono" style={{ fontSize: '18px', fontWeight: 800, color: '#fff', lineHeight: 1 }}>
+          <span className="mono" style={{ fontSize: '20px', fontWeight: 600, color: 'var(--ds-text-primary, #F1F5F9)', lineHeight: 1 }}>
             {total}
           </span>
-          <span className="mono" style={{ fontSize: '8px', color: '#8CA6B8', letterSpacing: '0.08em', marginTop: '2px' }}>
-            SESSIONS
+          <span style={{ fontSize: '11px', color: 'var(--ds-text-muted, #7C8DA3)', marginTop: '3px' }}>
+            Sessions
           </span>
         </div>
       </div>
 
       {/* Breakdown Legend */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      <div style={{ flex: 1, minWidth: '170px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
         {[
-          { label: 'MALICIOUS', count: malicious, color: '#FF3158' },
-          { label: 'SUSPICIOUS', count: suspicious, color: '#FFB020' },
-          { label: 'BENIGN', count: benign, color: '#00FF9C' },
-          { label: 'UNCLASSIFIED', count: unclassified, color: '#526B7D' },
-        ].map((item) => (
-          <div key={item.label} className="hud-kv-row" style={{ padding: '2px 0' }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: item.color, fontSize: '10px', fontWeight: 700 }}>
-              <span style={{ width: 6, height: 6, background: item.color, display: 'inline-block' }} />
-              {item.label}
-            </span>
-            <span className="mono" style={{ fontSize: '10px', color: '#E6F4FA' }}>
-              {item.count} ({total > 0 ? ((item.count / total) * 100).toFixed(0) : '0'}%)
-            </span>
-          </div>
-        ))}
+          { label: 'MALICIOUS', title: 'Malicious', count: malicious, color: '#EF4444' },
+          { label: 'SUSPICIOUS', title: 'Suspicious', count: suspicious, color: '#F59E0B' },
+          { label: 'BENIGN', title: 'Benign', count: benign, color: '#22C55E' },
+          { label: 'UNCLASSIFIED', title: 'Unclassified', count: unclassified, color: '#7C8DA3' },
+        ].map((item) => {
+          const isHighlighted = hoveredKey === item.label;
+          return (
+            <div
+              key={item.label}
+              onMouseEnter={() => setHoveredKey(item.label)}
+              onMouseLeave={() => setHoveredKey(null)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '4px 6px',
+                borderRadius: '4px',
+                background: isHighlighted ? 'var(--ds-surface-hover, #1C2430)' : 'transparent',
+                transition: 'background-color 150ms ease',
+                cursor: 'default',
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--ds-text-primary, #F1F5F9)', fontSize: '12.5px', fontWeight: 500 }}>
+                <span style={{ width: 8, height: 8, borderRadius: 2, background: item.color, display: 'inline-block' }} />
+                {item.title}
+              </span>
+              <span className="mono" style={{ fontSize: '12.5px', color: 'var(--ds-text-secondary, #94A3B8)' }}>
+                <strong style={{ color: 'var(--ds-text-primary, #F1F5F9)', fontWeight: 600 }}>{item.count}</strong>
+                {total > 0 ? ` (${((item.count / total) * 100).toFixed(0)}%)` : ''}
+              </span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
