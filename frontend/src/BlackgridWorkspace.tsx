@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useRef } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -20,7 +20,8 @@ import { RankedBarChart } from './RankedBarChart';
 import { chartPalette } from './chartTheme';
 import { MetricCard } from './MetricCard';
 import { CopyButton, SearchInput, SeverityBadge } from './TablePrimitives';
-import { formatUtcTimestamp, mlLabelToBadge, sanitizeTelemetryText } from './tableUtils';
+import { eventTime, newestSession, sessionStatus, workspaceTime } from './sessionTelemetry';
+import { mlLabelToBadge, sanitizeTelemetryText } from './tableUtils';
 import { SessionTerminalViewer, type CenterViewTab } from './SessionTerminalViewer';
 import './Dashboard.css';
 import './TechnicalWorkspace.css';
@@ -66,7 +67,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   attackers,
   alerts,
   healthData,
-  sessionDetail,
+  sessionDetail: snapshot,
   onSelectSession,
   onCloseSessionDetail,
   onNavigateTab,
@@ -77,7 +78,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   const [centerTab, setCenterTab] = useState<CenterViewTab>('terminal');
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
-  const [mobilePane, setMobilePane] = useState<'sessions' | 'center' | 'inspector'>('center');
+  const [mobilePane, setMobilePane] = useState<'sessions' | 'center' | 'inspector'>(snapshot ? 'center' : 'sessions');
   const [sessionSearch, setSessionSearch] = useState<string>('');
   const [sessionFilter, setSessionFilter] = useState<'all' | 'active' | 'closed'>('all');
   const [highlightState, setHighlightState] = useState<{ sessionId: string | null; id: number | null }>({
@@ -86,8 +87,13 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   });
   const [showAnalytics, setShowAnalytics] = useState<boolean>(true);
 
+  const sessionDetail = snapshot && {
+    ...snapshot,
+    session: newestSession(snapshot.session, sessions),
+  };
   const sessionId = sessionDetail?.session.session_id ?? null;
-  const inspectorRef = useRef<HTMLElement>(null);
+  const mapping = snapshot?.attack_mapping;
+  const reviewMatches = !mapping?.review || mapping.review.session === sessionId;
   const highlightedEventId = highlightState.sessionId === sessionId ? highlightState.id : null;
 
   const handleSelectSessionLocal = (id: string) => {
@@ -97,6 +103,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   };
 
   const handleSelectEvidence = (rawEventId: number) => {
+    if (!Number.isSafeInteger(rawEventId)) return;
     setCenterTab('terminal');
     setMobilePane('center');
     setHighlightState({ sessionId, id: rawEventId });
@@ -117,11 +124,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   const filteredSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase();
     return [...sessions]
-      .filter((s) => {
-        if (sessionFilter === 'active') return !s.end_time;
-        if (sessionFilter === 'closed') return Boolean(s.end_time);
-        return true;
-      })
+      .filter(s => sessionFilter === 'all' || sessionStatus(s) === sessionFilter)
       .filter((s) => {
         if (!q) return true;
         return (
@@ -195,8 +198,11 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   const initialLoading = !overview && !syncError;
   const pending = syncError ? 'Unavailable' : 'Loading…';
   const metrics = overview?.metrics;
-  const latestEventTime = events[0]?.timestamp ? formatUtcTimestamp(events[0].timestamp) : 'No events recorded';
   const flaggedTotal = metrics ? metrics.malicious_sessions + metrics.suspicious_sessions : null;
+  const lastEvent = useMemo(() => {
+    const times = events.map(event => eventTime(event?.timestamp)).filter(Number.isFinite);
+    return times.length ? workspaceTime(new Date(Math.max(...times)).toISOString()) : null;
+  }, [events]);
   const rows = healthData?.database.details;
   const health = healthData
     ? ([
@@ -213,11 +219,12 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
       ] as const)
     : [];
 
-  const workbenchClass = `tw-workbench${leftCollapsed ? ' no-left' : ''}${rightCollapsed ? ' no-right' : ''}`;
-  const isSelectedActive = sessionDetail ? !sessionDetail.session.end_time : false;
+  const mapExpanded = centerExpanded && centerTab === 'topology';
+  const workbenchClass = `tw-workbench${leftCollapsed || mapExpanded ? ' no-left' : ''}${rightCollapsed || mapExpanded ? ' no-right' : ''}${mapExpanded ? ' map-expanded' : ''}`;
+  const status = sessionDetail && sessionStatus(sessionDetail.session);
 
   return (
-    <div className="tw-shell">
+    <div className="tw-workspace">
       {/* TOP: Investigation Header */}
       <header className="tw-header">
         <div className="tw-header-left">
@@ -227,36 +234,25 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
               <>
                 <span className="tw-session-pill">
                   <span>{sanitizeTelemetryText(sessionDetail.session.session_id)}</span>
-                  <CopyButton value={sessionDetail.session.session_id} label="Copy session ID" />
+                  <CopyButton value={sessionDetail.session.session_id} label="session ID" />
                 </span>
                 <SeverityBadge
-                  variant={isSelectedActive ? 'active' : 'neutral'}
-                  label={isSelectedActive ? 'Active' : 'Closed'}
+                  variant={status === 'active' ? 'active' : 'neutral'}
+                  label={status === 'active' ? 'Active' : status === 'closed' ? 'Closed' : 'Unknown'}
                 />
               </>
             )}
           </div>
-          <p className="tw-subtitle">
-            Session investigation workbench — inspect recorded Cowrie events, rule-supported ATT&amp;CK candidates, and evidence links.
-          </p>
         </div>
-
         <div className="tw-header-right">
-          <div className="tw-status-strip" role="status" aria-live="polite">
-            <div className="tw-status-item">
-              <span className="tw-status-label">Last UI refresh</span>
-              <span className={`tw-status-val ${syncError ? 'stale' : ''}`}>{lastSync || 'Pending'}</span>
-            </div>
-            <div className="tw-status-item">
-              <span className="tw-status-label">Latest recorded event</span>
-              <span className="tw-status-val">{latestEventTime}</span>
-            </div>
-            <div className="tw-status-item">
-              <span className="tw-status-label">Stream</span>
-              <span className={`tw-status-val ${syncError ? 'stale' : isLivePaused ? '' : 'ok'}`}>
-                {syncError ? 'Stale' : isLivePaused ? 'Paused' : 'Live'}
+          <div className="tw-status-strip">
+            <div>
+              <span className={`tw-status-val ${syncError ? 'stale' : ''}`}>
+                {syncError ? 'Sync interrupted' : isLivePaused ? 'Paused' : lastSync ? 'Last sync' : 'Waiting for telemetry'}
               </span>
+              {lastSync && <time className="tw-status-val"> {lastSync}</time>}
             </div>
+            {lastEvent && <span className="tw-last-event">Latest event · {lastEvent}</span>}
           </div>
 
           <div className="tw-header-actions">
@@ -273,7 +269,8 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
               type="button"
               className="tw-icon-btn tw-desktop-only"
               onClick={() => setLeftCollapsed((v) => !v)}
-              aria-pressed={!leftCollapsed}
+              disabled={mapExpanded}
+              aria-pressed={!mapExpanded && !leftCollapsed}
               title={leftCollapsed ? 'Show Session Explorer' : 'Collapse Session Explorer'}
             >
               {leftCollapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}
@@ -283,7 +280,8 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
               type="button"
               className="tw-icon-btn tw-desktop-only"
               onClick={() => setRightCollapsed((v) => !v)}
-              aria-pressed={!rightCollapsed}
+              disabled={mapExpanded}
+              aria-pressed={!mapExpanded && !rightCollapsed}
               title={rightCollapsed ? 'Show Intelligence Inspector' : 'Collapse Intelligence Inspector'}
             >
               {rightCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
@@ -298,13 +296,15 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
         <button
           type="button"
           className={`tw-mobile-tab ${mobilePane === 'sessions' ? 'active' : ''}`}
+          aria-pressed={mobilePane === 'sessions'}
           onClick={() => setMobilePane('sessions')}
         >
-          Sessions ({filteredSessions.length})
+          Sessions
         </button>
         <button
           type="button"
           className={`tw-mobile-tab ${mobilePane === 'center' ? 'active' : ''}`}
+          aria-pressed={mobilePane === 'center'}
           onClick={() => setMobilePane('center')}
         >
           Investigation
@@ -312,6 +312,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
         <button
           type="button"
           className={`tw-mobile-tab ${mobilePane === 'inspector' ? 'active' : ''}`}
+          aria-pressed={mobilePane === 'inspector'}
           onClick={() => setMobilePane('inspector')}
         >
           Inspector
@@ -321,90 +322,93 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
       {/* 3-Column Multi-Panel Investigation Workbench */}
       <div className={workbenchClass}>
         {/* LEFT: Session Explorer */}
-        {!leftCollapsed && (
-          <aside
-            className={`tw-pane ${mobilePane !== 'sessions' ? 'mobile-hidden' : ''}`}
-            aria-label="Session Explorer"
-          >
-            <div className="tw-pane-head">
-              <h2 className="tw-pane-title">Session Explorer</h2>
-              <span className="tw-pane-count">{filteredSessions.length}</span>
-            </div>
+        <aside
+          className={`tw-pane tw-explorer ${mobilePane !== 'sessions' ? 'mobile-hidden' : ''}`}
+          aria-label="Session Explorer"
+        >
+          <div className="tw-pane-head">
+            <h2 className="tw-pane-title">Session Explorer</h2>
+            <span className="tw-pane-count">{filteredSessions.length}</span>
+          </div>
 
-            <div className="tw-explorer-controls">
-              <SearchInput
-                value={sessionSearch}
-                onChange={setSessionSearch}
-                placeholder="Search IP, ID, sensor…"
-                ariaLabel="Search sessions"
-              />
-              <div className="tw-filter-pills" role="group" aria-label="Filter sessions by status">
-                {(['all', 'active', 'closed'] as const).map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={`tw-filter-pill ${sessionFilter === f ? 'active' : ''}`}
-                    aria-pressed={sessionFilter === f}
-                    onClick={() => setSessionFilter(f)}
-                  >
-                    {f === 'all' ? 'All' : f === 'active' ? 'Active' : 'Closed'}
-                  </button>
-                ))}
-              </div>
+          <div className="tw-explorer-controls">
+            <SearchInput
+              value={sessionSearch}
+              onChange={setSessionSearch}
+              placeholder="Search IP, ID, sensor…"
+              ariaLabel="Search sessions"
+            />
+            <div className="tw-filter-pills" role="group" aria-label="Filter sessions by status">
+              {(['all', 'active', 'closed'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`tw-filter-pill ${sessionFilter === f ? 'active' : ''}`}
+                  aria-pressed={sessionFilter === f}
+                  onClick={() => setSessionFilter(f)}
+                >
+                  {f === 'all' ? 'All' : f === 'active' ? 'Active' : 'Closed'}
+                </button>
+              ))}
             </div>
+          </div>
 
-            <div className="tw-session-list">
-              {filteredSessions.map((s) => {
-                const active = !s.end_time;
-                const selected = sessionId === s.session_id;
-                return (
-                  <button
-                    key={s.session_id}
-                    type="button"
-                    className="tw-session-item"
-                    aria-pressed={selected}
-                    onClick={() => handleSelectSessionLocal(s.session_id)}
-                  >
-                    <div className="tw-session-item-top">
-                      <span className="tw-session-ip">
-                        <span
-                          className={`tw-live-dot ${active ? 'active' : ''}`}
-                          title={active ? 'Active session' : 'Closed session'}
-                        />
-                        {sanitizeTelemetryText(s.source_ip, 'Unknown IP')}
-                      </span>
-                      <SeverityBadge
-                        variant={mlLabelToBadge(s.predicted_label)}
-                        label={s.predicted_label || 'UNCLASS.'}
+          <div className="tw-session-list">
+            {filteredSessions.map((s) => {
+              const lifecycle = sessionStatus(s);
+              const active = lifecycle === 'active';
+              const selected = sessionId === s.session_id;
+              return (
+                <button
+                  key={s.session_id}
+                  type="button"
+                  className="tw-session-item"
+                  aria-pressed={selected}
+                  onClick={() => handleSelectSessionLocal(s.session_id)}
+                >
+                  <div className="tw-session-item-top">
+                    <span className="tw-session-ip">
+                      <span
+                        className={`tw-live-dot ${active ? 'active' : ''}`}
+                        role="img" aria-label={lifecycle} title={lifecycle}
                       />
-                    </div>
-                    <div className="tw-session-id">{sanitizeTelemetryText(s.session_id)}</div>
-                    <div className="tw-session-meta">
-                      <span>{s.commands_count} cmd · {s.login_attempts} auth</span>
-                      <span>{s.start_time ? s.start_time.slice(11, 19) : '—'}</span>
-                    </div>
-                  </button>
-                );
-              })}
-              {filteredSessions.length === 0 && (
-                <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12, color: 'var(--ds-text-muted, #7C8DA3)' }}>
-                  {sessions.length ? 'No sessions match current filters.' : overview ? 'No sessions recorded yet.' : pending}
-                </div>
-              )}
-            </div>
-          </aside>
-        )}
+                      {sanitizeTelemetryText(s.source_ip, 'Unknown IP')}
+                    </span>
+                    <SeverityBadge
+                      variant={mlLabelToBadge(s.predicted_label)}
+                      label={s.predicted_label || 'UNCLASS.'}
+                    />
+                  </div>
+                  <div className="tw-session-id">{sanitizeTelemetryText(s.session_id)}</div>
+                  <div className="tw-session-meta">
+                    <span>{s.commands_count} cmd · {s.login_attempts} auth</span>
+                    <span>{workspaceTime(s.start_time).slice(-12)}</span>
+                  </div>
+                </button>
+              );
+            })}
+            {filteredSessions.length === 0 && (
+              <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12, color: 'var(--ds-text-muted, #7C8DA3)' }}>
+                {sessions.length ? 'No sessions match current filters.' : overview ? 'No sessions recorded yet.' : pending}
+              </div>
+            )}
+          </div>
+        </aside>
 
         {/* CENTER: Primary Investigation Area */}
         <SessionTerminalViewer
+          key={sessionId}
           className={mobilePane !== 'center' ? 'mobile-hidden' : ''}
           sessionDetail={sessionDetail}
           sessions={sessions}
           globalEvents={events}
           onSelectSession={handleSelectSessionLocal}
           activeTab={centerTab}
-          onChangeTab={setCenterTab}
-          highlightedEventId={highlightedEventId}
+          onChangeTab={(tab) => {
+            setCenterTab(tab);
+            setCenterExpanded(false);
+          }}
+          evidence={highlightedEventId === null ? null : highlightState}
           onClearHighlight={() => setHighlightState({ sessionId: null, id: null })}
           centerExpanded={centerExpanded}
           onToggleExpand={() => setCenterExpanded((v) => !v)}
@@ -413,138 +417,143 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
         />
 
         {/* RIGHT: Intelligence Inspector */}
-        {!rightCollapsed && (
-          <aside
-            ref={inspectorRef}
-            tabIndex={-1}
-            className={`tw-pane ${mobilePane !== 'inspector' ? 'mobile-hidden' : ''}`}
-            aria-label="Intelligence Inspector"
-          >
-            <div className="tw-pane-head">
-              <h2 className="tw-pane-title">
-                <Terminal size={13} />
-                <span>Intelligence Inspector</span>
-              </h2>
-              {sessionDetail && (
-                <button
-                  type="button"
-                  className="tw-icon-btn"
-                  style={{ height: 24, padding: '0 6px' }}
-                  onClick={onCloseSessionDetail}
-                  aria-label="Close selected session"
-                  title="Clear selection"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-
-            {!sessionDetail ? (
-              <div className="tw-empty" style={{ minHeight: 260 }}>
-                <p className="tw-empty-title">Inspector idle</p>
-                <p className="tw-empty-sub">
-                  Select a session to view metadata, classification score, manual review flags, and ATT&amp;CK evidence.
-                </p>
-              </div>
-            ) : (
-              <div className="tw-inspector-body">
-                <div className="tw-kv-group">
-                  <h3 className="tw-section-label">Session Metadata</h3>
-                  <div className="tw-kv-row">
-                    <span>Session ID</span>
-                    <span className="tw-kv-val mono">
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {sanitizeTelemetryText(sessionDetail.session.session_id)}
-                      </span>
-                      <CopyButton value={sessionDetail.session.session_id} label="Copy session ID" />
-                    </span>
-                  </div>
-                  <div className="tw-kv-row">
-                    <span>Source IP</span>
-                    <span className="tw-kv-val mono">
-                      {sanitizeTelemetryText(sessionDetail.session.source_ip)}:{sessionDetail.session.source_port}
-                      <CopyButton value={sessionDetail.session.source_ip} label="Copy source IP" />
-                    </span>
-                  </div>
-                  <div className="tw-kv-row">
-                    <span>Sensor / Proto</span>
-                    <span className="tw-kv-val mono">
-                      {sanitizeTelemetryText(sessionDetail.session.sensor)} / {sanitizeTelemetryText(sessionDetail.session.protocol)}
-                    </span>
-                  </div>
-                  <div className="tw-kv-row">
-                    <span>Start</span>
-                    <span className="tw-kv-val mono">{formatUtcTimestamp(sessionDetail.session.start_time)}</span>
-                  </div>
-                  <div className="tw-kv-row">
-                    <span>End</span>
-                    <span className="tw-kv-val mono">
-                      {sessionDetail.session.end_time ? formatUtcTimestamp(sessionDetail.session.end_time) : 'Active'}
-                    </span>
-                  </div>
-                  <div className="tw-kv-row">
-                    <span>Duration</span>
-                    <span className="tw-kv-val mono">{sessionDetail.session.duration_sec.toFixed(1)}s</span>
-                  </div>
-                  <div className="tw-kv-row">
-                    <span>Counts</span>
-                    <span className="tw-kv-val mono">
-                      {sessionDetail.session.commands_count} cmd · {sessionDetail.session.login_attempts} auth · {sessionDetail.session.downloads_count} dl
-                    </span>
-                  </div>
-                </div>
-
-                <div className="tw-kv-group">
-                  <h3 className="tw-section-label">Classification</h3>
-                  <div className="tw-kv-row">
-                    <span>Label</span>
-                    <SeverityBadge
-                      variant={mlLabelToBadge(sessionDetail.session.predicted_label)}
-                      label={
-                        (sessionDetail.session.predicted_label || 'UNCLASSIFIED') +
-                        (sessionDetail.session.ml_review_required === 1 ? ' · REVIEW' : '')
-                      }
-                    />
-                  </div>
-                  <div className="tw-kv-row">
-                    <span>ML Score (uncal.)</span>
-                    <span className="tw-kv-val mono">
-                      {sessionDetail.session.ml_score !== null ? sessionDetail.session.ml_score.toFixed(4) : 'N/A'}
-                    </span>
-                  </div>
-                  <div className="tw-kv-row">
-                    <span>Indicators</span>
-                    <span className="tw-kv-val" style={{ whiteSpace: 'normal', textAlign: 'right' }}>
-                      {[
-                        sessionDetail.session.has_root_attempt && 'Root attempt',
-                        sessionDetail.session.has_recon_command && 'Reconnaissance',
-                        sessionDetail.session.has_suspicious_tool && 'Suspicious tool',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || 'None flagged'}
-                    </span>
-                  </div>
-                  {sessionDetail.session.ml_review_required === 1 && (
-                    <div role="status" className="tw-review-warning">
-                      Manual review required: {sanitizeTelemetryText(sessionDetail.session.ml_review_reasons, 'Model abstained.')}
-                    </div>
-                  )}
-                </div>
-
-                <AttackMappingPanel
-                  key={sessionDetail.session.session_id}
-                  mapping={sessionDetail.attack_mapping}
-                  onSelectEvidence={handleSelectEvidence}
-                  activeEvidenceId={highlightedEventId}
-                />
-              </div>
+        <aside
+          tabIndex={-1}
+          className={`tw-pane tw-inspector ${mobilePane !== 'inspector' ? 'mobile-hidden' : ''}`}
+          aria-label="Intelligence Inspector"
+        >
+          <div className="tw-pane-head">
+            <h2 className="tw-pane-title">
+              <Terminal size={13} />
+              <span>Intelligence Inspector</span>
+            </h2>
+            {sessionDetail && (
+              <button
+                type="button"
+                className="tw-icon-btn"
+                style={{ height: 24, padding: '0 6px' }}
+                onClick={onCloseSessionDetail}
+                aria-label="Close selected session"
+                title="Clear selection"
+              >
+                <X size={13} />
+              </button>
             )}
-          </aside>
-        )}
+          </div>
+
+          {!sessionDetail ? (
+            <div className="tw-empty" style={{ minHeight: 260 }}>
+              <p className="tw-empty-title">Inspector idle</p>
+              <p className="tw-empty-sub">
+                Select a session to view metadata, classification score, manual review flags, and ATT&amp;CK evidence.
+              </p>
+            </div>
+          ) : (
+            <div className="tw-inspector-body" key={sessionId}>
+              <div className="tw-kv-group">
+                <h3 className="tw-section-label">Session Metadata</h3>
+                <div className="tw-kv-row">
+                  <span>Session ID</span>
+                  <span className="tw-kv-val mono">
+                    <span className="tw-wrap-id">
+                      {sanitizeTelemetryText(sessionDetail.session.session_id)}
+                    </span>
+                    <CopyButton value={sessionDetail.session.session_id} label="session ID" />
+                  </span>
+                </div>
+                <div className="tw-kv-row">
+                  <span>Source IP</span>
+                  <span className="tw-kv-val mono">
+                    {sanitizeTelemetryText(sessionDetail.session.source_ip)}:{sessionDetail.session.source_port}
+                    <CopyButton value={sessionDetail.session.source_ip} label="source IP" />
+                  </span>
+                </div>
+                <div className="tw-kv-row">
+                  <span>Sensor / Proto</span>
+                  <span className="tw-kv-val mono">
+                    {sanitizeTelemetryText(sessionDetail.session.sensor)} / {sanitizeTelemetryText(sessionDetail.session.protocol)}
+                  </span>
+                </div>
+                <div className="tw-kv-row">
+                  <span>Start</span>
+                  <span className="tw-kv-val mono">{workspaceTime(sessionDetail.session.start_time)}</span>
+                </div>
+                <div className="tw-kv-row">
+                  <span>End</span>
+                  <span className="tw-kv-val mono">
+                    {sessionDetail.session.end_time ? workspaceTime(sessionDetail.session.end_time) : status === 'active' ? 'Active' : '—'}
+                  </span>
+                </div>
+                <div className="tw-kv-row">
+                  <span>Duration</span>
+                  <span className="tw-kv-val mono">{Number.isFinite(sessionDetail.session.duration_sec) ? sessionDetail.session.duration_sec.toFixed(1) + 's' : '—'}</span>
+                </div>
+                <div className="tw-kv-row">
+                  <span>Counts</span>
+                  <span className="tw-kv-val mono">
+                    {sessionDetail.session.commands_count} cmd · {sessionDetail.session.login_attempts} auth · {sessionDetail.session.downloads_count} dl
+                  </span>
+                </div>
+              </div>
+
+              <div className="tw-kv-group">
+                <h3 className="tw-section-label">Classification</h3>
+                <div className="tw-kv-row">
+                  <span>Label</span>
+                  <SeverityBadge
+                    variant={mlLabelToBadge(sessionDetail.session.predicted_label)}
+                    label={
+                      (sessionDetail.session.predicted_label || 'UNCLASSIFIED') +
+                      (sessionDetail.session.ml_review_required === 1 ? ' · REVIEW' : '')
+                    }
+                  />
+                </div>
+                <div className="tw-kv-row">
+                  <span>ML Score (uncal.)</span>
+                  <span className="tw-kv-val mono">
+                    {sessionDetail.session.ml_score != null && Number.isFinite(sessionDetail.session.ml_score) ? sessionDetail.session.ml_score.toFixed(4) : 'N/A'}
+                  </span>
+                </div>
+                <div className="tw-kv-row">
+                  <span>Indicators</span>
+                  <span className="tw-kv-val" style={{ whiteSpace: 'normal', textAlign: 'right' }}>
+                    {[
+                      sessionDetail.session.has_root_attempt && 'Root attempt',
+                      sessionDetail.session.has_recon_command && 'Reconnaissance',
+                      sessionDetail.session.has_suspicious_tool && 'Suspicious tool',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'None flagged'}
+                  </span>
+                </div>
+                {sessionDetail.session.ml_review_required === 1 && (
+                  <div role="status" className="tw-review-warning">
+                    Manual review required: {sanitizeTelemetryText(sessionDetail.session.ml_review_reasons, 'Model abstained.')}
+                  </div>
+                )}
+              </div>
+
+              {mapping && reviewMatches && (
+                <div className="tw-snapshot">
+                  <span>ATT&amp;CK findings reflect the evidence at selection.</span>
+                  <button type="button" className="tw-icon-btn" onClick={() => handleSelectSessionLocal(sessionDetail.session.session_id)}>
+                    Reload session
+                  </button>
+                </div>
+              )}
+              <AttackMappingPanel
+                key={sessionDetail.session.session_id}
+                mapping={reviewMatches ? mapping : undefined}
+                onSelectEvidence={handleSelectEvidence}
+                activeEvidenceId={highlightedEventId}
+              />
+            </div>
+          )}
+        </aside>
       </div>
 
       {/* Supporting Operational Metrics, Charts & Diagnostics (Preserved from Phases 4 & 5) */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4 }}>
+      <div className="tw-summary-heading">
         <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ds-text-secondary, #94A3B8)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
           Operational Telemetry &amp; Diagnostics
         </span>
