@@ -107,6 +107,13 @@ export interface MLPerformanceData {
 }
 
 export interface SystemHealthData {
+  live_lab?: {
+    state: 'monitor_starting' | 'monitor_stale' | 'monitor_error' | 'no_heartbeat' |
+      'no_log' | 'waiting' | 'invalid_time' | 'quiet' | 'recent';
+    monitor: 'starting' | 'running' | 'stale' | 'error';
+    event_at: string | null;
+    ingested_at: string | null;
+  };
   database: {
     status: string;
     component: string;

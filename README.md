@@ -61,6 +61,8 @@ Honeynet is an enterprise-grade Security Operations Center (SOC) intelligence an
 
 ## Quickstart
 
+**Live Lab** runs the dashboard and incremental monitor in an isolated workspace without demo sessions. On Windows, run `.\start-honeynet.cmd --live-lab` after installing dependencies. Follow the [Live Lab guide](docs/isolated-lab-acceptance.md) for the first login, separate Cowrie startup, local connection check and shutdown.
+
 ### 1. Provision Local Operators
 No default operational passwords or pre-seeded `analyst` user are shipped in `data/auth/auth.db`. Provision only the accounts you need (never commit credentials):
 ```powershell

@@ -109,6 +109,57 @@ def ready(url, processes, demo=None):
         time.sleep(.5)
     raise RuntimeError("Service readiness failed.")
 
+def check_lab(browser, env, directory, processes, password, base_url):
+    """Use a separate, disposable store and a fixture log. No Docker required."""
+    factor = pyotp.random_base32()
+    lab_env = dict(env, HONEYNET_LAB_RUN="browser-test", HONEYNET_COMBINED="0",
+                   HONEYNET_AUTH_DB_PATH=str(directory / "lab-auth.db"),
+                   HONEYPOT_DB_PATH=str(directory / "lab.db"),
+                   COWRIE_LOG_PATH=str(directory / "lab.json"))
+    subprocess.run([sys.executable, "-c", """
+import os
+from database import init_runtime
+from src.auth import create_operator
+init_runtime()
+create_operator('lab_analyst', os.environ['LAB_TEST_PASSWORD'], role='analyst',
+                totp_secret=os.environ['LAB_TEST_FACTOR'])
+"""], env=dict(lab_env, LAB_TEST_PASSWORD=password, LAB_TEST_FACTOR=factor),
+                   cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    for args in (["uvicorn", "src.api:app", "--host", "127.0.0.1", "--port", "8001"],
+                 ["src.monitor", "--daemon", "--incremental"]):
+        processes.append(subprocess.Popen([sys.executable, "-m", *args], env=lab_env, cwd=ROOT))
+    ready(base_url + "/api/health", processes, False)
+    context = browser.new_context(viewport={"width": 1366, "height": 768}, reduced_motion="reduce")
+    page = context.new_page()
+    page.goto(base_url + "/workspace.html")
+    expect(page.get_by_role("heading", name="Welcome back")).to_be_visible()
+    expect(page.get_by_role("button", name="Fill Analyst credentials")).to_have_count(0)
+    page.get_by_label("Username", exact=True).fill("lab_analyst")
+    page.get_by_label("Password", exact=True).fill(password)
+    page.get_by_role("button", name="Sign in", exact=True).click()
+    page.get_by_label("Authenticator code", exact=True).fill(pyotp.TOTP(factor).now())
+    page.get_by_role("button", name="Sign in", exact=True).click()
+    strip = page.get_by_role("button", name="Live Lab")
+    expect(strip).to_contain_text("No current sensor heartbeat", timeout=30000)
+    strip.click()
+    panel = page.get_by_role("region", name="Live Lab diagnostics")
+    expect(panel).to_be_visible()
+    # A real monitor consumes this explicitly synthetic, historical record.
+    (directory / "sensor-heartbeat.json").write_text(json.dumps(
+        {"schema": 1, "listener": True, "timestamp": time.time()}), encoding="utf-8")
+    Path(lab_env["COWRIE_LOG_PATH"]).write_text(json.dumps({
+        "timestamp": "2001-01-01T00:00:00Z", "session": "browser-lab-fixture",
+        "eventid": "cowrie.session.connect", "sensor": "SYNTHETIC CI", "src_ip": "192.0.2.8"
+    }) + "\n", encoding="utf-8")
+    expect(panel).to_contain_text("Quiet or historical", timeout=30000)
+    expect(panel).to_contain_text("2001-01-01 00:00:00")
+    page.screenshot(path=str(OUTPUT / "lab-fixture.png"))
+    page.get_by_role("button", name="Threat Monitoring", exact=True).click()
+    expect(page.get_by_text("192.0.2.8", exact=True).first).to_be_visible(timeout=15000)
+    expect(page.get_by_text("192.0.2.1", exact=True)).to_have_count(0)
+    context.close()
+
+
 def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="honeynet-browser-test-") as runtime:
@@ -343,7 +394,8 @@ finally:
                 # Do not weaken or mock production throttling.
                 processes[0].terminate()
                 processes[0].wait(timeout=15)
-                processes.append(subprocess.Popen([sys.executable, '-m', 'uvicorn', 'src.api:app', '--host', '127.0.0.1', '--port', '8001'], cwd=ROOT, env=env))
+                preview_api = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'src.api:app', '--host', '127.0.0.1', '--port', '8001'], cwd=ROOT, env=env)
+                processes.append(preview_api)
                 processes = [p for p in processes if p.poll() is None]
                 # Verify the built bundle under the production policy, not dev HMR.
                 preview_command = ["npm.cmd" if os.name == "nt" else "npm", "run", "preview", "--", "--host", "127.0.0.1", "--port", "4173", "--strictPort"]
@@ -388,6 +440,10 @@ finally:
                 page.reload()
                 expect(page.get_by_role("heading", name="Welcome back")).to_be_visible(timeout=30000)
                 context.close()
+                preview_api.terminate()
+                preview_api.wait(timeout=15)
+                processes.remove(preview_api)
+                check_lab(browser, env, Path(runtime), processes, password, preview_url)
                 browser.close()
             print("Browser smoke and production CSP checks completed; inspect screenshot artifacts for visual acceptance.")
         finally:

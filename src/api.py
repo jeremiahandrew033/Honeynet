@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from config import DB_PATH, MODEL_PATH, DEMO_MODE, DEMO_USERNAMES
 from src.demo_data import demo_accounts
+from src.live_lab import current_run
 from database import get_connection, init_db, auth_db_path, init_auth_db
 from src.auth import (
     authenticate_operator,
@@ -337,6 +338,7 @@ def api_health() -> Dict[str, Any]:
         "database_status": "Database online" if online else "Database unavailable",
         "read_only": True,
         "demo_mode": DEMO_MODE,
+        **({"live_lab": True} if current_run() else {}),
         "registration_enabled": registration_enabled(),
         "demo_accounts": demo_accounts() if DEMO_MODE else [],
     }

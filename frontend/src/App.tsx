@@ -1,3 +1,4 @@
+import { LiveLab } from './LiveLab';
 import { SessionInspector, type Inspection } from './SessionInspector';
 import { Intelligence, SensorStatus } from './Intelligence';
 import { LiveEventsView } from './LiveEventsView';
@@ -261,7 +262,7 @@ function WorkspaceApp() {
   }, [operator, isLivePaused, securityOpen]);
 
   const technicalView = activeTab === 'overview' || commandCenterMode;
-  const pollIntervalMs = technicalView ? 1000 : 8000;
+  const pollIntervalMs = technicalView ? 1000 : healthData?.live_lab ? 3000 : 8000;
   useEffect(() => {
     if (!operator || accountRestricted(operator) || isLivePaused || securityOpen) return;
     const intervalId = setInterval(() => {
@@ -418,6 +419,8 @@ function WorkspaceApp() {
       {/* Main Content Area */}
       <main className="soc-main">
         {demoMode && <DemoBanner />}
+        {!demoMode && healthData?.live_lab && <LiveLab health={healthData} paused={isLivePaused} failed={syncError}
+          onOpen={() => navigateToTab('system-health')} />}
         {/* Top Navigation Bar (56px) */}
         <header className="soc-header">
           <div className="soc-header-left">
@@ -445,10 +448,10 @@ function WorkspaceApp() {
               <span>DB: {healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : '…'}</span>
             </span>
             <span className={`soc-tag ${logOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
-              <span>LOG: {healthData ? (logOnline ? 'ACTIVE' : 'OFFLINE') : '…'}</span>
+              <span>LOG: {healthData ? (logOnline ? 'READABLE' : 'OFFLINE') : '…'}</span>
             </span>
             <span className={`soc-tag ${mlOnline ? 'soc-tag-success' : 'soc-tag-warning'}`}>
-              <span>ML: {healthData ? (mlOnline ? 'LOADED' : 'UNLOADED') : '…'}</span>
+              <span>ML: {healthData ? (mlOnline ? 'VERIFIED' : 'UNAVAILABLE') : '…'}</span>
             </span>
             <UtcClock />
             <button type="button" className="soc-cmd-btn" onClick={() => setCmdOpen(true)} aria-label="Open command palette">
@@ -813,6 +816,7 @@ function WorkspaceApp() {
                 <p className="soc-subtitle">Safe diagnostic inspection of storage, security key availability, model files, and ingestion state</p>
               </div>
 
+              {!demoMode && healthData?.live_lab && <LiveLab health={healthData} paused={isLivePaused} failed={syncError} />}
               {healthData && (
                 <>
                   <div className="soc-kpi-grid">

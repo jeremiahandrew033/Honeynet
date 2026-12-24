@@ -20,7 +20,7 @@ const states: Record<string, string> = {
 export function SensorStatus({ health }: { health: SystemHealthData | null }) {
   if (!health) return <p>Sensor diagnostics unavailable.</p>;
   const age = health.ingestion.age_seconds;
-  const stale = age != null && age >= 900;
+  const stale = !health.live_lab && age != null && age >= 900;
   const elapsed = age == null ? 'No recorded checkpoint' : age < 0 ? 'Check server clock' :
     age < 60 ? 'Updated within the last minute' :
     age < 3600 ? `${Math.floor(age / 60)} min ago` :
@@ -30,6 +30,7 @@ export function SensorStatus({ health }: { health: SystemHealthData | null }) {
     <div>{health.container.note}</div>
     <div>Ingestion checkpoint · <strong className={stale || age == null || age < 0 ? 'signal-warn' : 'signal-ok'}>{stale ? 'Stale · ' : ''}{elapsed}</strong></div>
     {health.ingestion.last_synced && <div className="mono">{health.ingestion.last_synced} UTC</div>}
+    {health.live_lab && <div>Monitor · {health.live_lab.monitor}. A quiet log can leave the checkpoint unchanged.</div>}
     {stale && <div>No checkpoint update for at least 15 minutes. Check for new Cowrie events and verify the monitor is running.</div>}
   </div>;
 }

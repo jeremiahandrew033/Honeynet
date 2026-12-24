@@ -31,10 +31,10 @@ def main():
                  HONEYPOT_DATA_DIR=directory,HONEYPOT_LOGS_DIR=directory,
                  HONEYPOT_MODEL_PATH=str(Path(directory)/"model.joblib"),
                  HONEYPOT_HMAC_KEY_PATH=str(Path(directory)/"key"),COWRIE_LOG_PATH=str(Path(directory)/"log.json"))
-        for mode in ([],["--normal-only"]):
+        for mode in ([],["--normal-only"],["--live-lab"]):
             subprocess.run([sys.executable,"start.py","--check",*mode],cwd=ROOT,env=env,timeout=150,check=True)
             wait_ports_free((5173,8001,8003))
-    print("Combined and normal-only launcher readiness and port cleanup verified.")
+    print("Combined, normal-only and Live Lab launcher readiness and port cleanup verified.")
 
 if __name__=="__main__":
     main()

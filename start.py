@@ -4,12 +4,16 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
+import tempfile
 import socket
 import subprocess
 import sys
 import time
 from urllib.request import urlopen
 import webbrowser
+
+from src.live_lab import lab_environment, wait_for_monitor
 
 ROOT = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
@@ -49,14 +53,16 @@ def main():
     parser = argparse.ArgumentParser(description="Start Honeynet locally")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="Legacy standalone synthetic demo")
+    mode.add_argument("--live-lab", action="store_true", help="Isolated Cowrie telemetry, monitor, API and dashboard")
     mode.add_argument("--normal-only", action="store_true", help="Disable demonstration access")
     parser.add_argument("--check", action="store_true", help="Start services, verify readiness, then stop without opening a browser")
     args = parser.parse_args()
     demo = args.demo
-    combined = not demo and not args.normal_only
+    combined = not demo and not args.normal_only and not args.live_lab
     api_port, ui_port = (8003, 5175) if demo else (8001, 5173)
     api_url, ui_url = f"http://{HOST}:{api_port}", f"http://{HOST}:{ui_port}"
     env = os.environ.copy()
+    env.pop("HONEYNET_LAB_RUN", None)
     env["HONEYNET_DEMO"] = "1" if demo else "0"
     env["HONEYNET_COMBINED"] = "1" if combined else "0"
     npm = "npm.cmd" if os.name == "nt" else "npm"
@@ -71,12 +77,23 @@ def main():
             print(f"Port {port} is in use. Stop the existing service and retry.")
             return 1
     children = []
+    scratch = tempfile.TemporaryDirectory(prefix="honeynet-lab-check-") if args.live_lab and args.check else None
     try:
+        if args.live_lab:
+            env = lab_environment(scratch.name if scratch else ROOT, env)
         if not demo:
-            result = subprocess.run([sys.executable, "-c", "from database import init_runtime; init_runtime()"], cwd=ROOT, env=env)
+            initialize = ("from src.live_lab import bootstrap; bootstrap()" if args.live_lab and not args.check
+                          else "from database import init_runtime; init_runtime()")
+            result = subprocess.run([sys.executable, "-c", initialize], cwd=ROOT, env=env)
             if result.returncode != 0:
                 raise RuntimeError("Database initialization or backup failed; operational startup refused.")
         process_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        if args.live_lab:
+            monitor = subprocess.Popen([sys.executable, "-m", "src.monitor", "--daemon", "--incremental"],
+                                       cwd=ROOT, env=env, **process_options)
+            children.append(monitor)
+            wait_for_monitor(env, monitor)
+            print("Live Lab monitor ready. Cowrie is managed separately. Check System Health for sensor status.")
         backend = [sys.executable, "-m", "src.demo_server"] if demo else [sys.executable, "-m", "uvicorn", "src.api:app", "--host", HOST, "--port", str(api_port), "--reload"]
         frontend = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", f"npm run dev -- --host {HOST} --port {ui_port} --strictPort"] if os.name == "nt" else [npm, "run", "dev", "--", "--host", HOST, "--port", str(ui_port), "--strictPort"]
         children.append(subprocess.Popen(backend, cwd=ROOT, env=env, **process_options))
@@ -88,18 +105,18 @@ def main():
         if combined:
             wait_ready(ui_url + "/demo-api/health", children, health=True, demo=True)
         wait_ready(ui_url, children)
-        print(f"Honeynet {'DEMO (synthetic data)' if demo else 'local combined mode' if combined else 'normal mode'} is responding. Open {ui_url}.")
-        print("Press Ctrl+C to stop both services. Cowrie collection is managed separately.")
+        print(f"Honeynet {'DEMO (synthetic data)' if demo else 'local combined mode' if combined else 'Live Lab' if args.live_lab else 'normal mode'} is responding. Open {ui_url}.")
+        print("Press Ctrl+C to stop the launcher services. Cowrie collection is managed separately.")
         if args.check:
             return 0
-        webbrowser.open(ui_url + ('/workspace.html' if demo else '/'))
+        webbrowser.open(ui_url + ('/workspace.html' if demo or args.live_lab else '/'))
         while all(proc.poll() is None for proc in children):
             time.sleep(0.5)
         raise RuntimeError("One service stopped unexpectedly.")
     except KeyboardInterrupt:
         print("\nStopping Honeynet services.")
         return 0
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, sqlite3.Error) as exc:
         print(f"Startup error: {exc}")
         return 1
     finally:
@@ -123,6 +140,8 @@ def main():
                         os.killpg(proc.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+        if scratch:
+            scratch.cleanup()
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional, Union
 from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH, MODEL_PATH
 from database import init_db, get_connection
 from src.soc_operations import policy
+from src.live_lab import current_run, record_pass
 from src.ioc_detection import watchlist_revision
 from src.ml.artifact_security import verified_model_bytes, ModelIntegrityError
 from src.alerts import process_alerts_for_sessions
@@ -191,9 +192,11 @@ def run_continuous_daemon(
     if max_passes is not None and max_passes <= 0:
         return 0
     logger.info("Starting continuous monitor daemon (interval=%.1fs)", interval_sec)
+    lab_run = current_run()
     passes_completed = 0
     try:
         while True:
+            succeeded = False
             try:
                 summary = run_pipeline_pass(
                     log_path=log_path,
@@ -202,11 +205,14 @@ def run_continuous_daemon(
                     model_path=model_path,
                     **({"incremental": True} if incremental else {}),
                 )
+                succeeded = True
                 if summary["events_inserted"] > 0:
                     logger.info("Daemon processed %d new events", summary["events_inserted"])
             except Exception as exc:
                 logger.error("Error during daemon pipeline pass: %s", exc)
 
+            if lab_run:
+                record_pass(db_path or DB_PATH, lab_run, succeeded)
             passes_completed += 1
             if max_passes is not None and passes_completed >= max_passes:
                 break

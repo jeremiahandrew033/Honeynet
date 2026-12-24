@@ -85,3 +85,5 @@ frontend/.env*.local
 
 # Review-only synthetic screenshot candidates (never published automatically)
 docs/showcase-candidates/
+
+.live-lab/

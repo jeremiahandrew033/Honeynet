@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH, MODEL_PATH
 from database import get_connection
 from src.sensor_health import read_sensor_heartbeat
+from src.live_lab import current_run, diagnostics
 
 
 def check_database_status(db_path: Optional[Union[str, Path]] = None) -> Tuple[bool, str]:
@@ -482,6 +483,13 @@ def get_system_health(
     except Exception:
         health["ingestion"]["status"] = "Error"
 
+    run = current_run()
+    if run and db_online:
+        conn = get_connection(target_db)
+        try:
+            health["live_lab"] = diagnostics(conn, run, health)
+        finally:
+            conn.close()
     return health
 
 

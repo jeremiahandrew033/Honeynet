@@ -23,7 +23,7 @@ services:
     volumes:
       - sensor-state:/cowrie/cowrie-git/var
       - sensor-config:/cowrie/cowrie-git/etc
-      - ./logs:/cowrie/cowrie-git/var/log/cowrie
+      - ${HONEYNET_SENSOR_LOG_DIR:-./logs}:/cowrie/cowrie-git/var/log/cowrie
       - ./scripts/sensor_probe.py:/opt/honeynet/sensor_probe.py:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=32m,uid=999,gid=999,mode=0700

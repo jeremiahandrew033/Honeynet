@@ -22,6 +22,10 @@ export async function discoverDemo() {
   const normal = await fetchHealth();
   standaloneDemo = normal.demo_mode === true;
   if (standaloneDemo) return normal;
+  if (normal.live_lab === true) {
+    if (getEnvironment() === 'demo') clearAuthState();
+    return normal;
+  }
   try {
     const response = await fetch('/demo-api/health', { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(5000) });
     if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
