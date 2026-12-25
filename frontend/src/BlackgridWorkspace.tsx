@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Bell,
+  KeyRound,
+  LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -11,8 +13,10 @@ import {
   Radio,
   ShieldAlert,
   Terminal,
+  Users,
   X,
 } from 'lucide-react';
+import { fetchDashboardSummary, type DashboardSummaryResponse } from './api';
 import { AttackMappingPanel } from './AttackMappingPanel';
 import { CircularMlGauge } from './MotionPrimitives';
 import { AttackTimelineChart } from './AttackTimelineChart';
@@ -51,7 +55,7 @@ interface BlackgridWorkspaceProps {
   sessionDetail: SessionDetail | null;
   onSelectSession: (sessionId: string) => void;
   onCloseSessionDetail: () => void;
-  onNavigateTab?: (tabId: string) => void;
+  onNavigateTab?: (tabId: string, options?: { eventType?: string; labelFilter?: string; statusFilter?: string }) => void;
   isLivePaused: boolean;
   onToggleLivePause: () => void;
 }
@@ -74,6 +78,38 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   isLivePaused,
   onToggleLivePause,
 }) => {
+  const [workspaceMode, setWorkspaceMode] = useState<'overview' | 'console'>(snapshot ? 'console' : 'overview');
+  const [timeRange, setTimeRange] = useState<'15m' | '1h' | '6h' | '24h' | '7d'>('24h');
+  const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchDashboardSummary(timeRange)
+      .then(data => {
+        if (!cancelled) {
+          setSummary(data);
+          setSummaryError(null);
+        }
+      })
+      .catch(err => {
+        if (!cancelled) {
+          setSummaryError(err instanceof Error ? err.message : 'Summary unavailable');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [timeRange, overview?.metrics.total_events, overview?.metrics.total_sessions]);
+
+  useEffect(() => {
+    if (workspaceMode !== 'console' || snapshot || sessions.length === 0) return;
+    const active = sessions.find((s) => sessionStatus(s) === 'active');
+    const target = active ?? sessions[0];
+    if (target) {
+      onSelectSession(target.session_id);
+    }
+  }, [workspaceMode, snapshot, sessions, onSelectSession]);
   const [centerExpanded, setCenterExpanded] = useState<boolean>(false);
   const [centerTab, setCenterTab] = useState<CenterViewTab>('terminal');
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
@@ -99,6 +135,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
   const handleSelectSessionLocal = (id: string) => {
     setHighlightState({ sessionId: null, id: null });
     setMobilePane('center');
+    setWorkspaceMode('console');
     onSelectSession(id);
   };
 
@@ -219,6 +256,75 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
       ] as const)
     : [];
 
+  const filteredTimeline = useMemo(() => {
+    if (summary?.time_buckets?.length) {
+      const bucketMs = summary.bucket_minutes * 60 * 1000;
+      const parsedTimeline = timeline
+        .map(b => ({ b, ms: eventTime(b.time_bucket) }))
+        .filter(item => Number.isFinite(item.ms));
+
+      return summary.time_buckets.map(tb => {
+        const startMs = eventTime(tb.bucket_start);
+        const endMs = startMs + bucketMs;
+        const matching = parsedTimeline.filter(item => item.ms >= startMs && item.ms < endMs);
+        return {
+          time_bucket: tb.bucket_start,
+          session_count: matching.reduce((acc, m) => acc + m.b.session_count, 0),
+          malicious_count: matching.reduce((acc, m) => acc + m.b.malicious_count, 0),
+          suspicious_count: matching.reduce((acc, m) => acc + m.b.suspicious_count, 0),
+          benign_count: matching.reduce((acc, m) => acc + m.b.benign_count, 0),
+        };
+      });
+    }
+    if (!timeline.length) return timeline;
+    const windowMs: Record<'15m' | '1h' | '6h' | '24h' | '7d', number> = {
+      '15m': 15 * 60 * 1000,
+      '1h': 60 * 60 * 1000,
+      '6h': 6 * 60 * 60 * 1000,
+      '24h': 24 * 60 * 60 * 1000,
+      '7d': 7 * 24 * 60 * 60 * 1000,
+    };
+    const times = timeline.map(b => eventTime(b.time_bucket)).filter(Number.isFinite);
+    if (!times.length) return timeline;
+    const cutoff = Math.max(...times) - windowMs[timeRange];
+    return timeline.filter(b => {
+      const ms = eventTime(b.time_bucket);
+      return !Number.isFinite(ms) || ms >= cutoff;
+    });
+  }, [summary, timeline, timeRange]);
+
+  const prioritySessions = useMemo(() => {
+    const rank = (s: SessionRecord) => {
+      let score = 0;
+      if (s.predicted_label === 'MALICIOUS') score += 1000;
+      else if (s.predicted_label === 'SUSPICIOUS') score += 500;
+      if (sessionStatus(s) === 'active') score += 200;
+      score += Math.min(100, (s.commands_count || 0) * 10 + (s.login_attempts || 0) * 2);
+      return score;
+    };
+    const reasonFor = (s: SessionRecord) => {
+      const reasons: string[] = [];
+      if (s.predicted_label === 'MALICIOUS' || s.predicted_label === 'SUSPICIOUS') {
+        reasons.push(`${s.predicted_label} ML`);
+      }
+      if (sessionStatus(s) === 'active') reasons.push('Active');
+      if (s.commands_count > 0) reasons.push(`${s.commands_count} cmd`);
+      if (s.login_attempts > 0) reasons.push(`${s.login_attempts} auth`);
+      return reasons.length > 0 ? reasons.join(' · ') : 'Recent telemetry';
+    };
+    return [...sessions]
+      .sort((a, b) => rank(b) - rank(a) || (b.start_time ?? '').localeCompare(a.start_time ?? ''))
+      .slice(0, 6)
+      .map(s => ({ session: s, reason: reasonFor(s) }));
+  }, [sessions]);
+
+  const windowMetrics = summary?.window_metrics;
+  const totalFailedAuth = windowMetrics?.failed_logins ?? sessions.reduce((acc, s) => acc + Math.max(0, (s.login_attempts || 0) - (s.login_successes || 0)), 0);
+  const totalCommands = windowMetrics?.commands ?? sessions.reduce((acc, s) => acc + (s.commands_count || 0), 0);
+  const observedSources = windowMetrics?.observed_sources ?? overview?.unique_attackers ?? 0;
+  const windowAlerts = windowMetrics?.alerts ?? metrics?.total_alerts ?? 0;
+  const windowFlagged = windowMetrics?.flagged_sessions ?? flaggedTotal ?? 0;
+
   const mapExpanded = centerExpanded && centerTab === 'topology';
   const workbenchClass = `tw-workbench${leftCollapsed || mapExpanded ? ' no-left' : ''}${rightCollapsed || mapExpanded ? ' no-right' : ''}${mapExpanded ? ' map-expanded' : ''}`;
   const status = sessionDetail && sessionStatus(sessionDetail.session);
@@ -256,6 +362,42 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
           </div>
 
           <div className="tw-header-actions">
+            <div className="tw-center-tabs" role="tablist" aria-label="Workspace view mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceMode === 'overview'}
+                className={`tw-center-tab ${workspaceMode === 'overview' ? 'active' : ''}`}
+                onClick={() => setWorkspaceMode('overview')}
+              >
+                <LayoutDashboard size={13} />
+                <span>Overview</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceMode === 'console'}
+                className={`tw-center-tab ${workspaceMode === 'console' ? 'active' : ''}`}
+                onClick={() => setWorkspaceMode('console')}
+              >
+                <Terminal size={13} />
+                <span>Live Console</span>
+              </button>
+            </div>
+            {workspaceMode === 'overview' && (
+              <select
+                className="soc-select"
+                aria-label="Activity time range"
+                value={timeRange}
+                onChange={e => setTimeRange(e.target.value as '15m' | '1h' | '6h' | '24h' | '7d')}
+              >
+                <option value="15m">15m</option>
+                <option value="1h">1h</option>
+                <option value="6h">6h</option>
+                <option value="24h">24h</option>
+                <option value="7d">7d</option>
+              </select>
+            )}
             <button
               type="button"
               className="tw-icon-btn"
@@ -265,32 +407,240 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
               {isLivePaused ? <Play size={13} /> : <Pause size={13} />}
               <span>{isLivePaused ? 'Resume' : 'Pause'}</span>
             </button>
-            <button
-              type="button"
-              className="tw-icon-btn tw-desktop-only"
-              onClick={() => setLeftCollapsed((v) => !v)}
-              disabled={mapExpanded}
-              aria-pressed={!mapExpanded && !leftCollapsed}
-              title={leftCollapsed ? 'Show Session Explorer' : 'Collapse Session Explorer'}
-            >
-              {leftCollapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}
-              <span>Sessions</span>
-            </button>
-            <button
-              type="button"
-              className="tw-icon-btn tw-desktop-only"
-              onClick={() => setRightCollapsed((v) => !v)}
-              disabled={mapExpanded}
-              aria-pressed={!mapExpanded && !rightCollapsed}
-              title={rightCollapsed ? 'Show Intelligence Inspector' : 'Collapse Intelligence Inspector'}
-            >
-              {rightCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
-              <span>Inspector</span>
-            </button>
+            {workspaceMode === 'console' && (
+              <>
+                <button
+                  type="button"
+                  className="tw-icon-btn tw-desktop-only"
+                  onClick={() => setLeftCollapsed((v) => !v)}
+                  disabled={mapExpanded}
+                  aria-pressed={!mapExpanded && !leftCollapsed}
+                  title={leftCollapsed ? 'Show Session Explorer' : 'Collapse Session Explorer'}
+                >
+                  {leftCollapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}
+                  <span>Sessions</span>
+                </button>
+                <button
+                  type="button"
+                  className="tw-icon-btn tw-desktop-only"
+                  onClick={() => setRightCollapsed((v) => !v)}
+                  disabled={mapExpanded}
+                  aria-pressed={!mapExpanded && !rightCollapsed}
+                  title={rightCollapsed ? 'Show Intelligence Inspector' : 'Collapse Intelligence Inspector'}
+                >
+                  {rightCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
+                  <span>Inspector</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
 
+      {/* SECTION B: Interactive Operational Metrics (Overview only) */}
+      {workspaceMode === 'overview' && (
+      <section className="soc-metrics-grid" aria-label="Operational posture">
+        <MetricCard
+          label="Active Sessions"
+          value={metrics?.active_sessions?.toLocaleString()}
+          context={metrics ? `${metrics.total_sessions.toLocaleString()} all-time total` : pending}
+          icon={Radio}
+          tone={metrics && metrics.active_sessions > 0 ? 'success' : 'default'}
+          loading={initialLoading}
+          onClick={onNavigateTab ? () => onNavigateTab('threat-detection', { statusFilter: 'active' }) : undefined}
+        />
+        <MetricCard
+          label="Security Alerts"
+          value={summary ? windowAlerts.toLocaleString() : metrics?.total_alerts?.toLocaleString()}
+          context={summary ? `in ${timeRange} · ${metrics?.total_alerts?.toLocaleString() ?? 0} all-time` : pending}
+          icon={Bell}
+          tone={metrics && metrics.critical_alerts > 0 ? 'critical' : highAlerts.length > 0 ? 'warning' : 'default'}
+          loading={initialLoading}
+          onClick={onNavigateTab ? () => onNavigateTab('alerts') : undefined}
+        />
+        <MetricCard
+          label="Suspicious & Malicious"
+          value={summary ? windowFlagged.toLocaleString() : flaggedTotal?.toLocaleString()}
+          context={summary ? `in ${timeRange} · ${flaggedTotal ?? 0} all-time` : pending}
+          icon={ShieldAlert}
+          tone={metrics && metrics.malicious_sessions > 0 ? 'info' : 'default'}
+          loading={initialLoading}
+          onClick={onNavigateTab ? () => onNavigateTab('threat-detection', { labelFilter: 'FLAGGED' }) : undefined}
+        />
+        <MetricCard
+          label="Failed Auth Events"
+          value={overview || summary ? totalFailedAuth.toLocaleString() : undefined}
+          context={summary ? `in ${timeRange}` : 'Across loaded sessions'}
+          icon={KeyRound}
+          tone={totalFailedAuth > 0 ? 'warning' : 'default'}
+          loading={initialLoading}
+          onClick={onNavigateTab ? () => onNavigateTab('live-events', { eventType: 'cowrie.login.failed' }) : undefined}
+        />
+        <MetricCard
+          label="Command Activity"
+          value={overview || summary ? totalCommands.toLocaleString() : undefined}
+          context={summary ? `in ${timeRange} · ${windowMetrics?.total_events.toLocaleString() ?? 0} events` : pending}
+          icon={Terminal}
+          tone="default"
+          loading={initialLoading}
+          onClick={onNavigateTab ? () => onNavigateTab('live-events', { eventType: 'cowrie.command.input' }) : undefined}
+        />
+        <MetricCard
+          label="Observed Sources"
+          value={overview || summary ? observedSources.toLocaleString() : undefined}
+          context={summary ? `Distinct IPs in ${timeRange}` : 'Distinct source IPs'}
+          icon={Users}
+          tone="default"
+          loading={initialLoading}
+          onClick={onNavigateTab ? () => onNavigateTab('attackers') : undefined}
+        />
+      </section>
+      )}
+
+      {workspaceMode === 'overview' && (
+        <div className="soc-dash-grid">
+          <section className="soc-dash-panel soc-col-8" aria-label="Activity timeline">
+            <div className="soc-dash-panel-head">
+              <div>
+                <h2>Activity Timeline ({timeRange})</h2>
+                <p className="soc-dash-panel-sub">Session counts by classification across recorded UTC buckets.</p>
+              </div>
+            </div>
+            <AttackTimelineChart timeline={filteredTimeline} loading={initialLoading} syncError={syncError} />
+          </section>
+
+          <section className="soc-dash-panel soc-col-4" aria-label="System readiness">
+            <div className="soc-dash-panel-head">
+              <div>
+                <h2>System Readiness</h2>
+                <p className="soc-dash-panel-sub">Verified telemetry, ML, and sensor posture.</p>
+              </div>
+            </div>
+            <div className="soc-dash-list">
+              {([
+                [
+                  'Database',
+                  healthData?.database.status === 'Online' || healthData?.database.status === 'Available'
+                    ? 'Healthy'
+                    : healthData?.database.status ?? 'Unverified',
+                ],
+                [
+                  'Log Ingestion',
+                  healthData?.ingestion.status === 'Online' || healthData?.ingestion.status === 'Available'
+                    ? (metrics && metrics.total_events > 0 ? 'Healthy' : 'Waiting for telemetry')
+                    : healthData?.ingestion.status ?? 'Unverified',
+                ],
+                [
+                  'ML Classifier',
+                  healthData?.ml_model.status === 'Available' || healthData?.ml_model.status === 'Online'
+                    ? 'Healthy'
+                    : healthData?.ml_model.status ?? 'Unverified',
+                ],
+                [
+                  'Sensor',
+                  healthData?.container.status === 'Online'
+                    ? 'Healthy'
+                    : healthData?.container.status === 'Not monitored' || healthData?.container.status === 'Unavailable'
+                      ? (metrics && metrics.total_sessions > 0 ? 'Historical activity' : 'Unverified')
+                      : healthData?.container.status ?? 'Unverified',
+                ],
+              ] as const).map(([name, val]) => {
+                const variant =
+                  val === 'Healthy'
+                    ? 'active'
+                    : val === 'Available' || val === 'Waiting for telemetry'
+                      ? 'low'
+                      : val === 'Degraded' || val === 'Stale'
+                        ? 'medium'
+                        : val === 'Offline' || val === 'Error' || val === 'Failed'
+                          ? 'critical'
+                          : 'neutral';
+                return (
+                  <div key={name} className="soc-dash-row" style={{ cursor: 'default' }}>
+                    <div className="soc-dash-row-top">
+                      <span>{name}</span>
+                      <SeverityBadge label={val} variant={variant} />
+                    </div>
+                  </div>
+                );
+              })}
+              {summaryError && (
+                <p className="soc-dash-panel-sub" style={{ color: 'var(--status-warning, #f59e0b)' }}>
+                  Summary sync: {summaryError}
+                </p>
+              )}
+              {onNavigateTab && (
+                <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+                  <button type="button" className="viewer-button" onClick={() => onNavigateTab('control-center')}>Control Center</button>
+                  <button type="button" className="viewer-button" onClick={() => onNavigateTab('system-health')}>System Health</button>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="soc-dash-panel soc-col-7" aria-label="Priority investigations">
+            <div className="soc-dash-panel-head">
+              <div>
+                <h2>Priority Investigations</h2>
+                <p className="soc-dash-panel-sub">Ordered by ML label, active status, and command/auth volume.</p>
+              </div>
+            </div>
+            <div className="soc-dash-list">
+              {prioritySessions.map(({ session: s, reason }) => (
+                <button key={s.session_id} type="button" className="soc-dash-row" onClick={() => handleSelectSessionLocal(s.session_id)}>
+                  <div className="soc-dash-row-top">
+                    <span className="mono" style={{ fontWeight: 600 }}>{sanitizeTelemetryText(s.source_ip, 'Unknown')} · {sanitizeTelemetryText(s.session_id)}</span>
+                    <SeverityBadge variant={mlLabelToBadge(s.predicted_label)} label={s.predicted_label || 'UNCLASS.'} />
+                  </div>
+                  <div className="soc-dash-row-meta">
+                    <span>{reason} · {s.duration_sec.toFixed(1)}s</span>
+                    <span>{workspaceTime(s.end_time || s.start_time)}</span>
+                  </div>
+                </button>
+              ))}
+              {prioritySessions.length === 0 && (
+                <p className="soc-dash-panel-sub" style={{ padding: '12px 0' }}>
+                  {overview ? 'Waiting for activity — no sessions recorded yet.' : pending}
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section className="soc-dash-panel soc-col-5" aria-label="Live activity feed">
+            <div className="soc-dash-panel-head">
+              <div>
+                <h2>Live Activity</h2>
+                <p className="soc-dash-panel-sub">Latest recorded events (click any row to inspect).</p>
+              </div>
+              {onNavigateTab && (
+                <button type="button" className="viewer-button" onClick={() => onNavigateTab('live-events')}>Full Log</button>
+              )}
+            </div>
+            <div className="soc-dash-list">
+              {events.slice(0, 8).map(ev => (
+                <button key={ev.id} type="button" className="soc-dash-row" onClick={() => handleSelectSessionLocal(ev.session_id)}>
+                  <div className="soc-dash-row-top">
+                    <span className="mono" style={{ fontWeight: 600 }}>{sanitizeTelemetryText(ev.event_type)}</span>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--ds-text-muted)' }}>{workspaceTime(ev.timestamp)}</span>
+                  </div>
+                  <div className="soc-dash-row-meta">
+                    <span className="mono">{sanitizeTelemetryText(ev.source_ip, '—')}</span>
+                    <span className="mono">{sanitizeTelemetryText(ev.session_id)}</span>
+                  </div>
+                </button>
+              ))}
+              {events.length === 0 && (
+                <p className="soc-dash-panel-sub" style={{ padding: '12px 0' }}>
+                  {overview ? 'No recent events recorded.' : pending}
+                </p>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {workspaceMode === 'console' && (
+      <>
       {/* Mobile / Tablet panel tabs */}
       <nav className="tw-mobile-tabs" aria-label="Workspace panels">
         <button
@@ -563,6 +913,8 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
           )}
         </aside>
       </div>
+      </>
+      )}
 
       {/* Supporting Operational Metrics, Charts & Diagnostics (Preserved from Phases 4 & 5) */}
       <div className="tw-summary-heading">

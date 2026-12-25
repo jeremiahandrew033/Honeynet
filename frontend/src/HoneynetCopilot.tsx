@@ -170,17 +170,7 @@ export const HoneynetCopilot: React.FC<HoneynetCopilotProps> = ({
   };
 
   if (!open) {
-    return (
-      <button
-        type="button"
-        className="copilot-fab"
-        onClick={() => onOpenChange(true)}
-        aria-label="Open Honeynet Copilot"
-      >
-        <Bot size={16} aria-hidden="true" />
-        <span>Honeynet Copilot</span>
-      </button>
-    );
+    return null;
   }
 
   return (

@@ -180,9 +180,9 @@
 /* ---------- 3-Column Investigation Workbench ---------- */
 .tw-workbench {
   display: grid;
-  grid-template-columns: minmax(236px, 20%) minmax(0, 1fr) minmax(280px, 28%);
+  grid-template-columns: minmax(236px, 22%) minmax(0, 1fr) minmax(280px, 28%);
   gap: 12px;
-  height: clamp(420px, 100cqh - 98px, 820px);
+  height: clamp(480px, calc(100vh - 132px), 920px);
   grid-template-rows: minmax(0, 1fr);
   position: relative;
   z-index: 1;

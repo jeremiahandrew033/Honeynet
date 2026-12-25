@@ -7,6 +7,7 @@ import { SessionsTableView } from './SessionsTableView';
 import { AttackersTableView } from './AttackersTableView';
 import { lazy, Suspense, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
+  Bot,
   LogOut,
   RefreshCw,
   Search,
@@ -479,6 +480,19 @@ function WorkspaceApp() {
               <Maximize2 size={14} />
               <span>Fullscreen</span>
             </button>
+            {(operator.role === 'analyst' || operator.role === 'admin') && (
+              <button
+                type="button"
+                className="soc-btn-refresh"
+                onClick={() => setCopilotOpen(v => !v)}
+                aria-pressed={copilotOpen}
+                aria-label="Open Honeynet Copilot"
+                title="Open Honeynet Copilot"
+              >
+                <Bot size={14} />
+                <span>Copilot</span>
+              </button>
+            )}
             <button type="button" className="soc-btn-refresh soc-sync" onClick={manualRefresh}
               aria-disabled={loading} aria-busy={manualSync} title={`Last synced: ${lastSync || 'Pending'}`}>
               <RefreshCw size={14} className={manualSync ? 'spin' : ''} />
@@ -616,7 +630,11 @@ function WorkspaceApp() {
                   sessionDetail={sessionDetail}
                   onSelectSession={handleSelectSession}
                   onCloseSessionDetail={closeSessionDetail}
-                  onNavigateTab={setActiveTab}
+                  onNavigateTab={(tab, options) => {
+                    if (options?.eventType) setEventFilterType(options.eventType);
+                    if (options?.labelFilter) setSessionLabelFilter(options.labelFilter);
+                    setActiveTab(tab);
+                  }}
                   isLivePaused={isLivePaused}
                   onToggleLivePause={() => setIsLivePaused((p) => !p)}
                 /></Suspense>

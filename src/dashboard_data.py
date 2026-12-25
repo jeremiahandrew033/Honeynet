@@ -6,6 +6,7 @@ Security Guarantees:
 - Safely handles missing/empty databases without crashing or inventing fake metrics.
 """
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -150,6 +151,174 @@ def get_overview_metrics(db_path: Optional[Union[str, Path]] = None) -> Dict[str
             "critical_alerts": critical_alerts,
             "malicious_sessions": malicious_sessions,
             "suspicious_sessions": suspicious_sessions,
+        }
+    finally:
+        conn.close()
+
+
+_RANGE_CONFIG: Dict[str, Tuple[int, int]] = {
+    "15m": (15, 1),
+    "1h": (60, 5),
+    "6h": (360, 30),
+    "24h": (1440, 60),
+    "7d": (10080, 1440),
+}
+
+
+def _parse_utc_timestamp(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    text = str(value).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def get_dashboard_summary(
+    range_key: str = "24h",
+    db_path: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Return rolling-window SQL aggregations, point-in-time counts, and time buckets."""
+    if range_key not in _RANGE_CONFIG:
+        raise ValueError(f"Unsupported range: {range_key}")
+
+    total_minutes, bucket_minutes = _RANGE_CONFIG[range_key]
+    now = datetime.now(timezone.utc)
+    window_start = now - timedelta(minutes=total_minutes)
+    start_iso = window_start.strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    num_buckets = total_minutes // bucket_minutes
+    buckets: List[Dict[str, Any]] = []
+    for i in range(num_buckets):
+        b_start = window_start + timedelta(minutes=i * bucket_minutes)
+        buckets.append(
+            {
+                "bucket_start": b_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "label": b_start.strftime("%m-%d %H:%M") if total_minutes > 1440 else b_start.strftime("%H:%M"),
+                "total": 0,
+                "failed_logins": 0,
+                "commands": 0,
+            }
+        )
+
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    all_time = get_overview_metrics(target_path)
+    if not online:
+        return {
+            "range": range_key,
+            "window_start": start_iso,
+            "window_end": end_iso,
+            "bucket_minutes": bucket_minutes,
+            "window_metrics": {
+                "total_events": 0,
+                "failed_logins": 0,
+                "commands": 0,
+                "observed_sources": 0,
+                "sessions": 0,
+                "flagged_sessions": 0,
+                "alerts": 0,
+                "critical_alerts": 0,
+            },
+            "point_in_time": {"active_sessions": 0},
+            "all_time": all_time,
+            "time_buckets": buckets,
+        }
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT
+                COUNT(*) AS total_events,
+                SUM(CASE WHEN event_type = 'cowrie.login.failed' THEN 1 ELSE 0 END) AS failed_logins,
+                SUM(CASE WHEN event_type = 'cowrie.command.input' THEN 1 ELSE 0 END) AS commands,
+                COUNT(DISTINCT CASE WHEN source_ip IS NOT NULL AND source_ip != '' THEN source_ip END) AS observed_sources
+            FROM raw_events
+            WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?);
+            """,
+            (start_iso, end_iso),
+        )
+        ev_row = cursor.fetchone()
+
+        cursor.execute(
+            """
+            SELECT
+                COUNT(*) AS sessions,
+                SUM(CASE WHEN predicted_label IN ('MALICIOUS', 'SUSPICIOUS') THEN 1 ELSE 0 END) AS flagged_sessions
+            FROM sessions
+            WHERE datetime(start_time) >= datetime(?) AND datetime(start_time) <= datetime(?);
+            """,
+            (start_iso, end_iso),
+        )
+        sess_row = cursor.fetchone()
+
+        cursor.execute(
+            """
+            SELECT
+                COUNT(*) AS alerts,
+                SUM(CASE WHEN severity = 'CRITICAL' THEN 1 ELSE 0 END) AS critical_alerts
+            FROM alerts
+            WHERE datetime(created_at) >= datetime(?) AND datetime(created_at) <= datetime(?);
+            """,
+            (start_iso, end_iso),
+        )
+        alert_row = cursor.fetchone()
+
+        cursor.execute(
+            """
+            SELECT timestamp, event_type
+            FROM raw_events
+            WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)
+            ORDER BY timestamp ASC;
+            """,
+            (start_iso, end_iso),
+        )
+        bucket_seconds = bucket_minutes * 60
+        for row in cursor.fetchall():
+            dt = _parse_utc_timestamp(row["timestamp"])
+            if dt is None:
+                continue
+            offset_sec = (dt - window_start).total_seconds()
+            idx = int(offset_sec // bucket_seconds)
+            if idx < 0:
+                continue
+            if idx >= num_buckets:
+                idx = num_buckets - 1
+            buckets[idx]["total"] += 1
+            if row["event_type"] == "cowrie.login.failed":
+                buckets[idx]["failed_logins"] += 1
+            elif row["event_type"] == "cowrie.command.input":
+                buckets[idx]["commands"] += 1
+
+        return {
+            "range": range_key,
+            "window_start": start_iso,
+            "window_end": end_iso,
+            "bucket_minutes": bucket_minutes,
+            "window_metrics": {
+                "total_events": ev_row["total_events"] or 0,
+                "failed_logins": ev_row["failed_logins"] or 0,
+                "commands": ev_row["commands"] or 0,
+                "observed_sources": ev_row["observed_sources"] or 0,
+                "sessions": sess_row["sessions"] or 0,
+                "flagged_sessions": sess_row["flagged_sessions"] or 0,
+                "alerts": alert_row["alerts"] or 0,
+                "critical_alerts": alert_row["critical_alerts"] or 0,
+            },
+            "point_in_time": {
+                "active_sessions": all_time["active_sessions"],
+            },
+            "all_time": all_time,
+            "time_buckets": buckets,
         }
     finally:
         conn.close()

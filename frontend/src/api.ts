@@ -118,6 +118,51 @@ export async function fetchOverview() {
   return res.json();
 }
 
+export interface DashboardSummaryBucket {
+  bucket_start: string;
+  label: string;
+  total: number;
+  failed_logins: number;
+  commands: number;
+}
+
+export interface DashboardSummaryResponse {
+  range: '15m' | '1h' | '6h' | '24h' | '7d';
+  window_start: string;
+  window_end: string;
+  bucket_minutes: number;
+  window_metrics: {
+    total_events: number;
+    failed_logins: number;
+    commands: number;
+    observed_sources: number;
+    sessions: number;
+    flagged_sessions: number;
+    alerts: number;
+    critical_alerts: number;
+  };
+  point_in_time: {
+    active_sessions: number;
+  };
+  all_time: {
+    total_events: number;
+    total_sessions: number;
+    active_sessions: number;
+    total_alerts: number;
+    critical_alerts: number;
+    malicious_sessions: number;
+    suspicious_sessions: number;
+  };
+  time_buckets: DashboardSummaryBucket[];
+}
+
+export async function fetchDashboardSummary(
+  range: '15m' | '1h' | '6h' | '24h' | '7d' = '24h',
+): Promise<DashboardSummaryResponse> {
+  const res = await request(`${API_BASE}/dashboard/summary?range=${encodeURIComponent(range)}`);
+  return res.json();
+}
+
 export async function fetchTimeline(limit: number = 30) {
   const res = await request(`${API_BASE}/timeline?limit=${limit}`);
   return res.json();

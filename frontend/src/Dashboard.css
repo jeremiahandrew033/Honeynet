@@ -69,18 +69,38 @@
 /* B. Primary Security Metrics Strip */
 .soc-metrics-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-4, 16px);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1439px) {
+  .soc-metrics-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 899px) {
+  .soc-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 440px) {
+  .soc-metrics-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .soc-metric-card {
   background: var(--ds-surface, #11161D);
   border: 1px solid var(--ds-border, #252D38);
   border-radius: var(--radius-lg, 8px);
-  padding: var(--space-4, 16px) var(--space-5, 20px);
+  padding: 12px 16px;
+  min-height: 104px;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2, 8px);
+  justify-content: space-between;
+  gap: 6px;
   min-width: 0;
   transition: border-color var(--transition-fast, 150ms ease);
 }
@@ -130,7 +150,7 @@
 
 .soc-metric-value {
   font-family: var(--font-mono);
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 600;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
@@ -154,10 +174,23 @@
 }
 
 .soc-col-8 { grid-column: span 8; min-width: 0; }
+.soc-col-7 { grid-column: span 7; min-width: 0; }
+.soc-col-5 { grid-column: span 5; min-width: 0; }
 .soc-col-4 { grid-column: span 4; min-width: 0; }
 .soc-col-4-eq { grid-column: span 4; min-width: 0; }
 .soc-col-6 { grid-column: span 6; min-width: 0; }
 .soc-col-12 { grid-column: span 12; min-width: 0; }
+
+@media (max-width: 1080px) {
+  .soc-col-8,
+  .soc-col-7,
+  .soc-col-5,
+  .soc-col-4,
+  .soc-col-4-eq,
+  .soc-col-6 {
+    grid-column: span 12;
+  }
+}
 
 .soc-dash-panel {
   background: var(--ds-surface, #11161D);

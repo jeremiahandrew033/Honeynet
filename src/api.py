@@ -623,6 +623,16 @@ def api_overview(_user: Dict[str, Any] = Depends(require_role("viewer"))) -> Dic
     }
 
 
+@app.get("/api/dashboard/summary")
+def api_dashboard_summary(
+    range: str = Query(default="24h", pattern="^(15m|1h|6h|24h|7d)$"),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.dashboard_data import get_dashboard_summary
+
+    return get_dashboard_summary(range_key=range, db_path=DB_PATH)
+
+
 @app.get("/api/timeline")
 def api_timeline(
     limit: int = Query(default=50, ge=1, le=500),
