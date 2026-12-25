@@ -243,7 +243,7 @@ def get_dashboard_summary(
                 SUM(CASE WHEN event_type = 'cowrie.command.input' THEN 1 ELSE 0 END) AS commands,
                 COUNT(DISTINCT CASE WHEN source_ip IS NOT NULL AND source_ip != '' THEN source_ip END) AS observed_sources
             FROM raw_events
-            WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?);
+            WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?);
             """,
             (start_iso, end_iso),
         )
@@ -255,7 +255,7 @@ def get_dashboard_summary(
                 COUNT(*) AS sessions,
                 SUM(CASE WHEN predicted_label IN ('MALICIOUS', 'SUSPICIOUS') THEN 1 ELSE 0 END) AS flagged_sessions
             FROM sessions
-            WHERE datetime(start_time) >= datetime(?) AND datetime(start_time) <= datetime(?);
+            WHERE datetime(start_time) >= datetime(?) AND datetime(start_time) < datetime(?);
             """,
             (start_iso, end_iso),
         )
@@ -267,7 +267,7 @@ def get_dashboard_summary(
                 COUNT(*) AS alerts,
                 SUM(CASE WHEN severity = 'CRITICAL' THEN 1 ELSE 0 END) AS critical_alerts
             FROM alerts
-            WHERE datetime(created_at) >= datetime(?) AND datetime(created_at) <= datetime(?);
+            WHERE datetime(created_at) >= datetime(?) AND datetime(created_at) < datetime(?);
             """,
             (start_iso, end_iso),
         )
@@ -277,7 +277,7 @@ def get_dashboard_summary(
             """
             SELECT timestamp, event_type
             FROM raw_events
-            WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) <= datetime(?)
+            WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
             ORDER BY timestamp ASC;
             """,
             (start_iso, end_iso),
@@ -401,8 +401,11 @@ def get_sessions(
         params: List[Any] = []
 
         if predicted_label and predicted_label != "ALL":
-            query.append("AND predicted_label = ?")
-            params.append(predicted_label)
+            if predicted_label == "FLAGGED":
+                query.append("AND predicted_label IN ('MALICIOUS', 'SUSPICIOUS')")
+            else:
+                query.append("AND predicted_label = ?")
+                params.append(predicted_label)
         if status and status != "ALL":
             query.append("AND status = ?")
             params.append(status)

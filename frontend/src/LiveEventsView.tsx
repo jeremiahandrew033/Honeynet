@@ -51,6 +51,8 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
   onInspectSession,
 }) => {
   const [scope, setScope] = useState(0);
+  const [sensorFilter, setSensorFilter] = useState<string>('ALL');
+  const [groupRepetitive, setGroupRepetitive] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isPinnedTop, setIsPinnedTop] = useState(true);
   const [frozenSnapshot, setFrozenSnapshot] = useState<LiveEvent[] | null>(null);
@@ -104,15 +106,59 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
     });
   }, [activeDataset, eventSearchIp]);
 
+  const sensors = useMemo(
+    () => Array.from(new Set(activeDataset.map(e => e.sensor).filter((s): s is string => Boolean(s)))).sort(),
+    [activeDataset],
+  );
+
+  const eventsPerMinute = useMemo(() => {
+    if (!activeDataset.length) return 0;
+    const latestMs = Math.max(...activeDataset.map(e => Date.parse(e.timestamp)).filter(Number.isFinite));
+    if (!Number.isFinite(latestMs)) return 0;
+    const cutoff = latestMs - 60_000;
+    return activeDataset.filter(e => {
+      const ms = Date.parse(e.timestamp);
+      return Number.isFinite(ms) && ms >= cutoff;
+    }).length;
+  }, [activeDataset]);
+
   const filtered = useMemo(() => searched.filter(row =>
-    scopes[scope].matches(row) && (eventFilterType === 'ALL' || row.event_type === eventFilterType)
-  ), [searched, scope, eventFilterType]);
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+    scopes[scope].matches(row) &&
+    (eventFilterType === 'ALL' || row.event_type === eventFilterType) &&
+    (sensorFilter === 'ALL' || (row.sensor ?? '') === sensorFilter)
+  ), [searched, scope, eventFilterType, sensorFilter]);
+
+  const groupedRows = useMemo(() => {
+    if (!groupRepetitive) return filtered.map(ev => ({ lead: ev, count: 1, members: [ev] }));
+    const groups: { lead: LiveEvent; count: number; members: LiveEvent[] }[] = [];
+    for (const ev of filtered) {
+      const prev = groups[groups.length - 1];
+      if (
+        prev &&
+        prev.lead.session_id === ev.session_id &&
+        (prev.lead.sensor ?? '') === (ev.sensor ?? '') &&
+        prev.lead.event_type === ev.event_type
+      ) {
+        prev.count += 1;
+        prev.members.push(ev);
+      } else {
+        groups.push({ lead: ev, count: 1, members: [ev] });
+      }
+    }
+    return groups;
+  }, [filtered, groupRepetitive]);
+
+  const pageCount = Math.max(1, Math.ceil(groupedRows.length / pageSize));
   const safePage = Math.min(page, pageCount - 1);
   const visibleRows = useMemo(
-    () => filtered.slice(safePage * pageSize, safePage * pageSize + pageSize),
-    [filtered, safePage, pageSize],
+    () => groupedRows.slice(safePage * pageSize, safePage * pageSize + pageSize).map(g => g.lead),
+    [groupedRows, safePage, pageSize],
   );
+  const groupCountById = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const g of groupedRows) map.set(g.lead.id, g.count);
+    return map;
+  }, [groupedRows]);
 
   const goToPage = (next: number) => {
     setPage(next);
@@ -140,7 +186,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
     setFrozenSnapshot(null);
   };
 
-  const hasFilters = scope !== 0 || eventFilterType !== 'ALL' || eventSearchIp.trim().length > 0;
+  const hasFilters = scope !== 0 || eventFilterType !== 'ALL' || sensorFilter !== 'ALL' || eventSearchIp.trim().length > 0;
   const initialLoading = !lastSync && loading && events.length === 0;
   useArrivalHighlights(scrollRef, events, !shouldFreeze && !isLivePaused, Boolean(lastSync));
 
@@ -154,6 +200,10 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <SeverityBadge
+            label={`${eventsPerMinute} ev/min`}
+            variant="low"
+          />
           <SeverityBadge
             label={syncError ? 'Stale snapshot' : isLivePaused ? 'Stream paused' : lastSync ? 'Auto-refresh on' : 'Connecting'}
             variant={syncError ? 'medium' : isLivePaused || !lastSync ? 'neutral' : 'active'}
@@ -189,6 +239,25 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
             </select>
             <select
               className="soc-select"
+              aria-label="Filter sensor"
+              value={sensorFilter}
+              onChange={(e) => { setSensorFilter(e.target.value); goToPage(0); }}
+            >
+              <option value="ALL">All sensors</option>
+              {sensors.map((s) => (
+                <option key={s} value={s}>{sanitizeTelemetryText(s)}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="viewer-button"
+              aria-pressed={groupRepetitive}
+              onClick={() => { setGroupRepetitive(g => !g); goToPage(0); }}
+            >
+              {groupRepetitive ? 'Grouped' : 'Group repetitive'}
+            </button>
+            <select
+              className="soc-select"
               aria-label="Rows per page"
               value={pageSize}
               onChange={(e) => { setPageSize(Number(e.target.value)); goToPage(0); }}
@@ -199,7 +268,7 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
           </div>
 
           <span className="soc-toolbar-meta">
-            {filtered.length} of {activeDataset.length} events
+            {groupRepetitive ? `${groupedRows.length} groups (${filtered.length} events)` : `${filtered.length} of ${activeDataset.length} events`}
           </span>
         </div>
 
@@ -221,11 +290,19 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
                 </button>
               </span>
             )}
+            {sensorFilter !== 'ALL' && (
+              <span className="soc-filter-chip">
+                <span>Sensor: {sanitizeTelemetryText(sensorFilter)}</span>
+                <button type="button" aria-label="Remove sensor filter" onClick={() => { setSensorFilter('ALL'); goToPage(0); }}>
+                  <X size={12} />
+                </button>
+              </span>
+            )}
             <button
               type="button"
               className="session-link"
               style={{ fontSize: '12px' }}
-              onClick={() => { setScope(0); onChangeFilterType('ALL'); onChangeSearchIp(''); goToPage(0); }}
+              onClick={() => { setScope(0); onChangeFilterType('ALL'); setSensorFilter('ALL'); onChangeSearchIp(''); goToPage(0); }}
             >
               Clear all filters
             </button>
@@ -305,7 +382,14 @@ export const LiveEventsView: React.FC<LiveEventsViewProps> = React.memo(({
                           </span>
                         </td>
                         <td className="mono num inv-port">{ev.source_port ?? '—'}</td>
-                        <td className="mono inv-type">{sanitizeTelemetryText(ev.event_type)}</td>
+                        <td className="mono inv-type">
+                          <span className="soc-cell-inline">
+                            <span>{sanitizeTelemetryText(ev.event_type)}</span>
+                            {groupRepetitive && (groupCountById.get(ev.id) ?? 1) > 1 && (
+                              <SeverityBadge label={`×${groupCountById.get(ev.id)}`} variant="neutral" showDot={false} />
+                            )}
+                          </span>
+                        </td>
                         <td className="mono inv-session">
                           <span className="soc-cell-inline">
                             <button

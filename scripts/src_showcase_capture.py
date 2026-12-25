@@ -48,7 +48,7 @@ def capture_showcase_candidates(page, destination: Path):
             expect(page.locator("input[type=password]")).to_have_count(0)
             expect(page.locator(".security-key,.security-recovery-grid")).to_have_count(0)
             if slug == "monitoring":
-                expect(page.get_by_text("SYNTHETIC DEMO", exact=True).first).to_be_visible(timeout=30000)
+                expect(page.get_by_role("cell", name="SYNTHETIC DEMO", exact=True).first).to_be_visible(timeout=30000)
             elif slug == "investigations":
                 expect(page.get_by_text("192.0.2.1", exact=True).first).to_be_visible(timeout=30000)
             else:

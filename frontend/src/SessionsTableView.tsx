@@ -31,6 +31,8 @@ interface SessionsTableViewProps {
   syncError: boolean;
   labelFilter: string;
   onChangeLabelFilter: (val: string) => void;
+  statusFilter?: 'ALL' | 'active' | 'closed';
+  onChangeStatusFilter?: (val: 'ALL' | 'active' | 'closed') => void;
   searchIp: string;
   onChangeSearchIp: (val: string) => void;
   onSelectSession: (sessionId: string) => void;
@@ -43,13 +45,17 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
   syncError,
   labelFilter,
   onChangeLabelFilter,
+  statusFilter: controlledStatusFilter,
+  onChangeStatusFilter,
   searchIp,
   onChangeSearchIp,
   onSelectSession,
 }) => {
   const scroll = useRef<HTMLDivElement>(null);
   const [scope, setScope] = useState(0);
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'active' | 'closed'>('ALL');
+  const [localStatusFilter, setLocalStatusFilter] = useState<'ALL' | 'active' | 'closed'>('ALL');
+  const statusFilter = controlledStatusFilter ?? localStatusFilter;
+  const setStatusFilter = onChangeStatusFilter ?? setLocalStatusFilter;
   const [sortField, setSortField] = useState<SortField>('start_time');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -85,8 +91,14 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
   }, [sessions, statusFilter, searchIp]);
 
   const filteredAndSorted = useMemo(() => {
-    const list = searched.filter(row => scopes[scope].matches(row) &&
-      (labelFilter === 'ALL' || (row.predicted_label ?? 'UNCLASSIFIED') === labelFilter));
+    const list = searched.filter(row => {
+      if (!scopes[scope].matches(row)) return false;
+      if (labelFilter === 'ALL') return true;
+      if (labelFilter === 'FLAGGED') {
+        return row.predicted_label === 'MALICIOUS' || row.predicted_label === 'SUSPICIOUS';
+      }
+      return (row.predicted_label ?? 'UNCLASSIFIED') === labelFilter;
+    });
     list.sort((a, b) => {
       let cmp = 0;
       if (sortField === 'start_time') {

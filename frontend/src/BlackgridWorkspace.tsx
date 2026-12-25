@@ -100,7 +100,7 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [timeRange, overview?.metrics.total_events, overview?.metrics.total_sessions]);
+  }, [timeRange, lastSync, overview?.metrics.total_events, overview?.metrics.total_sessions]);
 
   useEffect(() => {
     if (workspaceMode !== 'console' || snapshot || sessions.length === 0) return;

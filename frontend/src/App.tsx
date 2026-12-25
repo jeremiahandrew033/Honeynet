@@ -150,6 +150,7 @@ function WorkspaceApp() {
   const [eventFilterType, setEventFilterType] = useState<string>('ALL');
   const [eventSearchIp, setEventSearchIp] = useState<string>('');
   const [sessionLabelFilter, setSessionLabelFilter] = useState<string>('ALL');
+  const [sessionStatusFilter, setSessionStatusFilter] = useState<'ALL' | 'active' | 'closed'>('ALL');
   const [sessionSearchIp, setSessionSearchIp] = useState<string>('');
   const [attackerSearchIp, setAttackerSearchIp] = useState<string>('');
 
@@ -282,7 +283,7 @@ function WorkspaceApp() {
       syncGeneration.current += 1;
       sessionRequest.current += 1;
       setSessionNotice('');
-      setEventFilterType('ALL');setEventSearchIp('');setSessionLabelFilter('ALL');setSessionSearchIp('');setAttackerSearchIp('');setIsLivePaused(false);setMobileNavOpen(false);
+      setEventFilterType('ALL');setEventSearchIp('');setSessionLabelFilter('ALL');setSessionStatusFilter('ALL');setSessionSearchIp('');setAttackerSearchIp('');setIsLivePaused(false);setMobileNavOpen(false);
       syncing.current = false;
       setSyncMode('idle');
       setInspection(null);
@@ -633,6 +634,12 @@ function WorkspaceApp() {
                   onNavigateTab={(tab, options) => {
                     if (options?.eventType) setEventFilterType(options.eventType);
                     if (options?.labelFilter) setSessionLabelFilter(options.labelFilter);
+                    else if (tab === 'threat-detection') setSessionLabelFilter('ALL');
+                    if (options?.statusFilter === 'active' || options?.statusFilter === 'closed') {
+                      setSessionStatusFilter(options.statusFilter);
+                    } else if (tab === 'threat-detection') {
+                      setSessionStatusFilter('ALL');
+                    }
                     setActiveTab(tab);
                   }}
                   isLivePaused={isLivePaused}
@@ -667,6 +674,8 @@ function WorkspaceApp() {
               syncError={failed('sessions')}
               labelFilter={sessionLabelFilter}
               onChangeLabelFilter={setSessionLabelFilter}
+              statusFilter={sessionStatusFilter}
+              onChangeStatusFilter={setSessionStatusFilter}
               searchIp={sessionSearchIp}
               onChangeSearchIp={setSessionSearchIp}
               onSelectSession={id => setInspection({ id })}

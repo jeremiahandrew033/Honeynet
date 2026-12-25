@@ -197,6 +197,12 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_source_ip ON sessions(source_ip);"
         )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_start_time ON sessions(start_time);"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);"
+        )
 
         # Migrate sessions table if it was previously created without the feature columns
         migrate_sessions_table(conn)
@@ -222,6 +228,9 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
         )
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity);"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at);"
         )
 
         cursor.execute(
