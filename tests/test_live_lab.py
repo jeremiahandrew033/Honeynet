@@ -12,7 +12,7 @@ from unittest.mock import patch
 from database import get_connection, init_db
 from src.dashboard_data import get_system_health
 from src.lab_sensor import sensor_command
-from src.live_lab import MONITOR_KEY, current_run, lab_environment, monitor_status, record_pass
+from src.live_lab import MONITOR_KEY, current_run, lab_environment, load_local_lab_config, monitor_status, record_pass
 from src.monitor import run_continuous_daemon
 
 
@@ -150,3 +150,32 @@ class LiveLabTests(unittest.TestCase):
         self.assertIn("--wait", sensor_command("start", "cowrie/cowrie@sha256:" + "0" * 64))
         self.assertIn("127.0.0.1", sensor_command("check", "")[-1])
         self.assertEqual(sensor_command("stop", "")[-2:], ["stop", "cowrie"])
+
+    def test_local_lab_config_priority_and_validation(self):
+        cfg_file = self.root / "live-lab.local.json"
+        cfg_file.write_text(
+            json.dumps({
+                "cowrie_log": "file.json",
+                "cowrie_container": "from-file",
+                "local_review_enabled": True,
+                "startup_timeout": 30,
+            }),
+            encoding="utf-8",
+        )
+        cfg = load_local_lab_config(
+            self.root,
+            cli_cowrie_log=Path("cli.json"),
+            env={"COWRIE_LOG_PATH": "env.json", "COWRIE_CONTAINER": "from-env"},
+        )
+        self.assertEqual(cfg["cowrie_log"], Path("cli.json"))
+        self.assertEqual(cfg["cowrie_container"], "from-env")
+        self.assertTrue(cfg["local_review_enabled"])
+        self.assertEqual(cfg["startup_timeout"], 30.0)
+
+        cfg_file.write_text("{bad json", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "Malformed"):
+            load_local_lab_config(self.root, env={})
+
+        cfg_file.write_text(json.dumps({"startup_timeout": -5}), encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "startup_timeout"):
+            load_local_lab_config(self.root, env={})

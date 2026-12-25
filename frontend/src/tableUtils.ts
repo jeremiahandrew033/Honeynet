@@ -47,6 +47,9 @@ export function eventTypeToBadge(eventType: string): { variant: BadgeVariant; ca
   if (lower.includes('login.success')) {
     return { variant: 'low', category: 'Auth Success' };
   }
+  if (lower.includes('client.')) {
+    return { variant: 'neutral', category: 'SSH Client' };
+  }
   return { variant: 'neutral', category: 'Session Lifecycle' };
 }
 

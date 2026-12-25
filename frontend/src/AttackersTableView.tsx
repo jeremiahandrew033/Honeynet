@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Download, X } from 'lucide-react';
+import { fetchAttackerProfile } from './api';
 import {
   CopyButton,
   SearchInput,
@@ -11,7 +12,7 @@ import { SessionQueue, ModelScore } from './SessionQueue';
 import { indicators } from './threatAnalytics';
 import { TableTime } from './InvestigationControls';
 import { workspaceTime } from './sessionTelemetry';
-import type { AttackerSummary, SessionRecord } from './types';
+import type { AttackerSummary, SessionRecord, SourceIntelligenceProfile } from './types';
 
 type AttackerSort = 'session_count' | 'total_login_attempts' | 'total_commands' | 'total_downloads' | 'max_ml_score' | 'last_seen';
 
@@ -78,6 +79,22 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
   }, [attackers, searchIp, sortField, sortDir, scope]);
 
   const selected = filteredAndSorted.find(a => a.source_ip === selectedIp);
+  const [profile, setProfile] = useState<SourceIntelligenceProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+
+  useEffect(() => {
+    if (!selectedIp || demo) {
+      setProfile(null);
+      return;
+    }
+    let active = true;
+    setProfileLoading(true);
+    fetchAttackerProfile(selectedIp)
+      .then((res: SourceIntelligenceProfile) => { if (active) setProfile(res); })
+      .catch(() => { if (active) setProfile(null); })
+      .finally(() => { if (active) setProfileLoading(false); });
+    return () => { active = false; };
+  }, [selectedIp, demo]);
   const recent = selected ? sessions.filter(s => s.source_ip === selected.source_ip) : [];
   const initialLoading = !lastSync && loading && attackers.length === 0;
   const renderSortIcon = (f: AttackerSort) => (sortField !== f ? null : sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />);
@@ -154,6 +171,31 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
         {recent.length ? <>
           <p className="intel-muted">{Array.from(new Set(recent.map(s => sanitizeTelemetryText(s.protocol)))).join(', ')}
             {' · '}{indicators.map(i => i.name + ' ' + recent.filter(i.matches).length).join(' · ')}</p>
+          {!demo && (
+            <div style={{ margin: '10px 0 12px', padding: '10px 12px', background: 'var(--ds-surface-elevated, #161C24)', borderRadius: 6, border: '1px solid var(--ds-border, #252D38)', fontSize: 12 }}>
+              {profileLoading ? (
+                <span style={{ color: 'var(--ds-text-muted)' }}>Loading source intelligence…</span>
+              ) : profile ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <strong>Behavioral &amp; Attribution Profile</strong>
+                    <SeverityBadge
+                      label={profile.attribution.attribution === 'observed_proxy_address' ? 'Proxy / Bridge IP' : 'Observed Peer IP'}
+                      variant={profile.attribution.attribution === 'observed_proxy_address' ? 'medium' : 'neutral'}
+                    />
+                  </div>
+                  <span style={{ color: 'var(--ds-text-secondary)' }}>{profile.attribution.note}</span>
+                  <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px', color: 'var(--ds-text-primary)' }}>
+                    <span>Auth: {profile.auth_stats.attempts} att / {profile.auth_stats.successes} ok</span>
+                    <span>Files: {profile.file_transfers.downloads} dl / {profile.file_transfers.uploads} ul</span>
+                    <span>Alerts: {profile.alerts.length}</span>
+                    <span>Techniques: {Object.keys(profile.techniques).join(', ') || 'None'}</span>
+                  </div>
+                  <span style={{ fontSize: 11, color: 'var(--ds-text-muted)' }}>{profile.disclaimer}</span>
+                </div>
+              ) : null}
+            </div>
+          )}
           <SessionQueue rows={recent} onInspect={onInspect} />
         </> : <p role="status">No recent sessions from this address are in the loaded sample.</p>}
       </section>}

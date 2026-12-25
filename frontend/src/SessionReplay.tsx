@@ -1,0 +1,133 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  RotateCcw,
+} from 'lucide-react';
+import { sanitizeTelemetryText } from './tableUtils';
+import { workspaceTime } from './sessionTelemetry';
+import type { LiveEvent } from './types';
+
+interface SessionReplayProps {
+  events: LiveEvent[];
+  onSelectEvent?: (eventId: number) => void;
+}
+
+const SPEEDS = [0.5, 1, 2, 4, 8] as const;
+
+export const SessionReplay: React.FC<SessionReplayProps> = ({ events, onSelectEvent }) => {
+  const [index, setIndex] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState<number>(1);
+  const [skipIdle, setSkipIdle] = useState(true);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [filterType, setFilterType] = useState('ALL');
+
+  const filtered = useMemo(
+    () => events.filter((e) => filterType === 'ALL' || e.event_type === filterType),
+    [events, filterType],
+  );
+  const safeIdx = Math.min(index, Math.max(0, filtered.length - 1));
+  const current = filtered[safeIdx];
+
+  useEffect(() => {
+    if (!playing || filtered.length <= 1) return;
+    const baseMs = skipIdle ? 650 : 1200;
+    const timer = window.setTimeout(() => {
+      setIndex((i) => {
+        if (i + 1 >= filtered.length) {
+          setPlaying(false);
+          return i;
+        }
+        return i + 1;
+      });
+    }, Math.max(120, baseMs / speed));
+    return () => window.clearTimeout(timer);
+  }, [playing, safeIdx, filtered.length, speed, skipIdle]);
+
+  useEffect(() => {
+    if (current && onSelectEvent) {
+      onSelectEvent(current.id);
+    }
+  }, [current, onSelectEvent]);
+
+  if (!events.length) {
+    return <p style={{ fontSize: 12, color: 'var(--ds-text-muted)' }}>No events available for replay.</p>;
+  }
+
+  return (
+    <section
+      aria-label="Session Replay"
+      style={{
+        padding: 10,
+        borderRadius: 8,
+        border: '1px solid var(--ds-border, #252D38)',
+        background: 'var(--ds-bg, #090C10)',
+        position: fullscreen ? 'fixed' : 'relative',
+        inset: fullscreen ? 16 : undefined,
+        zIndex: fullscreen ? 80 : undefined,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+        <strong style={{ fontSize: 12.5 }}>Reconstructed Telemetry Replay</strong>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <select className="soc-select" aria-label="Replay event filter" value={filterType} onChange={(e) => { setFilterType(e.target.value); setIndex(0); setPlaying(false); }}>
+            <option value="ALL">All events ({events.length})</option>
+            {Array.from(new Set(events.map((e) => e.event_type))).map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>
+          <button type="button" className="tw-icon-btn" onClick={() => setFullscreen((v) => !v)} title="Toggle fullscreen replay">
+            {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <button type="button" className="tw-icon-btn" onClick={() => { setIndex(0); setPlaying(false); }} title="Restart">
+          <RotateCcw size={13} />
+        </button>
+        <button type="button" className="tw-icon-btn" disabled={safeIdx === 0} onClick={() => setIndex((i) => Math.max(0, i - 1))} title="Previous event">
+          <ChevronLeft size={13} />
+        </button>
+        <button type="button" className="tw-icon-btn" onClick={() => setPlaying((p) => !p)} title={playing ? 'Pause' : 'Play'}>
+          {playing ? <Pause size={13} /> : <Play size={13} />}
+          <span>{playing ? 'Pause' : 'Play'}</span>
+        </button>
+        <button type="button" className="tw-icon-btn" disabled={safeIdx + 1 >= filtered.length} onClick={() => setIndex((i) => Math.min(filtered.length - 1, i + 1))} title="Next event">
+          <ChevronRight size={13} />
+        </button>
+        <select className="soc-select" aria-label="Playback speed" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+          {SPEEDS.map((s) => <option key={s} value={s}>{s}x</option>)}
+        </select>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>
+          <input type="checkbox" checked={skipIdle} onChange={(e) => setSkipIdle(e.target.checked)} />
+          Skip idle
+        </label>
+      </div>
+
+      <input
+        type="range"
+        min={0}
+        max={Math.max(0, filtered.length - 1)}
+        value={safeIdx}
+        onChange={(e) => { setPlaying(false); setIndex(Number(e.target.value)); }}
+        aria-label="Replay timeline"
+      />
+
+      {current && (
+        <div className="mono" style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--ds-surface, #11161D)', fontSize: 12 }}>
+          <div>Event {safeIdx + 1} / {filtered.length} · #{current.id} · {workspaceTime(current.timestamp)}</div>
+          <div style={{ color: 'var(--ds-info, #38BDF8)', marginTop: 2 }}>{sanitizeTelemetryText(current.event_type)}</div>
+        </div>
+      )}
+    </section>
+  );
+};

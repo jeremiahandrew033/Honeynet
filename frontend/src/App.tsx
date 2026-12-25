@@ -67,6 +67,9 @@ const AdminWorkspace = lazy(() => import('./AdminWorkspace').then(module => ({ d
 const AlertWorkspace = lazy(() => import('./AlertWorkspace').then(module => ({ default: module.AlertWorkspace })));
 const CommandPalette = lazy(() => import('./CommandPalette').then(module => ({ default: module.CommandPalette })));
 const AccountSecurity = lazy(() => import('./AccountSecurity').then(module => ({ default: module.AccountSecurity })));
+const HoneypotControlCenter = lazy(() => import('./HoneypotControlCenter').then(module => ({ default: module.HoneypotControlCenter })));
+const HoneynetCopilot = lazy(() => import('./HoneynetCopilot').then(module => ({ default: module.HoneynetCopilot })));
+const ReportsView = lazy(() => import('./ReportsView').then(module => ({ default: module.ReportsView })));
 
 export function App() {
   // Keep session bootstrap and navigation outside lazy workspace boundaries.
@@ -81,6 +84,7 @@ function WorkspaceApp() {
   const prefersReduced = useReducedMotion();
   const [operator, setOperator] = useState<OperatorIdentity | null>(null);
   const [securityOpen, setSecurityOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [startupError, setStartupError] = useState(false);
   const [startupAttempt, setStartupAttempt] = useState(0);
@@ -214,7 +218,7 @@ function WorkspaceApp() {
         setOperator(res.operator);
         const initialHash = window.location.hash.replace(/^#/, '');
         const defaultTab = res.operator.role === 'admin' ? 'admin' : res.operator.role === 'analyst' ? 'overview' : 'viewer';
-        const allowedAnalyst = ['overview', 'live-events', 'threat-detection', 'ai-review', 'attackers', 'analytics', 'alerts', 'ml-perf', 'system-health'];
+        const allowedAnalyst = ['overview', 'live-events', 'threat-detection', 'ai-review', 'attackers', 'analytics', 'alerts', 'ml-perf', 'reports', 'control-center', 'system-health'];
         const allowed = res.operator.role === 'admin' ? [...allowedAnalyst, 'admin'] : res.operator.role === 'analyst' ? allowedAnalyst : ['viewer'];
         setActiveTab(allowed.includes(initialHash) ? initialHash : defaultTab);
         loadAllData();
@@ -809,6 +813,21 @@ function WorkspaceApp() {
           )}
 
           {/* TAB 8: SYSTEM HEALTH */}
+          {activeTab === 'reports' && (
+            <Suspense fallback={<WorkspaceLoading />}>
+              <ReportsView />
+            </Suspense>
+          )}
+
+          {activeTab === 'control-center' && (
+            <Suspense fallback={<WorkspaceLoading />}>
+              <HoneypotControlCenter
+                demoMode={demoMode}
+                onInspectSession={ev => setInspection({ id: ev.session_id, event: ev })}
+              />
+            </Suspense>
+          )}
+
           {activeTab === 'system-health' && (
             <div>
               <div className="soc-page-header">
@@ -907,6 +926,16 @@ function WorkspaceApp() {
           </AnimatePresence>
         </div>
         {inspection && <SessionInspector demo={demoMode} key={inspection.id} target={inspection} onClose={() => setInspection(null)} />}
+        {(operator.role === 'analyst' || operator.role === 'admin') && (
+          <Suspense fallback={null}>
+            <HoneynetCopilot
+              open={copilotOpen}
+              onOpenChange={setCopilotOpen}
+              context={inspection ? { session_id: inspection.id } : sessionDetail ? { session_id: sessionDetail.session.session_id } : undefined}
+              onSelectSession={sid => setInspection({ id: sid })}
+            />
+          </Suspense>
+        )}
       </main>
     </div>
   );

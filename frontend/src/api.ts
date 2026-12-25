@@ -180,6 +180,142 @@ export async function fetchSystemHealth() {
   return res.json();
 }
 
+export async function fetchControlCenter(force = false) {
+  const res = await request(`${API_BASE}/control-center${force ? '?force=true' : ''}`);
+  return res.json();
+}
+
+export async function fetchSessionCorrelation(sessionId: string) {
+  const res = await request(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/correlation`);
+  return res.json();
+}
+
+export async function explainSessionCorrelation(sessionId: string) {
+  const res = await request(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/correlation/explain`, {
+    method: 'POST',
+  });
+  return res.json();
+}
+
+export async function fetchAttackerProfile(sourceIp: string) {
+  const res = await request(`${API_BASE}/attackers/${encodeURIComponent(sourceIp)}/profile`);
+  return res.json();
+}
+
+export async function listCopilotConversations(q = '') {
+  const res = await request(`${API_BASE}/copilot/conversations${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  return res.json();
+}
+
+export async function createCopilotConversation(title = 'New Investigation') {
+  const res = await request(`${API_BASE}/copilot/conversations`, {
+    method: 'POST',
+    body: JSON.stringify({ title }),
+  });
+  return res.json();
+}
+
+export async function getCopilotConversation(convId: string) {
+  const res = await request(`${API_BASE}/copilot/conversations/${encodeURIComponent(convId)}`);
+  return res.json();
+}
+
+export async function renameCopilotConversation(convId: string, title: string) {
+  const res = await request(`${API_BASE}/copilot/conversations/${encodeURIComponent(convId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ title }),
+  });
+  return res.json();
+}
+
+export async function deleteCopilotConversation(convId: string) {
+  const res = await request(`${API_BASE}/copilot/conversations/${encodeURIComponent(convId)}`, {
+    method: 'DELETE',
+  });
+  return res.json();
+}
+
+export async function analyzeIncident(targetType: 'session' | 'alert', targetId: string) {
+  const res = await request(`${API_BASE}/copilot/analyze-incident`, {
+    method: 'POST',
+    body: JSON.stringify({ target_type: targetType, target_id: targetId }),
+  });
+  return res.json();
+}
+
+export async function listReports() {
+  const res = await request(`${API_BASE}/reports`);
+  return res.json();
+}
+
+export async function createReport(payload: {
+  report_type: string;
+  format: string;
+  target_id?: string;
+  timezone?: string;
+  use_ai?: boolean;
+}) {
+  const res = await request(`${API_BASE}/reports`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function deleteReport(reportId: string) {
+  const res = await request(`${API_BASE}/reports/${encodeURIComponent(reportId)}`, {
+    method: 'DELETE',
+  });
+  return res.json();
+}
+
+export function reportDownloadUrl(reportId: string) {
+  return `${API_BASE}/reports/${encodeURIComponent(reportId)}/download`;
+}
+
+export async function streamCopilotMessage(
+  convId: string,
+  question: string,
+  context: Record<string, unknown> | undefined,
+  onEvent: (event: string, data: Record<string, unknown>) => void,
+  signal?: AbortSignal,
+) {
+  const res = await request(`${API_BASE}/copilot/conversations/${encodeURIComponent(convId)}/messages`, {
+    method: 'POST',
+    headers: { Accept: 'text/event-stream' },
+    body: JSON.stringify({ question, context }),
+    signal,
+  });
+  if (!res.body) {
+    throw new Error(`Copilot request failed (${res.status})`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split('\n\n');
+    buffer = parts.pop() || '';
+    for (const part of parts) {
+      let evName = 'message';
+      let evData = '';
+      for (const line of part.split('\n')) {
+        if (line.startsWith('event:')) evName = line.slice(6).trim();
+        else if (line.startsWith('data:')) evData += line.slice(5).trim();
+      }
+      if (evData) {
+        try {
+          onEvent(evName, JSON.parse(evData));
+        } catch {
+          /* ignore malformed chunk */
+        }
+      }
+    }
+  }
+}
+
 export async function fetchAdminOperators() {
   const res = await request(`${API_BASE}/admin/operators`);
   return res.json();

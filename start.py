@@ -14,7 +14,14 @@ import time
 from urllib.request import urlopen
 import webbrowser
 
-from src.live_lab import lab_environment, wait_for_monitor
+from src.live_lab import lab_environment, load_local_lab_config, wait_for_monitor
+from src.private_vpn_health import (
+    check_cowrie_container,
+    check_docker_availability,
+    check_ollama_status,
+    check_ssh_listener,
+    check_tailscale_vpn,
+)
 
 ROOT = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
@@ -50,6 +57,38 @@ def wait_ready(url, processes, timeout=45, health=False, demo=None):
     raise RuntimeError(f"Service did not become ready: {url}. For health checks, verify the database is available.")
 
 
+def _map_state(raw_state: str) -> str:
+    return {
+        "healthy": "Ready",
+        "offline": "Offline",
+        "unavailable": "Offline",
+        "unverified": "Unverified",
+        "disabled": "Disabled",
+        "degraded": "Degraded",
+        "verified": "Ready",
+        "misconfigured": "Failed",
+    }.get(raw_state.lower(), "Unverified")
+
+
+def _print_lab_summary(summary: dict) -> None:
+    print("\n--- Honeynet Live Lab Summary ---")
+    for label in (
+        "Docker",
+        "Cowrie",
+        "SSH listener",
+        "VPN",
+        "Log ingestion",
+        "Database",
+        "ML classifier",
+        "Local AI",
+        "Backend",
+        "Frontend",
+        "Dashboard URL",
+    ):
+        print(f"  {label:<15}: {summary.get(label, 'Unverified')}")
+    print("---------------------------------\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Start Honeynet locally")
     mode = parser.add_mutually_exclusive_group()
@@ -82,9 +121,21 @@ def main():
             return 1
     children = []
     scratch = tempfile.TemporaryDirectory(prefix="honeynet-lab-check-") if args.live_lab and args.check else None
+    lab_cfg = None
     try:
         if args.live_lab:
-            env = lab_environment(scratch.name if scratch else ROOT, env, cowrie_log=args.cowrie_log)
+            lab_cfg = load_local_lab_config(ROOT, cli_cowrie_log=args.cowrie_log, env=env)
+            env = lab_environment(scratch.name if scratch else ROOT, env, cowrie_log=lab_cfg["cowrie_log"])
+            if lab_cfg["local_review_enabled"]:
+                env["HONEYNET_LOCAL_REVIEW"] = "1"
+                if lab_cfg["review_model"]:
+                    env["HONEYNET_REVIEW_MODEL"] = lab_cfg["review_model"]
+                if lab_cfg["review_digest"]:
+                    env["HONEYNET_REVIEW_DIGEST"] = lab_cfg["review_digest"]
+                if lab_cfg["review_stix"]:
+                    env["HONEYNET_REVIEW_STIX"] = lab_cfg["review_stix"]
+                if lab_cfg["review_stix_sha256"]:
+                    env["HONEYNET_REVIEW_STIX_SHA256"] = lab_cfg["review_stix_sha256"]
         if not demo:
             initialize = ("from src.live_lab import bootstrap; bootstrap()" if args.live_lab and not args.check
                           else "from database import init_runtime; init_runtime()")
@@ -92,12 +143,25 @@ def main():
             if result.returncode != 0:
                 raise RuntimeError("Database initialization or backup failed; operational startup refused.")
         process_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-        if args.live_lab:
+        if args.live_lab and lab_cfg is not None:
+            docker_st = check_docker_availability()
+            cowrie_st = check_cowrie_container(lab_cfg["cowrie_container"]) if docker_st["state"] == "healthy" else {"state": "offline"}
+            if cowrie_st["state"] != "healthy" and lab_cfg["auto_start_cowrie"] and not args.check and docker_st["state"] == "healthy":
+                subprocess.run(["docker", "start", lab_cfg["cowrie_container"]], cwd=ROOT, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                cowrie_st = check_cowrie_container(lab_cfg["cowrie_container"])
+            ollama_st = check_ollama_status()
+            if ollama_st["state"] != "healthy" and lab_cfg["auto_start_ollama"] and not args.check and shutil.which("ollama"):
+                ollama_env = dict(env, OLLAMA_HOST="127.0.0.1:11434")
+                if lab_cfg["ollama_models_dir"]:
+                    ollama_env["OLLAMA_MODELS"] = str(lab_cfg["ollama_models_dir"])
+                children.append(subprocess.Popen(["ollama", "serve"], cwd=ROOT, env=ollama_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **process_options))
+                time.sleep(1.0)
+                ollama_st = check_ollama_status()
             monitor = subprocess.Popen([sys.executable, "-m", "src.monitor", "--daemon", "--incremental"],
                                        cwd=ROOT, env=env, **process_options)
             children.append(monitor)
-            wait_for_monitor(env, monitor)
-            if args.cowrie_log is not None:
+            wait_for_monitor(env, monitor, timeout=lab_cfg["startup_timeout"])
+            if lab_cfg["cowrie_log"] is not None:
                 with closing(sqlite3.connect(env["HONEYPOT_DB_PATH"])) as db:
                     count = db.execute("SELECT COUNT(*) FROM raw_events").fetchone()[0]
                 print(f"External Cowrie log ready. Stored events: {count}. Sensor heartbeat is not monitored.")
@@ -114,6 +178,23 @@ def main():
         if combined:
             wait_ready(ui_url + "/demo-api/health", children, health=True, demo=True)
         wait_ready(ui_url, children)
+        if args.live_lab and lab_cfg is not None:
+            ssh_st = check_ssh_listener()
+            vpn_st = check_tailscale_vpn() if lab_cfg["vpn_diagnostics"] else {"state": "disabled"}
+            model_ok = Path(env["HONEYPOT_MODEL_PATH"]).is_file()
+            _print_lab_summary({
+                "Docker": _map_state(docker_st["state"]),
+                "Cowrie": _map_state(cowrie_st["state"]),
+                "SSH listener": _map_state(ssh_st["state"]),
+                "VPN": _map_state(vpn_st["state"]),
+                "Log ingestion": "Ready",
+                "Database": "Ready",
+                "ML classifier": "Ready" if model_ok else "Degraded",
+                "Local AI": _map_state(ollama_st["state"]) if lab_cfg["local_review_enabled"] else "Disabled",
+                "Backend": "Ready",
+                "Frontend": "Ready",
+                "Dashboard URL": f"{ui_url}/workspace.html",
+            })
         print(f"Honeynet {'DEMO (synthetic data)' if demo else 'local combined mode' if combined else 'Live Lab' if args.live_lab else 'normal mode'} is responding. Open {ui_url}.")
         print("Press Ctrl+C to stop the launcher services. Cowrie collection is managed separately.")
         if args.check:

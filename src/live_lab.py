@@ -10,6 +10,57 @@ import uuid
 
 MONITOR_KEY = "live_lab_monitor_v1"
 STALE_SECONDS = 30
+LOCAL_CONFIG_FILENAME = "live-lab.local.json"
+
+
+def load_local_lab_config(root, *, cli_cowrie_log=None, env=None):
+    """Load optional live-lab.local.json with priority: CLI > env > file > defaults."""
+    environ = os.environ if env is None else env
+    cfg_path = Path(root).resolve() / LOCAL_CONFIG_FILENAME
+    file_cfg = {}
+    if cfg_path.is_file():
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"Malformed {LOCAL_CONFIG_FILENAME}: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise RuntimeError(f"Malformed {LOCAL_CONFIG_FILENAME}: expected a JSON object.")
+        file_cfg = raw
+
+    timeout_val = file_cfg.get("startup_timeout", 45)
+    if isinstance(timeout_val, bool) or not isinstance(timeout_val, (int, float)) or timeout_val <= 0:
+        raise RuntimeError(f"Malformed {LOCAL_CONFIG_FILENAME}: startup_timeout must be a positive number.")
+
+    cowrie_log = cli_cowrie_log
+    if cowrie_log is None:
+        env_log = environ.get("COWRIE_LOG_PATH")
+        file_log = file_cfg.get("cowrie_log")
+        if env_log:
+            cowrie_log = Path(env_log)
+        elif isinstance(file_log, str) and file_log.strip():
+            cowrie_log = Path(file_log.strip())
+
+    local_review_env = environ.get("HONEYNET_LOCAL_REVIEW")
+    local_review_enabled = (
+        local_review_env == "1"
+        if local_review_env is not None
+        else bool(file_cfg.get("local_review_enabled", False))
+    )
+
+    return {
+        "cowrie_log": cowrie_log,
+        "cowrie_container": environ.get("COWRIE_CONTAINER") or str(file_cfg.get("cowrie_container") or "intelligent-honeypot"),
+        "auto_start_cowrie": bool(file_cfg.get("auto_start_cowrie", False)),
+        "ollama_models_dir": environ.get("OLLAMA_MODELS") or file_cfg.get("ollama_models_dir") or "",
+        "local_review_enabled": local_review_enabled,
+        "auto_start_ollama": bool(file_cfg.get("auto_start_ollama", False)),
+        "review_model": environ.get("HONEYNET_REVIEW_MODEL") or str(file_cfg.get("review_model") or ""),
+        "review_digest": environ.get("HONEYNET_REVIEW_DIGEST") or str(file_cfg.get("review_digest") or ""),
+        "review_stix": environ.get("HONEYNET_REVIEW_STIX") or str(file_cfg.get("review_stix") or ""),
+        "review_stix_sha256": environ.get("HONEYNET_REVIEW_STIX_SHA256") or str(file_cfg.get("review_stix_sha256") or ""),
+        "vpn_diagnostics": bool(file_cfg.get("vpn_diagnostics", True)),
+        "startup_timeout": float(timeout_val),
+    }
 
 
 def lab_environment(root, inherited, *, cowrie_log=None):

@@ -17,7 +17,7 @@ import type { LiveEvent } from './types';
 const scopes = [
   { label: 'All events', icon: Activity, matches: () => true },
   { label: 'Failed logins', icon: KeyRound, matches: (e: LiveEvent) => e.event_type === 'cowrie.login.failed' },
-  { label: 'Commands', icon: Terminal, matches: (e: LiveEvent) => e.event_type === 'cowrie.command.input' },
+  { label: 'Commands', icon: Terminal, matches: (e: LiveEvent) => e.event_type === 'cowrie.command.input' || e.event_type === 'cowrie.command.failed' },
   { label: 'Transfers', icon: Download, matches: (e: LiveEvent) => /download|upload/i.test(e.event_type) },
 ];
 

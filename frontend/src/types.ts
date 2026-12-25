@@ -167,8 +167,112 @@ export interface AttackMapping {
   candidates: AttackCandidate[];
 }
 
+export interface SessionClientMetadata {
+  client_version: string | null;
+  hassh: string | null;
+  file_downloads: number;
+  file_download_failures: number;
+  file_uploads: number;
+}
+
 export interface SessionDetail {
   session: SessionRecord;
   events: LiveEvent[];
+  client_metadata?: SessionClientMetadata;
   attack_mapping?: AttackMapping;
+}
+
+export interface SourceIntelligenceProfile {
+  source_ip: string;
+  attribution: { address: string; attribution: string; note: string };
+  first_seen: string | null;
+  last_seen: string | null;
+  session_count: number;
+  active_sessions: number;
+  closed_sessions: number;
+  auth_stats: { attempts: number; successes: number; root_sessions: number };
+  command_categories: Record<string, number>;
+  file_transfers: { downloads: number; download_failures: number; uploads: number };
+  techniques: Record<string, number>;
+  ml_distribution: Record<string, number>;
+  alerts: Array<{ id: number; alert_type: string; severity: string; session_id: string; timestamp: string }>;
+  disclaimer: string;
+}
+
+export interface HistoricalSimilarSession {
+  session_id: string;
+  similarity_score: number;
+  start_time: string | null;
+  status: string;
+  matching_features: string[];
+  differences: string[];
+  alerts: Array<{ id: number; alert_type: string; severity: string }>;
+  evidence_ids: number[];
+  techniques: string[];
+}
+
+export interface HistoricalCorrelationData {
+  session_id: string;
+  status: 'ok' | 'empty' | 'insufficient_evidence' | 'not_found';
+  similar_sessions: HistoricalSimilarSession[];
+  disclaimer: string;
+}
+
+export interface ControlCenterStatusItem {
+  state: string;
+  status?: string;
+  detail?: string;
+  note?: string;
+  binding?: string;
+  last_synced?: string | null;
+  log_state?: string;
+  tailscale_ips?: string[];
+  target?: string;
+  tailnet_only?: boolean;
+}
+
+export interface ControlCenterData {
+  demo_mode: boolean;
+  infrastructure: {
+    docker: ControlCenterStatusItem;
+    cowrie_container: ControlCenterStatusItem;
+    ssh_listener: ControlCenterStatusItem;
+    vpn: ControlCenterStatusItem;
+    private_forwarding: ControlCenterStatusItem;
+    database: ControlCenterStatusItem;
+    ingestion: ControlCenterStatusItem;
+    ml_model: ControlCenterStatusItem;
+    local_ai: ControlCenterStatusItem;
+  };
+  telemetry: {
+    metric_window: string;
+    active_sessions: number;
+    total_sessions: number;
+    failed_logins: number;
+    command_activity: number;
+    file_transfers: number;
+    unique_observed_ips: number;
+    last_recorded_activity: string | null;
+    recent_events: Array<{
+      id: number;
+      session_id: string;
+      timestamp: string;
+      event_type: string;
+      source_ip: string | null;
+      source_port: number | null;
+      sensor: string | null;
+    }>;
+  };
+  network: {
+    listener_binding: string;
+    vpn: ControlCenterStatusItem;
+    private_forwarding: ControlCenterStatusItem;
+    exposure_warnings: string[];
+    source_ip_limitation: string;
+    remote_verification_status: string;
+  };
+  diagnostics: {
+    checked_at: string;
+    issues: Array<{ service: string; state: string; guidance: string }>;
+  };
 }

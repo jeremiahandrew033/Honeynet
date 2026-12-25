@@ -1,0 +1,14 @@
+{
+  "cowrie_log": "D:\\Path\\To\\honeypot\\var\\log\\cowrie\\cowrie.json",
+  "cowrie_container": "intelligent-honeypot",
+  "auto_start_cowrie": false,
+  "ollama_models_dir": "D:\\Path\\To\\Ollama\\models",
+  "local_review_enabled": false,
+  "auto_start_ollama": false,
+  "review_model": "qwen2.5:3b",
+  "review_digest": "<64-hex-sha256-model-digest>",
+  "review_stix": "D:\\Path\\To\\enterprise-attack.json",
+  "review_stix_sha256": "<64-hex-sha256-stix-digest>",
+  "vpn_diagnostics": true,
+  "startup_timeout": 45
+}

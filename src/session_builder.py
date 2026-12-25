@@ -98,13 +98,22 @@ def calculate_session_features(events: List[Dict]) -> Dict:
             is_closed = True
             closed_event_timestamp = ts
             raw_duration = payload.get("duration")
-            if raw_duration is not None:
+            if raw_duration is not None and not isinstance(raw_duration, bool):
                 try:
                     dur_val = float(raw_duration)
                     if math.isfinite(dur_val) and dur_val >= 0:
                         explicit_duration = dur_val
                 except (ValueError, TypeError):
                     pass
+            if explicit_duration is None:
+                raw_duration_ms = payload.get("duration_ms")
+                if raw_duration_ms is not None and not isinstance(raw_duration_ms, bool):
+                    try:
+                        dur_ms = float(raw_duration_ms)
+                        if math.isfinite(dur_ms) and dur_ms >= 0:
+                            explicit_duration = dur_ms / 1000.0
+                    except (ValueError, TypeError):
+                        pass
 
         # 2. Login Metrics
         if event_type in ("cowrie.login.failed", "cowrie.login.success"):

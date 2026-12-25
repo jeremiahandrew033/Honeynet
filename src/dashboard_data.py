@@ -6,8 +6,10 @@ Security Guarantees:
 - Safely handles missing/empty databases without crashing or inventing fake metrics.
 """
 
+import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -36,6 +38,69 @@ def check_database_status(db_path: Optional[Union[str, Path]] = None) -> Tuple[b
         return True, "Database online"
     except Exception as exc:
         return False, f"Database error: {exc}"
+
+
+def get_control_center_telemetry(
+    db_path: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Compute exact aggregate telemetry metrics from SQLite (never paginated)."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    empty: Dict[str, Any] = {
+        "metric_window": "all_retained_records",
+        "active_sessions": 0,
+        "total_sessions": 0,
+        "failed_logins": 0,
+        "command_activity": 0,
+        "file_transfers": 0,
+        "unique_observed_ips": 0,
+        "last_recorded_activity": None,
+        "recent_events": [],
+    }
+    if not online:
+        return empty
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        sess_row = cursor.execute(
+            """
+            SELECT COUNT(*) AS total_sessions,
+                   SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_sessions,
+                   COUNT(DISTINCT CASE WHEN source_ip IS NOT NULL AND source_ip != '' THEN source_ip END) AS unique_ips
+            FROM sessions;
+            """
+        ).fetchone()
+        ev_row = cursor.execute(
+            """
+            SELECT SUM(CASE WHEN event_type = 'cowrie.login.failed' THEN 1 ELSE 0 END) AS failed_logins,
+                   SUM(CASE WHEN event_type IN ('cowrie.command.input', 'cowrie.command.failed') THEN 1 ELSE 0 END) AS command_activity,
+                   SUM(CASE WHEN event_type IN ('cowrie.session.file_download', 'cowrie.session.file_download.failed', 'cowrie.session.file_upload') THEN 1 ELSE 0 END) AS file_transfers,
+                   MAX(timestamp) AS last_recorded_activity
+            FROM raw_events;
+            """
+        ).fetchone()
+        recent = cursor.execute(
+            """
+            SELECT id, session_id, timestamp, event_type, source_ip, source_port, sensor
+            FROM raw_events
+            ORDER BY id DESC
+            LIMIT 8;
+            """
+        ).fetchall()
+        return {
+            "metric_window": "all_retained_records",
+            "active_sessions": int(sess_row["active_sessions"] or 0),
+            "total_sessions": int(sess_row["total_sessions"] or 0),
+            "failed_logins": int(ev_row["failed_logins"] or 0),
+            "command_activity": int(ev_row["command_activity"] or 0),
+            "file_transfers": int(ev_row["file_transfers"] or 0),
+            "unique_observed_ips": int(sess_row["unique_ips"] or 0),
+            "last_recorded_activity": ev_row["last_recorded_activity"],
+            "recent_events": [dict(r) for r in recent],
+        }
+    finally:
+        conn.close()
 
 
 def get_overview_metrics(db_path: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
@@ -280,6 +345,95 @@ def get_session_detail(
         )
         row = cursor.fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+_SSH_VERSION_RE = re.compile(
+    r"SSH-(?:1\.99|2\.0)-[A-Za-z0-9._+-]{1,64}(?: [A-Za-z0-9._+-]{1,48})?\Z",
+    re.ASCII,
+)
+_HASSH_RE = re.compile(r"[0-9a-f]{32}\Z", re.ASCII)
+
+
+def get_session_client_metadata(
+    session_id: str,
+    db_path: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Extract validated SSH client metadata and file-transfer counts for a session.
+
+    Never returns raw command inputs, filenames, URLs, or credentials.
+    """
+    empty: Dict[str, Any] = {
+        "client_version": None,
+        "hassh": None,
+        "file_downloads": 0,
+        "file_download_failures": 0,
+        "file_uploads": 0,
+    }
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return empty
+
+    conn = get_connection(target_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT event_type,
+                   CASE WHEN length(raw_payload) <= 4096 THEN raw_payload ELSE NULL END AS payload
+            FROM raw_events
+            WHERE session_id = ?
+              AND event_type IN ('cowrie.client.version', 'cowrie.client.kex')
+            ORDER BY id ASC
+            LIMIT 8;
+            """,
+            (session_id,),
+        )
+        client_version: Optional[str] = None
+        hassh: Optional[str] = None
+        for row in cursor.fetchall():
+            raw = row["payload"]
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if row["event_type"] == "cowrie.client.version" and client_version is None:
+                ver = obj.get("version")
+                if isinstance(ver, str) and _SSH_VERSION_RE.fullmatch(ver.strip()):
+                    client_version = ver.strip()
+            elif row["event_type"] == "cowrie.client.kex" and hassh is None:
+                digest = obj.get("hassh")
+                if isinstance(digest, str) and _HASSH_RE.fullmatch(digest.strip()):
+                    hassh = digest.strip()
+
+        cursor.execute(
+            """
+            SELECT event_type, COUNT(*) AS cnt
+            FROM raw_events
+            WHERE session_id = ?
+              AND event_type IN (
+                  'cowrie.session.file_download',
+                  'cowrie.session.file_download.failed',
+                  'cowrie.session.file_upload'
+              )
+            GROUP BY event_type;
+            """,
+            (session_id,),
+        )
+        counts = {r["event_type"]: int(r["cnt"]) for r in cursor.fetchall()}
+        return {
+            "client_version": client_version,
+            "hassh": hassh,
+            "file_downloads": counts.get("cowrie.session.file_download", 0),
+            "file_download_failures": counts.get("cowrie.session.file_download.failed", 0),
+            "file_uploads": counts.get("cowrie.session.file_upload", 0),
+        }
     finally:
         conn.close()
 

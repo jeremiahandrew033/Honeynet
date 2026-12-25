@@ -33,11 +33,13 @@ test('bound new feed rows without losing opening evidence or clearing a quiet se
 });
 
 test('ignore older or unrelated session metadata and respect explicit closure', () => {
-  const snapshot = { session_id: 'A', updated_at: '2026-12-24 01:00:00', status: 'active' };
+  const snapshot = { session_id: 'A', updated_at: '2026-12-24 01:00:00', status: 'active', end_time: '2026-12-24T01:00:00Z' };
   const current = { ...snapshot, updated_at: '2026-12-24 02:00:00', status: 'closed' };
   assert.equal(newestSession(snapshot, [current]), current);
   assert.equal(newestSession(current, [snapshot]), current);
   assert.equal(newestSession(snapshot, [{ ...current, session_id: 'B' }]), snapshot);
+  assert.equal(sessionStatus(snapshot), 'active');
   assert.equal(sessionStatus(current), 'closed');
+  assert.equal(sessionStatus({ end_time: '2026-12-24T02:00:00Z' }), 'closed');
   assert.equal(sessionStatus({}), 'unknown');
 });

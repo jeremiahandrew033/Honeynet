@@ -224,6 +224,96 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
             "CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity);"
         )
 
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS session_behavior_profiles (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                profile_version INTEGER NOT NULL DEFAULT 1,
+                summary_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS copilot_conversations (
+                id TEXT PRIMARY KEY,
+                operator_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_copilot_conv_op ON copilot_conversations(operator_id, updated_at);")
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS copilot_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id TEXT NOT NULL REFERENCES copilot_conversations(id) ON DELETE CASCADE,
+                role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                citations_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_copilot_msg_conv ON copilot_messages(conversation_id, id);")
+
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS generated_reports (
+                id TEXT PRIMARY KEY,
+                operator_id INTEGER NOT NULL,
+                report_type TEXT NOT NULL,
+                format TEXT NOT NULL CHECK(format IN ('pdf', 'csv', 'json')),
+                title TEXT NOT NULL,
+                date_from TEXT,
+                date_to TEXT,
+                timezone TEXT NOT NULL DEFAULT 'UTC',
+                target_id TEXT,
+                sha256 TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ready',
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS report_schedules (
+                id TEXT PRIMARY KEY,
+                operator_id INTEGER NOT NULL,
+                frequency TEXT NOT NULL CHECK(frequency IN ('daily', 'weekly')),
+                enabled INTEGER NOT NULL DEFAULT 0,
+                format TEXT NOT NULL DEFAULT 'pdf',
+                timezone TEXT NOT NULL DEFAULT 'UTC',
+                retention_days INTEGER NOT NULL DEFAULT 30,
+                use_ai INTEGER NOT NULL DEFAULT 0,
+                last_run_key TEXT,
+                last_status TEXT,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS session_annotations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                operator_id INTEGER NOT NULL,
+                operator_name TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('note', 'bookmark')),
+                event_id INTEGER,
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+            );
+            """
+        )
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sess_ann_sid ON session_annotations(session_id, id);")
+
         # 4. system_state table
         cursor.execute(
             """

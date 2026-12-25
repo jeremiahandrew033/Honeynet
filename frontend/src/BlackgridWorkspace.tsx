@@ -481,9 +481,21 @@ export const BlackgridWorkspace: React.FC<BlackgridWorkspaceProps> = ({
                 <div className="tw-kv-row">
                   <span>End</span>
                   <span className="tw-kv-val mono">
-                    {sessionDetail.session.end_time ? workspaceTime(sessionDetail.session.end_time) : status === 'active' ? 'Active' : '—'}
+                    {status === 'active' ? 'Active' : sessionDetail.session.end_time ? workspaceTime(sessionDetail.session.end_time) : '—'}
                   </span>
                 </div>
+                {snapshot?.client_metadata?.client_version && (
+                  <div className="tw-kv-row">
+                    <span>SSH Client</span>
+                    <span className="tw-kv-val mono">{sanitizeTelemetryText(snapshot.client_metadata.client_version)}</span>
+                  </div>
+                )}
+                {snapshot?.client_metadata?.hassh && (
+                  <div className="tw-kv-row">
+                    <span>HASSH</span>
+                    <span className="tw-kv-val mono">{sanitizeTelemetryText(snapshot.client_metadata.hassh)}</span>
+                  </div>
+                )}
                 <div className="tw-kv-row">
                   <span>Duration</span>
                   <span className="tw-kv-val mono">{Number.isFinite(sessionDetail.session.duration_sec) ? sessionDetail.session.duration_sec.toFixed(1) + 's' : '—'}</span>

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 from typing import Any, Dict, Optional, Tuple, Union
@@ -107,13 +108,52 @@ def load_or_create_hmac_key(key_path: Optional[Union[str, Path]] = None) -> byte
         raise HmacKeyError("HMAC key could not be safely loaded or created.") from None
 
 
+_COWRIE_LOGIN_MESSAGE_RE = re.compile(
+    r"\A(login attempt \[[^/\[\]\r\n]*?/).*(\] (?:succeeded|failed))\Z",
+    re.DOTALL,
+)
+
+
+def _scrub_message_credentials(
+    message: str,
+    event_id: str,
+    sensitive_strings: Tuple[str, ...],
+) -> str:
+    """Redact credentials interpolated by Cowrie into rendered event `message` strings."""
+    matched = _COWRIE_LOGIN_MESSAGE_RE.match(message)
+    if matched:
+        return f"{matched.group(1)}[REDACTED]{matched.group(2)}"
+    if event_id.startswith("cowrie.login."):
+        return "[REDACTED]"
+    cleaned = message
+    for secret in sensitive_strings:
+        if secret in cleaned:
+            if len(secret) >= 3:
+                cleaned = cleaned.replace(secret, "[REDACTED]")
+            else:
+                return "[REDACTED]"
+    return cleaned
+
+
 def redact_sensitive_data(obj: Any) -> Any:
-    """Recursively scrub sensitive credential fields from dicts and lists."""
+    """Recursively scrub sensitive credential fields and rendered auth messages."""
     if isinstance(obj, dict):
+        event_id = str(obj.get("eventid") or obj.get("event_type") or "")
+        sensitive_strings = tuple(
+            value
+            for key, value in obj.items()
+            if _sensitive_key(key) and isinstance(value, str) and value
+        )
         sanitized = {}
         for key, value in obj.items():
             if _sensitive_key(key):
                 sanitized[key] = "[REDACTED]"
+            elif (
+                isinstance(value, str)
+                and str(key).casefold() in ("message", "msg")
+                and (event_id.startswith("cowrie.login.") or sensitive_strings)
+            ):
+                sanitized[key] = _scrub_message_credentials(value, event_id, sensitive_strings)
             else:
                 sanitized[key] = redact_sensitive_data(value)
         return sanitized

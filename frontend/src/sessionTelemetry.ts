@@ -18,8 +18,9 @@ export function workspaceTime(value: string | null | undefined) {
 }
 
 export function sessionStatus(record: SessionRecord) {
+  if (record.status === 'active') return 'active';
   if (record.status === 'closed' || record.end_time) return 'closed';
-  return record.status === 'active' ? 'active' : 'unknown';
+  return 'unknown';
 }
 
 export function newestSession(snapshot: SessionRecord, sessions: SessionRecord[]) {

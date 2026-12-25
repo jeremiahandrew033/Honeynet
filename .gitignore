@@ -87,3 +87,4 @@ frontend/.env*.local
 docs/showcase-candidates/
 
 .live-lab/
+live-lab.local.json

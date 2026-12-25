@@ -3,8 +3,10 @@ import {
   BarChart3,
   Bell,
   Cpu,
+  FileText,
   HeartPulse,
   Radar,
+  Server,
   ShieldAlert,
   Users,
 } from 'lucide-react';
@@ -62,6 +64,8 @@ export function buildNavCategories(
       title: 'System & Access',
       items: [
         { id: 'ml-perf', label: 'ML Classifier', icon: Cpu },
+        { id: 'reports', label: 'Reports', icon: FileText },
+        { id: 'control-center', label: 'Control Center', icon: Server },
         { id: 'system-health', label: 'System Health', icon: HeartPulse },
         ...(role === 'admin'
           ? [{ id: 'admin', label: 'Administration', icon: Users }]

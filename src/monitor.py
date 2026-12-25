@@ -19,6 +19,7 @@ from src.live_lab import current_run, record_pass
 from src.ioc_detection import watchlist_revision
 from src.ml.artifact_security import verified_model_bytes, ModelIntegrityError
 from src.alerts import process_alerts_for_sessions
+from src.historical_correlation import sync_behavior_profiles
 from src.ingestion import ingest_cowrie_logs
 from src.session_builder import reconstruct_sessions
 
@@ -142,6 +143,7 @@ def _run_pipeline_pass(
     if selected is None:
         invalidate_detection_checkpoint(target_db)
     sessions_reconstructed = reconstruct_sessions(db_path=target_db, **({"target_session_ids": selected} if selected is not None else {}))
+    sync_behavior_profiles(db_path=target_db, target_session_ids=selected)
     logger.info("Session reconstruction completed: %d sessions updated", sessions_reconstructed)
 
     # Step 3 & 4: Classify sessions and generate alerts

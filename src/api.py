@@ -14,6 +14,7 @@ import json
 import asyncio
 import os
 from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from pathlib import Path
 import time
 from time import monotonic as rate_clock
@@ -30,7 +31,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from config import DB_PATH, MODEL_PATH, DEMO_MODE, DEMO_USERNAMES
+from config import COWRIE_LOG_PATH, DB_PATH, MODEL_PATH, DEMO_MODE, DEMO_USERNAMES
 from src.demo_data import demo_accounts
 from src.live_lab import current_run
 from database import get_connection, init_db, auth_db_path, init_auth_db
@@ -50,9 +51,11 @@ from src.dashboard_data import (
     check_database_status,
     get_alerts,
     get_attacker_summary,
+    get_control_center_telemetry,
     get_event_type_distribution,
     get_live_events,
     get_overview_metrics,
+    get_session_client_metadata,
     get_session_detail,
     get_session_events,
     get_sessions,
@@ -792,8 +795,274 @@ def api_session_detail(
     return {
         "session": sess,
         "events": events,
+        "client_metadata": get_session_client_metadata(session_id, db_path=DB_PATH),
         "attack_mapping": review.mapping(DB_PATH, session_id),
     }
+
+
+@app.get("/api/sessions/{session_id}/correlation")
+def api_session_correlation(
+    session_id: str,
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.historical_correlation import get_historical_correlation
+
+    sess = get_session_detail(session_id, db_path=DB_PATH)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return get_historical_correlation(DB_PATH, session_id)
+
+
+@app.post("/api/sessions/{session_id}/correlation/explain")
+async def api_session_correlation_explain(
+    session_id: str,
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.historical_correlation import explain_correlation_with_ai
+
+    sess = get_session_detail(session_id, db_path=DB_PATH)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return await run_in_threadpool(explain_correlation_with_ai, DB_PATH, session_id, review.settings())
+
+
+class CopilotCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(default="New Investigation", min_length=1, max_length=120)
+
+
+class CopilotRenameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(..., min_length=1, max_length=120)
+
+
+class CopilotMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(..., min_length=1, max_length=2000)
+    context: Optional[Dict[str, Any]] = None
+
+
+class IncidentAnalysisRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_type: str = Field(..., pattern="^(session|alert)$")
+    target_id: str = Field(..., min_length=1, max_length=256)
+
+
+@app.get("/api/copilot/conversations")
+def api_copilot_list_conversations(
+    q: str = Query(default="", max_length=120),
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> List[Dict[str, Any]]:
+    from src.copilot import list_conversations
+
+    return list_conversations(DB_PATH, operator["operator_id"], query=q)
+
+
+@app.post("/api/copilot/conversations", status_code=201)
+def api_copilot_create_conversation(
+    payload: CopilotCreateRequest,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.copilot import create_conversation
+
+    return create_conversation(DB_PATH, operator["operator_id"], title=payload.title)
+
+
+@app.get("/api/copilot/conversations/{conv_id}")
+def api_copilot_get_conversation(
+    conv_id: str,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.copilot import get_conversation
+
+    conv = get_conversation(DB_PATH, operator["operator_id"], conv_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conv
+
+
+@app.patch("/api/copilot/conversations/{conv_id}")
+def api_copilot_rename_conversation(
+    conv_id: str,
+    payload: CopilotRenameRequest,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.copilot import rename_conversation
+
+    if not rename_conversation(DB_PATH, operator["operator_id"], conv_id, payload.title):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"status": "renamed"}
+
+
+@app.delete("/api/copilot/conversations/{conv_id}")
+def api_copilot_delete_conversation(
+    conv_id: str,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.copilot import delete_conversation
+
+    if not delete_conversation(DB_PATH, operator["operator_id"], conv_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"status": "deleted"}
+
+
+@app.post("/api/copilot/conversations/{conv_id}/messages")
+async def api_copilot_send_message(
+    conv_id: str,
+    payload: CopilotMessageRequest,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+):
+    from src.copilot import append_message, get_conversation, stream_copilot_reply
+
+    conv = get_conversation(DB_PATH, operator["operator_id"], conv_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    append_message(DB_PATH, conv_id, "user", payload.question)
+    log_audit_event("COPILOT_QUERY", username=operator["username"], details=conv_id, db_path=DB_PATH)
+    history = conv.get("messages", [])
+    cfg = review.settings()
+
+    def event_stream():
+        chunks: List[str] = []
+        final_citations: Dict[str, Any] = {}
+        for event_name, data in stream_copilot_reply(DB_PATH, payload.question, history, payload.context, cfg):
+            if event_name == "token":
+                chunks.append(data.get("text", ""))
+            elif event_name == "done":
+                final_citations = data.get("citations", {})
+            yield f"event: {event_name}\ndata: {json.dumps(data)}\n\n"
+        if chunks:
+            append_message(DB_PATH, conv_id, "assistant", "".join(chunks), final_citations)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/copilot/analyze-incident")
+async def api_copilot_analyze_incident(
+    payload: IncidentAnalysisRequest,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.copilot import analyze_incident
+
+    log_audit_event("COPILOT_INCIDENT_ANALYSIS", username=operator["username"], details=f"{payload.target_type}:{payload.target_id}", db_path=DB_PATH)
+    result = await run_in_threadpool(analyze_incident, DB_PATH, payload.target_type, payload.target_id, review.settings())
+    if result is None:
+        raise HTTPException(status_code=404, detail="Target session or alert not found")
+    return result
+
+
+class ReportCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    report_type: str = Field(..., pattern="^(session|incident|source|daily|weekly|custom)$")
+    format: str = Field(default="pdf", pattern="^(pdf|csv|json)$")
+    target_id: Optional[str] = Field(default=None, max_length=256)
+    date_from: Optional[str] = Field(default=None, max_length=64)
+    date_to: Optional[str] = Field(default=None, max_length=64)
+    timezone: str = Field(default="UTC", max_length=64)
+    use_ai: bool = False
+
+
+class AnnotationCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str = Field(..., pattern="^(note|bookmark)$")
+    event_id: Optional[int] = None
+    body: str = Field(..., min_length=1, max_length=1000)
+
+
+@app.get("/api/reports")
+def api_list_reports(operator: Dict[str, Any] = Depends(require_role("analyst"))) -> List[Dict[str, Any]]:
+    from src.reports import list_reports
+
+    return list_reports(DB_PATH, operator["operator_id"], operator["role"])
+
+
+@app.post("/api/reports", status_code=201)
+async def api_create_report(
+    payload: ReportCreateRequest,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.reports import generate_and_store_report
+
+    log_audit_event("REPORT_GENERATED", username=operator["username"], details=f"{payload.report_type}:{payload.format}", db_path=DB_PATH)
+    return await run_in_threadpool(
+        generate_and_store_report,
+        DB_PATH,
+        operator["operator_id"],
+        report_type=payload.report_type,
+        fmt=payload.format,
+        target_id=payload.target_id,
+        date_from=payload.date_from,
+        date_to=payload.date_to,
+        tz_name=payload.timezone,
+        use_ai=payload.use_ai,
+        ai_config=review.settings(),
+    )
+
+
+@app.get("/api/reports/{report_id}/download")
+def api_download_report(
+    report_id: str,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+):
+    from src.reports import get_report_file
+
+    found = get_report_file(DB_PATH, report_id, operator["operator_id"], operator["role"])
+    if not found:
+        raise HTTPException(status_code=404, detail="Report not found")
+    meta, path = found
+    media = "application/pdf" if meta["format"] == "pdf" else "text/csv" if meta["format"] == "csv" else "application/json"
+    log_audit_event("REPORT_DOWNLOADED", username=operator["username"], details=report_id, db_path=DB_PATH)
+    return Response(
+        content=path.read_bytes(),
+        media_type=media,
+        headers={
+            "Content-Disposition": f'attachment; filename="{path.name}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.delete("/api/reports/{report_id}")
+def api_delete_report(
+    report_id: str,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.reports import delete_report
+
+    if not delete_report(DB_PATH, report_id, operator["operator_id"], operator["role"]):
+        raise HTTPException(status_code=404, detail="Report not found")
+    log_audit_event("REPORT_DELETED", username=operator["username"], details=report_id, db_path=DB_PATH)
+    return {"status": "deleted"}
+
+
+@app.get("/api/sessions/{session_id}/annotations")
+def api_list_annotations(
+    session_id: str,
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> List[Dict[str, Any]]:
+    with closing(get_connection(DB_PATH)) as conn:
+        rows = conn.execute(
+            "SELECT id, session_id, operator_name, kind, event_id, body, created_at FROM session_annotations WHERE session_id = ? ORDER BY id DESC LIMIT 100;",
+            (session_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/sessions/{session_id}/annotations", status_code=201)
+def api_create_annotation(
+    session_id: str,
+    payload: AnnotationCreateRequest,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    with closing(get_connection(DB_PATH)) as conn:
+        with conn:
+            cur = conn.execute(
+                "INSERT INTO session_annotations(session_id, operator_id, operator_name, kind, event_id, body) VALUES(?, ?, ?, ?, ?, ?);",
+                (session_id, operator["operator_id"], operator["username"], payload.kind, payload.event_id, payload.body.strip()),
+            )
+            row = conn.execute("SELECT id, session_id, operator_name, kind, event_id, body, created_at FROM session_annotations WHERE id = ?;", (cur.lastrowid,)).fetchone()
+    return dict(row)
 
 
 @app.post("/api/sessions/{session_id}/review", status_code=202)
@@ -837,6 +1106,19 @@ def local_review_status(operator: dict = Depends(require_role("analyst"))):
 @app.get("/api/attackers")
 def api_attackers(_user: Dict[str, Any] = Depends(require_role("analyst"))) -> List[Dict[str, Any]]:
     return get_attacker_summary(db_path=DB_PATH)
+
+
+@app.get("/api/attackers/{source_ip}/profile")
+def api_attacker_profile(
+    source_ip: str,
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.historical_correlation import get_source_intelligence_profile
+
+    profile = get_source_intelligence_profile(DB_PATH, source_ip)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Source IP not found")
+    return profile
 
 
 @app.get("/api/distribution")
@@ -965,6 +1247,84 @@ def api_ml_performance(_user: Dict[str, Any] = Depends(require_role("analyst")))
 @app.get("/api/system-health")
 def api_system_health(_user: Dict[str, Any] = Depends(require_role("analyst"))) -> Dict[str, Any]:
     return get_system_health(db_path=DB_PATH)
+
+
+def _build_control_center_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
+    from src.private_vpn_health import get_cached_network_diagnostics
+
+    health = get_system_health(db_path=DB_PATH)
+    telemetry = get_control_center_telemetry(db_path=DB_PATH)
+    net = get_cached_network_diagnostics(COWRIE_LOG_PATH, DB_PATH, force_refresh=force_refresh)
+    ai_status = review.model_status() if not DEMO_MODE else {"status": "disabled"}
+
+    container_state = (
+        "healthy"
+        if health["container"]["status"] == "Available"
+        else "unverified"
+        if health["container"]["status"] == "Not monitored"
+        else "offline"
+    )
+    live_lab = health.get("live_lab") or {}
+    ssh_state = (
+        "healthy"
+        if container_state == "healthy" or live_lab.get("state") == "recent"
+        else "unverified"
+        if net["log_ingestion"]["state"] in ("healthy", "unverified") and telemetry["total_sessions"] > 0
+        else "offline"
+    )
+
+    issues = []
+    if net["vpn"]["state"] != "healthy":
+        issues.append({"service": "Tailscale VPN", "state": net["vpn"]["state"], "guidance": "Start Tailscale on the host if remote lab access is needed."})
+    if net["private_forwarding"]["state"] != "healthy":
+        issues.append({"service": "Private Forwarding", "state": net["private_forwarding"]["state"], "guidance": "Verify `tailscale serve status` maps TCP 2222 -> 127.0.0.1:2222 (tailnet only)."})
+    if net["ollama"]["state"] != "healthy":
+        issues.append({"service": "Local AI (Ollama)", "state": net["ollama"]["state"], "guidance": "Start local Ollama on 127.0.0.1:11434 if opt-in AI review is desired; monitoring continues normally."})
+    if health["ml_model"]["status"] != "Available":
+        issues.append({"service": "ML Classifier", "state": "unavailable", "guidance": "Verify signed model-v3.joblib and matching scikit-learn runtime; deterministic rules remain active."})
+    if live_lab.get("state") in ("monitor_stale", "monitor_error"):
+        issues.append({"service": "Ingestion Monitor", "state": "stale", "guidance": "Check the Live Lab launcher terminal for monitor errors."})
+
+    return {
+        "demo_mode": DEMO_MODE,
+        "infrastructure": {
+            "docker": {"state": "unverified", "note": "Docker socket access disabled in API"},
+            "cowrie_container": {"state": container_state, "note": health["container"]["note"]},
+            "ssh_listener": {"state": ssh_state, "binding": "127.0.0.1:2222", "note": "Derived passively from telemetry/heartbeat (no active probe)"},
+            "vpn": net["vpn"],
+            "private_forwarding": net["private_forwarding"],
+            "database": {"state": "healthy" if health["database"]["status"] == "Online" else "offline", "status": health["database"]["status"]},
+            "ingestion": {
+                "state": "healthy" if health["ingestion"]["status"] == "Available" else "offline",
+                "status": health["ingestion"]["status"],
+                "last_synced": health["ingestion"].get("last_synced"),
+                "log_state": net["log_ingestion"]["state"],
+            },
+            "ml_model": {"state": "healthy" if health["ml_model"]["status"] == "Available" else "unavailable", "status": health["ml_model"]["status"]},
+            "local_ai": {"state": "healthy" if ai_status.get("status") == "verified" else ai_status.get("status", "offline"), "detail": ai_status.get("status", "offline")},
+        },
+        "telemetry": telemetry,
+        "network": {
+            "listener_binding": "127.0.0.1:2222",
+            "vpn": net["vpn"],
+            "private_forwarding": net["private_forwarding"],
+            "exposure_warnings": net["private_forwarding"].get("exposed_private_ports", []),
+            "source_ip_limitation": net["source_ip_limitation"],
+            "remote_verification_status": "pending_manual",
+        },
+        "diagnostics": {
+            "checked_at": net["checked_at"],
+            "issues": issues,
+        },
+    }
+
+
+@app.get("/api/control-center")
+async def api_control_center(
+    force: bool = Query(default=False),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    return await run_in_threadpool(_build_control_center_snapshot, force)
 
 
 # ---------------------------------------------------------------------------
