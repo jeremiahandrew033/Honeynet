@@ -15,6 +15,9 @@ def wait_ports_free(ports):
         all_free=True
         for port in ports:
             with socket.socket() as sock:
+                # On POSIX, closed connections can remain in TIME_WAIT after shutdown.
+                if os.name == "posix":
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try:
                     sock.bind(("127.0.0.1",port))
                 except OSError:
@@ -32,7 +35,12 @@ def main():
                  HONEYPOT_MODEL_PATH=str(Path(directory)/"model.joblib"),
                  HONEYPOT_HMAC_KEY_PATH=str(Path(directory)/"key"),COWRIE_LOG_PATH=str(Path(directory)/"log.json"))
         for mode in ([],["--normal-only"],["--live-lab"]):
-            subprocess.run([sys.executable,"start.py","--check",*mode],cwd=ROOT,env=env,timeout=150,check=True)
+            # The normal DB fixture uses log.json. Supplying that path in Live Lab
+            # opts into external-log mode, which requires an existing cowrie.json.
+            mode_env = env.copy()
+            if "--live-lab" in mode:
+                mode_env.pop("COWRIE_LOG_PATH", None)
+            subprocess.run([sys.executable,"start.py","--check",*mode],cwd=ROOT,env=mode_env,timeout=150,check=True)
             wait_ports_free((5173,8001,8003))
         source = Path(directory) / "existing sensor" / "cowrie.json"
         source.parent.mkdir()

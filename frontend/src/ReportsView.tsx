@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, FileText, Plus, Trash2 } from 'lucide-react';
-import { createReport, deleteReport, listReports, reportDownloadUrl } from './api';
+import { createReport, deleteReport, listReports, downloadReport } from './api';
 import { SeverityBadge } from './TablePrimitives';
 import { workspaceTime } from './sessionTelemetry';
 import { sanitizeTelemetryText } from './tableUtils';
@@ -25,6 +25,11 @@ export const ReportsView: React.FC = () => {
   const [reportType, setReportType] = useState('daily');
   const [format, setFormat] = useState('pdf');
   const [targetId, setTargetId] = useState('');
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
+  const custom = reportType === 'custom';
+  const targeted = ['session', 'source', 'incident'].includes(reportType);
+  const supportsAi = reportType === 'session' || reportType === 'incident';
   const [useAi, setUseAi] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -45,19 +50,27 @@ export const ReportsView: React.FC = () => {
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (custom && start >= end) {
+      setError('Choose an end time after the start.');
+      return;
+    }
     setCreating(true);
     setError('');
     try {
       await createReport({
         report_type: reportType,
         format,
-        target_id: targetId.trim() || undefined,
+        target_id: targeted ? targetId.trim() : undefined,
+        date_from: custom ? start + 'Z' : undefined,
+        date_to: custom ? end + 'Z' : undefined,
         timezone: 'UTC',
-        use_ai: useAi,
+        use_ai: supportsAi && useAi,
       });
       await refresh();
-    } catch {
-      setError('Report generation failed.');
+    } catch (err) {
+      setError(err instanceof Error && err.message.includes('422')
+        ? 'Check the report period or choose an existing target.'
+        : 'Report generation failed.');
     } finally {
       setCreating(false);
     }
@@ -84,7 +97,7 @@ export const ReportsView: React.FC = () => {
       <form className="soc-toolbar-card" onSubmit={(e) => void handleGenerate(e)}>
         <div className="soc-toolbar-row">
           <div className="soc-toolbar-controls">
-            <select className="soc-select" aria-label="Report type" value={reportType} onChange={(e) => setReportType(e.target.value)}>
+            <select className="soc-select" aria-label="Report type" value={reportType} onChange={(e) => { setTargetId(''); setReportType(e.target.value); }}>
               <option value="daily">Daily Summary (24h)</option>
               <option value="weekly">Weekly Summary (7d)</option>
               <option value="session">Session Report</option>
@@ -97,17 +110,23 @@ export const ReportsView: React.FC = () => {
               <option value="csv">CSV</option>
               <option value="json">JSON</option>
             </select>
-            <input
-              className="soc-input"
-              type="text"
-              placeholder="Optional Session / Alert / IP…"
-              value={targetId}
-              onChange={(e) => setTargetId(e.target.value)}
-            />
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-              <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} />
+            {custom && <>
+              <label>From (UTC)
+                <input className="soc-input" type="datetime-local" required value={start} onChange={e => setStart(e.target.value)} />
+              </label>
+              <label>Until (UTC, exclusive)
+                <input className="soc-input" type="datetime-local" required value={end} onChange={e => setEnd(e.target.value)} />
+              </label>
+            </>}
+            {targeted && <label>
+              {reportType === 'session' ? 'Session ID' : reportType === 'incident' ? 'Alert ID' : 'Source IP'}
+              <input className="soc-input" type="text" required maxLength={256} value={targetId}
+                onChange={e => setTargetId(e.target.value)} />
+            </label>}
+            {supportsAi && <label>
+              <input type="checkbox" checked={useAi} onChange={e => setUseAi(e.target.checked)} />
               Include local AI summary
-            </label>
+            </label>}
           </div>
           <button type="submit" className="viewer-button primary" disabled={creating}>
             <Plus size={14} />
@@ -151,9 +170,12 @@ export const ReportsView: React.FC = () => {
                     <td className="mono">{workspaceTime(r.created_at)}</td>
                     <td>
                       <div style={{ display: 'inline-flex', gap: 6 }}>
-                        <a className="viewer-button" href={reportDownloadUrl(r.id)} download>
+                        <button type="button" className="viewer-button" onClick={() => {
+                          setError('');
+                          void downloadReport(r.id, r.format).catch(() => setError('Report download failed.'));
+                        }}>
                           <Download size={13} /> Download
-                        </a>
+                        </button>
                         <button type="button" className="tw-icon-btn" onClick={() => void handleDelete(r.id)} aria-label={`Delete ${r.id}`}>
                           <Trash2 size={13} />
                         </button>

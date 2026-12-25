@@ -1,3 +1,4 @@
+import { mergeLiveFeed } from './sessionTelemetry';
 import { LiveLab } from './LiveLab';
 import { SessionInspector, type Inspection } from './SessionInspector';
 import { Intelligence, SensorStatus } from './Intelligence';
@@ -22,7 +23,6 @@ import {
   fetchAttackers,
   fetchEventDistribution,
   fetchAlerts,
-  fetchMLPerformance,
   fetchSystemHealth,
   fetchCurrentUser,
   logout,
@@ -56,7 +56,6 @@ import type {
   AttackerSummary,
   EventTypeDistribution,
   AlertRecord,
-  MLPerformanceData,
   SystemHealthData,
 } from './types';
 import { BehaviorAnalytics } from './BehaviorAnalytics';
@@ -69,6 +68,7 @@ const CommandPalette = lazy(() => import('./CommandPalette').then(module => ({ d
 const AccountSecurity = lazy(() => import('./AccountSecurity').then(module => ({ default: module.AccountSecurity })));
 const HoneypotControlCenter = lazy(() => import('./HoneypotControlCenter').then(module => ({ default: module.HoneypotControlCenter })));
 const HoneynetCopilot = lazy(() => import('./HoneynetCopilot').then(module => ({ default: module.HoneynetCopilot })));
+const ClassifierView = lazy(() => import('./ClassifierView'));
 const ReportsView = lazy(() => import('./ReportsView').then(module => ({ default: module.ReportsView })));
 
 export function App() {
@@ -98,6 +98,7 @@ function WorkspaceApp() {
   const loading = syncMode !== 'idle';
   const manualSync = syncMode === 'manual';
   const [syncError, setSyncError] = useState(false);
+  const [failedParts, setFailedParts] = useState<string[]>([]);
   const syncGeneration = useRef(0);
   const syncing = useRef(false);
   const sessionRequest = useRef(0);
@@ -141,7 +142,7 @@ function WorkspaceApp() {
   const [attackers, setAttackers] = useState<AttackerSummary[]>([]);
   const [distribution, setDistribution] = useState<EventTypeDistribution[]>([]);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
-  const [mlData, setMlData] = useState<MLPerformanceData | null>(null);
+  const [mlRetry, setMlRetry] = useState(0);
   const [healthData, setHealthData] = useState<SystemHealthData | null>(null);
 
   // Filters
@@ -165,30 +166,32 @@ function WorkspaceApp() {
         setLastSync(new Date().toISOString().substring(11, 19) + ' UTC');
         return;
       }
-      const [ov, tl, ev, sess, att, dist, alt, ml, hl] = await Promise.all([
-        fetchOverview(),
-        fetchTimeline(30),
-        fetchEvents({ limit: 100 }),
-        fetchSessions({ limit: 100 }),
-        fetchAttackers(),
-        fetchEventDistribution(),
-        fetchAlerts({ limit: 100 }),
-        fetchMLPerformance(),
-        fetchSystemHealth(),
+      const results = await Promise.allSettled([
+        fetchOverview(), fetchTimeline(30), fetchEvents({ limit: 100 }),
+        fetchSessions({ limit: 100 }), fetchAttackers(), fetchEventDistribution(),
+        fetchAlerts({ limit: 100 }), fetchSystemHealth(),
       ]);
-
       if (generation !== syncGeneration.current) return;
-      setSyncError(false);
-      setOverview(ov);
-      setTimeline(tl);
-      setEvents(ev.events || []);
-      setSessions(sess);
-      setAttackers(att);
-      setDistribution(dist);
-      setAlerts(alt);
-      setMlData(ml);
-      setHealthData(hl);
-      setLastSync(new Date().toISOString().substring(11, 19) + ' UTC');
+
+      const failures: string[] = [];
+      function apply<T>(name: string, result: PromiseSettledResult<T>, update: (value: T) => void) {
+        if (result.status === 'fulfilled') update(result.value);
+        else failures.push(name);
+      }
+      const [ov, tl, ev, sess, att, dist, alt, hl] = results;
+      apply('overview', ov, setOverview);
+      apply('timeline', tl, setTimeline);
+      apply('events', ev, data => setEvents(prev => mergeLiveFeed(prev, data.events || [])));
+      apply('sessions', sess, setSessions);
+      apply('origins', att, setAttackers);
+      apply('distribution', dist, setDistribution);
+      apply('alerts', alt, setAlerts);
+      apply('system health', hl, setHealthData);
+      setFailedParts(failures);
+      setSyncError(failures.length === results.length);
+      if (failures.length < results.length) {
+        setLastSync(new Date().toISOString().substring(11, 19) + ' UTC');
+      }
     } catch (err) {
       if (generation === syncGeneration.current) {
         setSyncError(true);
@@ -255,18 +258,14 @@ function WorkspaceApp() {
     const unsubscribe = subscribeLiveEvents({
       onEvent: (incoming) => {
         const ev = incoming as unknown as LiveEvent;
-        setEvents((prev) => {
-          if (prev.some((p) => p.id === ev.id)) return prev;
-          return [ev, ...prev].slice(0, 500);
-        });
-        setLastSync(new Date().toISOString().substring(11, 19) + ' UTC');
+        setEvents(prev => mergeLiveFeed(prev, [ev]));
       },
     });
     return () => unsubscribe();
   }, [operator, isLivePaused, securityOpen]);
 
   const technicalView = activeTab === 'overview' || commandCenterMode;
-  const pollIntervalMs = technicalView ? 1000 : healthData?.live_lab ? 3000 : 8000;
+  const pollIntervalMs = healthData?.live_lab ? 3000 : technicalView ? 5000 : 8000;
   useEffect(() => {
     if (!operator || accountRestricted(operator) || isLivePaused || securityOpen) return;
     const intervalId = setInterval(() => {
@@ -288,8 +287,8 @@ function WorkspaceApp() {
       setInspection(null);
       setOperator(null); setDemoMode(false); setSecurityOpen(false);
       setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
-      setAttackers([]); setDistribution([]); setAlerts([]); setMlData(null); setHealthData(null);
-      setSyncError(false); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
+      setAttackers([]); setDistribution([]); setAlerts([]); setHealthData(null);
+      setSyncError(false); setFailedParts([]); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
       // A new operator must not inherit this workspace's route on reload.
       if (window.location.hash) {
         window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
@@ -395,6 +394,13 @@ function WorkspaceApp() {
     );
   }
 
+  const manualRefresh = () => {
+    if (syncing.current) return;
+    if (activeTab === 'ml-perf') setMlRetry(i => i + 1);
+    void loadAllData('manual');
+  };
+  const failed = (part: string) => syncError || failedParts.includes(part);
+  const partial = !syncError && failedParts.length > 0;
   const dbOnline = healthData?.database.status === 'Available';
   const mlOnline = healthData?.ml_model.status === 'Available';
   const logOnline = healthData?.ingestion.status === 'Available';
@@ -423,7 +429,7 @@ function WorkspaceApp() {
       {/* Main Content Area */}
       <main className="soc-main">
         {demoMode && <DemoBanner />}
-        {!demoMode && healthData?.live_lab && <LiveLab health={healthData} paused={isLivePaused} failed={syncError}
+        {!demoMode && healthData?.live_lab && <LiveLab health={healthData} paused={isLivePaused} failed={failed('system health')}
           onOpen={() => navigateToTab('system-health')} />}
         {/* Top Navigation Bar (56px) */}
         <header className="soc-header">
@@ -473,7 +479,7 @@ function WorkspaceApp() {
               <Maximize2 size={14} />
               <span>Fullscreen</span>
             </button>
-            <button type="button" className="soc-btn-refresh soc-sync" onClick={() => void loadAllData('manual')}
+            <button type="button" className="soc-btn-refresh soc-sync" onClick={manualRefresh}
               aria-disabled={loading} aria-busy={manualSync} title={`Last synced: ${lastSync || 'Pending'}`}>
               <RefreshCw size={14} className={manualSync ? 'spin' : ''} />
               <span>Sync</span>
@@ -483,8 +489,12 @@ function WorkspaceApp() {
 
         {cmdOpen && <Suspense fallback={<WorkspaceLoading />}><CommandPalette items={allNavItems} activeTab={activeTab}
           onClose={()=>setCmdOpen(false)} onNavigate={navigateToTab}
-          onFullscreen={()=>setCommandCenterMode(p=>!p)} onSync={()=>void loadAllData('manual')}/></Suspense>}
-        {(syncError || sessionNotice || (!lastSync && loading)) && <div className="workspace-notices">
+          onFullscreen={()=>setCommandCenterMode(p=>!p)} onSync={manualRefresh}/></Suspense>}
+        {(syncError || partial || sessionNotice || (!lastSync && loading)) && <div className="workspace-notices">
+          {partial && <div className="workspace-notice" role="status">
+            <span>Could not refresh {failedParts.join(', ')}. These sections may show older data.</span>
+            <button type="button" className="viewer-button" disabled={loading} onClick={() => void loadAllData()}>Retry connection</button>
+          </div>}
           {syncError ? <div className="workspace-notice" role="status"><span>{lastSync?'Connection interrupted. Showing the last successful snapshot ('+lastSync+').':'Telemetry is unavailable. No snapshot has been loaded.'}</span><button type="button" className="viewer-button" disabled={loading} onClick={()=>void loadAllData()}>Retry connection</button></div> : !lastSync&&loading ? <div className="workspace-notice" role="status">Loading telemetry…</div>:null}
           {sessionNotice&&<div className="workspace-notice" role="status">{sessionNotice}<button className="viewer-button" type="button" onClick={closeSessionDetail}>Dismiss</button></div>}
         </div>}
@@ -554,7 +564,7 @@ function WorkspaceApp() {
 
               <div style={{ flex: 1, minHeight: 0 }}>
                 <Suspense fallback={<WorkspaceLoading />}><BlackgridWorkspace
-                  syncError={syncError} lastSync={lastSync}
+                  syncError={syncError || partial} lastSync={lastSync}
                   overview={overview}
                   timeline={timeline}
                   distribution={distribution}
@@ -594,7 +604,7 @@ function WorkspaceApp() {
               {/* TAB 1: BLACKGRID 3-COLUMN INTELLIGENCE COMMAND CENTER */}
               {activeTab === 'overview' && (
                 <Suspense fallback={<WorkspaceLoading />}><BlackgridWorkspace
-                  syncError={syncError} lastSync={lastSync}
+                  syncError={syncError || partial} lastSync={lastSync}
                   overview={overview}
                   timeline={timeline}
                   distribution={distribution}
@@ -618,7 +628,7 @@ function WorkspaceApp() {
               events={events}
               loading={loading}
               lastSync={lastSync}
-              syncError={syncError}
+              syncError={failed('events')}
               isLivePaused={isLivePaused}
               onToggleLivePause={() => setIsLivePaused((p) => !p)}
               eventFilterType={eventFilterType}
@@ -636,7 +646,7 @@ function WorkspaceApp() {
               sessions={sessions}
               loading={loading}
               lastSync={lastSync}
-              syncError={syncError}
+              syncError={failed('sessions')}
               labelFilter={sessionLabelFilter}
               onChangeLabelFilter={setSessionLabelFilter}
               searchIp={sessionSearchIp}
@@ -654,7 +664,7 @@ function WorkspaceApp() {
               onInspect={id => setInspection({ id })}
               loading={loading}
               lastSync={lastSync}
-              syncError={syncError}
+              syncError={failed('origins')}
               canExport={operator.role === 'analyst' || operator.role === 'admin'}
               searchIp={attackerSearchIp}
               onChangeSearchIp={setAttackerSearchIp}
@@ -683,7 +693,7 @@ function WorkspaceApp() {
 
           {activeTab === 'analytics' && (
             <BehaviorAnalytics demo={demoMode} sessions={sessions} distribution={distribution} loaded={Boolean(lastSync)}
-              failed={syncError} onInspect={id => setInspection({ id })} />
+              failed={failed('sessions') || failed('distribution')} onInspect={id => setInspection({ id })} />
           )}
 
           {/* TAB 6: SECURITY ALERTS */}
@@ -694,122 +704,12 @@ function WorkspaceApp() {
           {/* TAB 7: ML PERFORMANCE */}
           {activeTab === 'ai-review' && <Intelligence demo={demoMode} sessions={sessions} onInspect={id => setInspection({ id })}
             health={healthData}
-            loaded={Boolean(lastSync)} failed={syncError} />}
+            loaded={Boolean(lastSync)} failed={failed('sessions')} />}
 
           {activeTab === 'ml-perf' && (
-            <div>
-              <div className="soc-page-header">
-                <h1 className="soc-title">Machine Learning Architecture & Benchmark</h1>
-                <p className="soc-subtitle">Model specifications, exact 8-feature vector sequence, and synthetic evaluation metrics</p>
-              </div>
-
-              <div className="soc-banner">
-                <div>
-                  <div className="soc-banner-title">SYNTHETIC BENCHMARK DISCLAIMER</div>
-                  <div className="soc-banner-desc">
-                    All metrics displayed on this page are generated from simulated / synthetic distributions.
-                    They <strong>MUST NOT</strong> be cited or interpreted as real-world detection efficacy or operational security guarantees.
-                    Model predictions represent uncalibrated heuristic scores (tree vote ratios).
-                  </div>
-                </div>
-              </div>
-
-              {mlData?.available ? (
-                <>
-                  <div className="soc-grid-equal">
-              <div className="soc-panel">
-                      <div className="soc-panel-header">
-                        <span className="soc-panel-title">Model Hyperparameters</span>
-                        <span className="soc-panel-meta">CONFIGURED SPECS</span>
-                      </div>
-                      <pre className="mono" style={{ fontSize: '11px', color: '#00D9FF', background: '#03070B', border: '1px solid rgba(0, 217, 255, 0.16)', padding: 12, borderRadius: 2 }}>
-                        {JSON.stringify(mlData.hyperparameters, null, 2)}
-                      </pre>
-                    </div>
-
-              <div className="soc-panel">
-                      <div className="soc-panel-header">
-                        <span className="soc-panel-title">Exact Feature Sequence (8 Features)</span>
-                        <span className="soc-panel-meta">FEATURE VECTOR ORDER</span>
-                      </div>
-                      <div className="soc-table-wrapper">
-                        <table className="soc-table">
-                          <thead>
-                            <tr>
-                              <th>Index</th>
-                              <th>Feature Name</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {mlData.feature_names?.map((f, i) => (
-                              <tr key={f}>
-                                <td className="mono">{i + 1}</td>
-                                <td className="mono" style={{ color: '#38bdf8' }}>{f}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </div>
-
-              <div className="soc-panel">
-                    <div className="soc-panel-header">
-                      <span className="soc-panel-title">Synthetic Benchmark Classification Report</span>
-                      <span className="soc-panel-meta">SIMULATED EVALUATION ONLY</span>
-                    </div>
-                    {mlData.classification_report && Object.keys(mlData.classification_report).length > 0 ? (
-                      <div className="soc-table-wrapper">
-                        <table className="soc-table">
-                          <thead>
-                            <tr>
-                              <th>Class</th>
-                              <th>Precision</th>
-                              <th>Recall</th>
-                              <th>F1-Score</th>
-                              <th>Support</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {['BENIGN', 'SUSPICIOUS', 'MALICIOUS'].map((cls) => {
-                              const rep = mlData.classification_report?.[cls];
-                              if (!rep) return null;
-                              return (
-                                <tr key={cls}>
-                                  <td style={{ fontWeight: 600 }}>{cls}</td>
-                                  <td className="mono">{rep.precision.toFixed(3)}</td>
-                                  <td className="mono">{rep.recall.toFixed(3)}</td>
-                                  <td className="mono">{rep['f1-score'].toFixed(3)}</td>
-                                  <td className="mono">{rep.support}</td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : (
-                      <div className="soc-empty">Report data not recorded</div>
-                    )}
-                  </div>
-                  <div className="soc-panel" style={{padding:16}}>
-                    <h2>Independent synthetic scenario check</h2>
-                    <p className="soc-subtitle">Hand-authored scenario families, not independently verified real-world labels. Model scores are uncalibrated.</p>
-                    {mlData.scenario_benchmark ? <div className="soc-table-wrapper"><table className="soc-table"><thead><tr><th>Method</th><th>Macro F1</th><th>Balanced accuracy</th></tr></thead><tbody><tr><td>Random Forest</td><td>{mlData.scenario_benchmark.model.macro_f1.toFixed(3)}</td><td>{mlData.scenario_benchmark.model.balanced_accuracy.toFixed(3)}</td></tr><tr><td>Fixed rule baseline</td><td>{mlData.scenario_benchmark.rule_baseline.macro_f1.toFixed(3)}</td><td>{mlData.scenario_benchmark.rule_baseline.balanced_accuracy.toFixed(3)}</td></tr></tbody></table><p>{mlData.scenario_benchmark.review_required} of {mlData.scenario_benchmark.samples} synthetic examples require review. This small stress set is not an accuracy estimate.</p></div> : <p>Retrain a signed V2 model to generate the scenario report.</p>}
-                  </div>
-                  <div className="soc-panel" style={{padding:16}}>
-                    <h2>Feature distribution monitoring</h2>
-                    <p className="soc-subtitle">Recent closed sessions compared with signed synthetic training distributions. Shift is not proof of model accuracy loss or malicious activity.</p>
-                    {mlData.drift && <p>{mlData.drift.status.replaceAll('_',' ')} · {mlData.drift.samples} sessions</p>}
-                    {!!mlData.drift?.features.length && <div className="soc-table-wrapper"><table className="soc-table"><thead><tr><th>Feature</th><th>Total variation distance</th><th>Review</th></tr></thead><tbody>{mlData.drift.features.map(f=><tr key={f.feature}><td>{f.feature}</td><td>{f.distance.toFixed(3)}</td><td>{f.shift?'Shift observed':'Below threshold'}</td></tr>)}</tbody></table></div>}
-                  </div>
-                </>
-              ) : (
-                <div className="soc-empty">
-                  <div className="soc-empty-title">Model Metadata Unavailable</div>
-                  <div className="soc-empty-sub">No verified model report is available. Check System Health or train a signed model.</div>
-                </div>
-              )}
-            </div>
+            <Suspense fallback={<WorkspaceLoading />}>
+              <ClassifierView key={mlRetry} onRetry={() => setMlRetry(i => i + 1)} />
+            </Suspense>
           )}
 
           {/* TAB 8: SYSTEM HEALTH */}
@@ -835,7 +735,7 @@ function WorkspaceApp() {
                 <p className="soc-subtitle">Safe diagnostic inspection of storage, security key availability, model files, and ingestion state</p>
               </div>
 
-              {!demoMode && healthData?.live_lab && <LiveLab health={healthData} paused={isLivePaused} failed={syncError} />}
+              {!demoMode && healthData?.live_lab && <LiveLab health={healthData} paused={isLivePaused} failed={failed('system health')} />}
               {healthData && (
                 <>
                   <div className="soc-kpi-grid">

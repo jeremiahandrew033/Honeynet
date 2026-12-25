@@ -15,7 +15,6 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from config import DB_PATH, DEMO_MODE
 from database import get_connection, init_db
 from src.copilot import analyze_incident
-from src.dashboard_data import get_alerts, get_control_center_telemetry, get_overview_metrics
 from src.export_security import spreadsheet_safe
 from src.historical_correlation import get_source_intelligence_profile
 
@@ -40,6 +39,8 @@ def render_pdf_bytes(payload: Dict[str, Any]) -> bytes:
     lines.append(("B", 15, f"HONEYNET SECURITY REPORT - {payload['title']}"))
     lines.append(("R", 9, f"Report ID: {payload['report_id']}  |  Generated: {payload['generated_at']}  |  TZ: {payload['timezone']}"))
     lines.append(("R", 9, f"Type: {payload['report_type'].upper()}  |  Period: {payload.get('date_from') or 'All'} to {payload.get('date_to') or 'Now'}"))
+    if payload.get("target_id"):
+        lines.append(("R", 9, f"Target: {payload['target_id']}"))
     lines.append(("R", 9, "-" * 92))
     lines.append(("B", 11, "1. Executive Summary"))
     for wrap_line in _wrap(payload.get("executive_summary", ""), 92):
@@ -142,6 +143,9 @@ def render_csv_bytes(payload: Dict[str, Any]) -> bytes:
     writer.writerow(["meta", "report_id", spreadsheet_safe(payload["report_id"])])
     writer.writerow(["meta", "generated_at", spreadsheet_safe(payload["generated_at"])])
     writer.writerow(["meta", "report_type", spreadsheet_safe(payload["report_type"])])
+    for field in ("date_from", "date_to", "target_id"):
+        if payload.get(field):
+            writer.writerow(["meta", field, spreadsheet_safe(payload[field])])
     for k, v in (payload.get("metrics") or {}).items():
         writer.writerow(["metrics", spreadsheet_safe(k), spreadsheet_safe(v)])
     for f in payload.get("findings") or []:
@@ -151,6 +155,50 @@ def render_csv_bytes(payload: Dict[str, Any]) -> bytes:
 
 def render_json_bytes(payload: Dict[str, Any]) -> bytes:
     return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+class ReportScopeError(ValueError):
+    """Invalid range or unavailable report subject."""
+
+
+def _utc(value: str) -> datetime:
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    except (ValueError, OverflowError) as exc:
+        raise ReportScopeError("Use ISO dates for report boundaries.") from exc
+
+
+def _report_metrics(db, *, start=None, end=None, session=None, source=None, alert=None):
+    """Read one SQLite snapshot. Count session starts and timestamped activity independently."""
+    params = dict(start=start, end=end, session=session, source=source, alert=alert)
+    scope = """
+        (:session IS NULL OR session_id = :session)
+        AND (:source IS NULL OR source_ip = :source)
+    """
+    period = """
+        AND (:start IS NULL OR julianday(timestamp) >= julianday(:start))
+        AND (:end IS NULL OR julianday(timestamp) < julianday(:end))
+    """
+    alerts = scope + period + " AND (:alert IS NULL OR id = :alert)"
+    with closing(get_connection(db)) as conn:
+        conn.execute("BEGIN")
+        sessions = conn.execute("""
+            SELECT count(*) total_sessions, count(*) FILTER (WHERE status='active') active_sessions,
+                   count(DISTINCT nullif(source_ip, '')) unique_observed_ips
+            FROM sessions WHERE """ + scope + period.replace("timestamp", "start_time"), params).fetchone()
+        events = conn.execute("""
+            SELECT count(*) FILTER (WHERE event_type='cowrie.login.failed') failed_logins,
+                   count(*) FILTER (WHERE event_type IN ('cowrie.command.input','cowrie.command.failed')) command_activity,
+                   count(*) FILTER (WHERE event_type IN ('cowrie.session.file_download',
+                       'cowrie.session.file_download.failed','cowrie.session.file_upload')) file_transfers
+            FROM raw_events WHERE """ + scope + period, params).fetchone()
+        total = conn.execute("SELECT count(*) FROM alerts WHERE " + alerts, params).fetchone()[0]
+        recent = conn.execute(
+            "SELECT id, alert_type, severity, session_id FROM alerts WHERE " + alerts
+            + " ORDER BY julianday(timestamp) DESC, id DESC LIMIT 10", params,
+        ).fetchall()
+    return {**dict(sessions), **dict(events), "total_alerts": total}, recent
 
 
 def build_report_payload(
@@ -165,29 +213,45 @@ def build_report_payload(
     ai_config: Optional[Tuple[str, str, str, str]] = None,
 ) -> Dict[str, Any]:
     target_db = Path(db_path) if db_path is not None else DB_PATH
-    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    report_id = f"rep-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(4)}"
-
-    if report_type == "daily" and not date_from:
-        date_from = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    elif report_type == "weekly" and not date_from:
-        date_from = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    metrics = get_overview_metrics(target_db)
-    tel = get_control_center_telemetry(target_db)
-    alerts = get_alerts(limit=20, db_path=target_db)
-    findings: List[str] = [f"Alert #{a['id']}: {a['alert_type']} ({a['severity']}) session={a['session_id']}" for a in alerts[:10]]
-    ai_summary: Optional[str] = None
-
-    if report_type in ("session", "incident") and target_id:
-        inc = analyze_incident(target_db, "session" if report_type == "session" else "alert", target_id, ai_config if use_ai else None)
-        if inc:
+    now = datetime.now(timezone.utc)
+    now_utc = now.isoformat().replace("+00:00", "Z")
+    report_id = f"rep-{now:%Y%m%d%H%M%S}-{secrets.token_hex(4)}"
+    ai_summary = None
+    if report_type in ("daily", "weekly", "custom"):
+        if target_id:
+            raise ReportScopeError("Choose a time period or an investigation target.")
+        if report_type == "custom" and not (date_from and date_to):
+            raise ReportScopeError("A custom report requires both dates.")
+        end = _utc(date_to) if date_to else now
+        try:
+            start = _utc(date_from) if date_from else end - timedelta(days=7 if report_type == "weekly" else 1)
+        except OverflowError as exc:
+            raise ReportScopeError("Date outside supported range.") from exc
+        if start >= end:
+            raise ReportScopeError("The end time must follow the start.")
+        date_from = start.isoformat().replace("+00:00", "Z")
+        date_to = end.isoformat().replace("+00:00", "Z")
+        metrics, alerts = _report_metrics(target_db, start=date_from, end=date_to)
+        findings = [f"Alert #{a['id']}: {a['alert_type']} ({a['severity']}) session={a['session_id']}" for a in alerts]
+    else:
+        if not target_id or date_from or date_to:
+            raise ReportScopeError("Choose an investigation target without a date range.")
+        if report_type == "source":
+            metrics, _ = _report_metrics(target_db, source=target_id)
+            if not metrics["total_sessions"]:
+                raise ReportScopeError("No sessions for this source.")
+            findings = [f"Observed source {target_id} across {metrics['total_sessions']} sessions."]
+            prof = get_source_intelligence_profile(target_db, target_id)
+            if prof:
+                findings.append(f"Techniques in the latest {prof['session_count']} sessions: {list(prof['techniques'])}")
+        else:
+            incident = report_type == "incident"
+            inc = analyze_incident(target_db, "alert" if incident else "session", target_id, ai_config if use_ai else None)
+            if not inc:
+                raise ReportScopeError("No matching session or incident.")
+            metrics, _ = _report_metrics(target_db, session=inc["session_id"], alert=target_id if incident else None)
             findings = inc["rule_findings"] + inc["verified_observations"]
             ai_summary = inc.get("ai_interpretation")
-    elif report_type == "source" and target_id:
-        prof = get_source_intelligence_profile(target_db, target_id)
-        if prof:
-            findings = [f"Source {target_id}: {prof['session_count']} sessions, {prof['auth_stats']['attempts']} auth attempts, techniques={list(prof['techniques'].keys())}"]
 
     return {
         "report_id": report_id,
@@ -196,22 +260,14 @@ def build_report_payload(
         "target_id": target_id,
         "date_from": date_from,
         "date_to": date_to,
-        "timezone": tz_name or "UTC",
+        "timezone": "UTC",
         "generated_at": now_utc,
         "executive_summary": (
-            f"Deterministic Honeynet summary: {tel['total_sessions']} total sessions "
-            f"({tel['active_sessions']} active), {tel['failed_logins']} failed logins, "
-            f"{tel['command_activity']} commands, {len(alerts)} recent alerts."
+            f"{metrics['total_sessions']} session starts ({metrics['active_sessions']} still active), "
+            f"{metrics['failed_logins']} failed logins, {metrics['command_activity']} commands, "
+            f"{metrics['total_alerts']} alerts."
         ),
-        "metrics": {
-            "total_sessions": tel["total_sessions"],
-            "active_sessions": tel["active_sessions"],
-            "failed_logins": tel["failed_logins"],
-            "command_activity": tel["command_activity"],
-            "file_transfers": tel["file_transfers"],
-            "unique_observed_ips": tel["unique_observed_ips"],
-            "total_alerts": metrics["total_alerts"],
-        },
+        "metrics": metrics,
         "findings": findings,
         "ai_summary": ai_summary if ai_summary else ("Local AI unavailable or disabled" if use_ai else None),
     }

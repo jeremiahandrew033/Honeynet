@@ -294,8 +294,12 @@ def analyze_incident(
     alert_record = None
 
     if target_type == "alert":
-        alerts = get_alerts(limit=200, db_path=target_db)
-        alert_record = next((a for a in alerts if str(a["id"]) == str(target_id)), None)
+        with closing(get_connection(target_db)) as conn:
+            row = conn.execute(
+                "SELECT id, alert_type, severity, session_id, timestamp FROM alerts WHERE id = ?",
+                (target_id,),
+            ).fetchone()
+        alert_record = dict(row) if row else None
         if not alert_record:
             return None
         session_id = alert_record.get("session_id") or ""

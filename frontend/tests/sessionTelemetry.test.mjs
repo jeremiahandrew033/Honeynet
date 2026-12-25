@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FEED_LIMIT, mergeEvents, newestSession, sessionStatus, workspaceTime } from '../src/sessionTelemetry.ts';
+import { FEED_LIMIT, mergeEvents, mergeLiveFeed, newestSession, sessionStatus, workspaceTime } from '../src/sessionTelemetry.ts';
 
 const event = (id, session_id = 'A', timestamp = '2026-12-24 01:02:03') => ({ id, session_id, timestamp });
 
@@ -42,4 +42,21 @@ test('ignore older or unrelated session metadata and respect explicit closure', 
   assert.equal(sessionStatus(current), 'closed');
   assert.equal(sessionStatus({ end_time: '2026-12-24T02:00:00Z' }), 'closed');
   assert.equal(sessionStatus({}), 'unknown');
+});
+
+test('a late snapshot cannot evict streamed rows or duplicate a replayed ID', () => {
+  const stream = [event(4), event(3)];
+  const result = mergeLiveFeed(stream, [event(2), event(2), event(1), event(3)]);
+  assert.deepEqual(result.map(row => row.id), [4, 3, 2, 1]);
+  assert.equal(mergeLiveFeed(result, [event(3), event(1)]), result);
+  assert.deepEqual(mergeLiveFeed(result, [event(5, 'A', 'invalid')]).map(r => r.id), [4, 3, 2, 1, 5]);
+});
+
+test('feed stays bounded and respects event time before arrival ID', () => {
+  const feed = mergeLiveFeed([], Array.from({length: FEED_LIMIT + 5}, (_, i) => event(i)));
+  assert.equal(feed.length, FEED_LIMIT);
+  assert.equal(feed.at(-1).id, 5);
+  const next = mergeLiveFeed(feed, [event(1, 'A', '2026-12-25 00:00:00')]);
+  assert.equal(next.length, FEED_LIMIT);
+  assert.equal(next[0].id, 1);
 });

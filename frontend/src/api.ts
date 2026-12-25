@@ -210,6 +210,7 @@ export async function listCopilotConversations(q = '') {
 export async function createCopilotConversation(title = 'New Investigation') {
   const res = await request(`${API_BASE}/copilot/conversations`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title }),
   });
   return res.json();
@@ -223,6 +224,7 @@ export async function getCopilotConversation(convId: string) {
 export async function renameCopilotConversation(convId: string, title: string) {
   const res = await request(`${API_BASE}/copilot/conversations/${encodeURIComponent(convId)}`, {
     method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title }),
   });
   return res.json();
@@ -238,6 +240,7 @@ export async function deleteCopilotConversation(convId: string) {
 export async function analyzeIncident(targetType: 'session' | 'alert', targetId: string) {
   const res = await request(`${API_BASE}/copilot/analyze-incident`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ target_type: targetType, target_id: targetId }),
   });
   return res.json();
@@ -252,11 +255,14 @@ export async function createReport(payload: {
   report_type: string;
   format: string;
   target_id?: string;
+  date_from?: string;
+  date_to?: string;
   timezone?: string;
   use_ai?: boolean;
 }) {
   const res = await request(`${API_BASE}/reports`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -269,8 +275,9 @@ export async function deleteReport(reportId: string) {
   return res.json();
 }
 
-export function reportDownloadUrl(reportId: string) {
-  return `${API_BASE}/reports/${encodeURIComponent(reportId)}/download`;
+export async function downloadReport(reportId: string, format: string) {
+  const res = await request(`${API_BASE}/reports/${encodeURIComponent(reportId)}/download`);
+  saveDownload(await res.blob(), `${reportId}.${format}`);
 }
 
 export async function streamCopilotMessage(
@@ -282,7 +289,7 @@ export async function streamCopilotMessage(
 ) {
   const res = await request(`${API_BASE}/copilot/conversations/${encodeURIComponent(convId)}/messages`, {
     method: 'POST',
-    headers: { Accept: 'text/event-stream' },
+    headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
     body: JSON.stringify({ question, context }),
     signal,
   });
@@ -328,15 +335,19 @@ export async function fetchAdminAuditLogs() {
 
 export async function downloadExport(entity: string, format: 'csv' | 'json' = 'csv') {
   const res = await request(`${API_BASE}/export/${encodeURIComponent(entity)}?format=${format}`);
-  const url = URL.createObjectURL(await res.blob());
+  saveDownload(await res.blob(), `honeynet_${entity}.${format}`);
+  return { truncated: res.headers.get('X-Export-Truncated') === 'true', rowCount: res.headers.get('X-Export-Row-Count') };
+}
+
+function saveDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `honeynet_${entity}.${format}`;
+  anchor.download = filename;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return { truncated: res.headers.get('X-Export-Truncated') === 'true', rowCount: res.headers.get('X-Export-Row-Count') };
 }
 
 export async function createAdminOperator(payload: { username: string; password: string; role: 'viewer' | 'analyst' | 'admin' }, proof: string) {

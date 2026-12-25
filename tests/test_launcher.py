@@ -1,6 +1,7 @@
 """Portable unit tests for the Windows launcher's readiness checks."""
 import io
 import json
+import socket
 import unittest
 from unittest.mock import Mock, patch
 
@@ -16,6 +17,12 @@ def response(payload):
 
 
 class LauncherReadinessTests(unittest.TestCase):
+    def test_active_listener_is_not_available(self):
+        with socket.socket() as listener:
+            listener.bind((start.HOST, 0))
+            listener.listen()
+            self.assertFalse(start.port_available(listener.getsockname()[1]))
+
     def test_ready_api_requires_database(self):
         proc = Mock()
         proc.poll.return_value = None

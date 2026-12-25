@@ -86,19 +86,21 @@ export function SessionInspector({ demo, target, onClose }: InspectorProps) {
 function Evidence({ demo, detail, origin }: { demo: boolean; detail: SessionDetail; origin?: LiveEvent }) {
   const { session, client_metadata: clientMeta, attack_mapping: mapping } = detail;
   const [rows] = useState(() => mergeEvents(session.session_id, detail.events, origin ? [origin] : []));
-  const [selection, setSelection] = useState(() => origin ? { id: origin.id } : null);
+  const [selectedId, setSelectedId] = useState<number | undefined>(origin?.id);
+  const [jump, setJump] = useState(() => origin ? { id: origin.id } : null);
   const selected = useRef<HTMLLIElement>(null);
   const timeline = useRef<HTMLElement>(null);
-  const inSnapshot = rows.some(row => row.id === selection?.id);
-  const missing = selection && !inSnapshot;
+  const inSnapshot = rows.some(row => row.id === selectedId);
+  const missing = selectedId !== undefined && !inSnapshot;
   const status = sessionStatus(session);
 
   useLayoutEffect(() => {
-    if (!selection) return;
+    // Only a deep link should move focus. Playback must leave the controls usable.
+    if (!jump) return;
     const destination = selected.current ?? timeline.current;
     destination?.scrollIntoView({ block: 'center', behavior: 'instant' });
     destination?.focus({ preventScroll: true });
-  }, [selection]);
+  }, [jump]);
 
   return (
     <>
@@ -132,14 +134,14 @@ function Evidence({ demo, detail, origin }: { demo: boolean; detail: SessionDeta
       </dl>
       {session.ml_review_required === 1 && <p className="inv-warning">{clean(session.ml_review_reasons, 'Review evidence manually.')}</p>}
       <section ref={timeline} tabIndex={-1} aria-label="Session timeline">
-        <SessionReplay events={rows} onSelectEvent={id => setSelection({ id })} />
+        <SessionReplay key={jump?.id} events={rows} selectedId={selectedId} onSelectEvent={setSelectedId} />
         <h3>Event timeline <span>{rows.length} loaded</span></h3>
         {detail.events.length >= DETAIL_LIMIT && <p>Only part of the session may be shown.</p>}
-        {missing && <p className="inv-warning" role="status">Event #{selection.id} is outside the loaded records.</p>}
+        {missing && <p className="inv-warning" role="status">Event #{selectedId} is outside the loaded records.</p>}
         {!rows.length ? <p>No events recorded for this session.</p> : (
           <ol className="inv-timeline" tabIndex={0} aria-label="Recorded events">
             {rows.map(row => {
-              const active = selection?.id === row.id;
+              const active = selectedId === row.id;
               return (
                 <li key={row.id} ref={active ? selected : null} tabIndex={-1} aria-current={active || undefined}>
                   <span>#{row.id}</span>
@@ -153,7 +155,7 @@ function Evidence({ demo, detail, origin }: { demo: boolean; detail: SessionDeta
         )}
       </section>
       <AttackMappingPanel mapping={mapping?.review && mapping.review.session !== session.session_id ? undefined : mapping}
-        onSelectEvidence={id => setSelection({ id })} activeEvidenceId={selection?.id} />
+        onSelectEvidence={id => { setSelectedId(id); setJump({ id }); }} activeEvidenceId={selectedId} />
       {!demo && <HistoricalIntelligence sessionId={session.session_id} />}
     </>
   );

@@ -1,5 +1,6 @@
 """Phase 18/19 tests for PDF/CSV/JSON reports, checksums, CSV injection, RBAC & annotations."""
 
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -9,11 +10,11 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from database import init_db
+from database import get_connection, init_db
 from src.api import app
 from src.auth import create_operator, create_session
 from src.ingestion import ingest_cowrie_logs
-from src.reports import delete_report, generate_and_store_report, get_report_file
+from src.reports import ReportScopeError, build_report_payload, delete_report, generate_and_store_report, get_report_file
 from src.session_builder import reconstruct_sessions
 
 
@@ -36,6 +37,41 @@ class ReportsAndReplayTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp.cleanup()
+
+    def test_period_counts_and_findings_use_the_same_half_open_window(self):
+        with closing(get_connection(self.db_path)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO alerts (alert_type,severity,session_id,fingerprint,timestamp) VALUES (?, 'HIGH', 'rep-s1', ?, ?)",
+                [("inside", "a", "2026-12-25T10:00:01Z"), ("outside", "b", "2026-12-25T10:00:02Z")],
+            )
+        report = build_report_payload(
+            self.db_path, report_type="custom",
+            date_from="2026-12-25T15:30:01+05:30", date_to="2026-12-25T10:00:02Z",
+        )
+        self.assertEqual(report["metrics"]["total_sessions"], 0)
+        self.assertEqual(report["metrics"]["command_activity"], 1)
+        self.assertEqual(report["metrics"]["total_alerts"], 1)
+        self.assertEqual(len(report["findings"]), 1)
+        self.assertIn("inside", report["findings"][0])
+        for kind, expected in (("daily", 0), ("weekly", 1)):
+            result = build_report_payload(self.db_path, report_type=kind, date_to="2026-12-28T12:00:00Z")
+            self.assertEqual(result["metrics"]["total_sessions"], expected)
+            self.assertEqual(result["metrics"]["command_activity"], expected)
+            self.assertEqual(result["metrics"]["total_alerts"], expected * 2)
+        empty = build_report_payload(self.db_path, report_type="custom", date_from="2020-01-01", date_to="2020-01-02")
+        self.assertFalse(any(empty["metrics"].values()))
+        self.assertEqual(empty["findings"], [])
+
+    def test_target_and_invalid_ranges_never_fall_back_to_global_data(self):
+        with closing(get_connection(self.db_path)) as conn, conn:
+            conn.execute("INSERT INTO alerts (alert_type,severity,session_id,fingerprint,timestamp) VALUES ('unrelated','HIGH','another','x','2026-12-25T10:00:01Z')")
+        report = build_report_payload(self.db_path, report_type="session", target_id="rep-s1")
+        self.assertEqual(report["metrics"]["total_alerts"], 0)
+        for kwargs in (dict(report_type="session", target_id="absent"), dict(report_type="source"),
+                       dict(report_type="custom", date_from="invalid", date_to="2025-01-02"),
+                       dict(report_type="custom", date_from="2025-01-02", date_to="2025-01-01")):
+            with self.assertRaises(ReportScopeError):
+                build_report_payload(self.db_path, **kwargs)
 
     def test_pdf_csv_json_generation_checksum_and_deletion(self) -> None:
         for fmt in ("pdf", "csv", "json"):

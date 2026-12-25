@@ -31,6 +31,9 @@ UI = f"http://{HOST}:5173"
 
 def port_available(port):
     with socket.socket() as sock:
+        # On POSIX, closed connections can remain in TIME_WAIT after shutdown.
+        if os.name == "posix":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((HOST, port))
             return True

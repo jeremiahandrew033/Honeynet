@@ -982,22 +982,26 @@ async def api_create_report(
     payload: ReportCreateRequest,
     operator: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> Dict[str, Any]:
-    from src.reports import generate_and_store_report
+    from src.reports import ReportScopeError, generate_and_store_report
 
+    try:
+        result = await run_in_threadpool(
+            generate_and_store_report,
+            DB_PATH,
+            operator["operator_id"],
+            report_type=payload.report_type,
+            fmt=payload.format,
+            target_id=payload.target_id,
+            date_from=payload.date_from,
+            date_to=payload.date_to,
+            tz_name=payload.timezone,
+            use_ai=payload.use_ai,
+            ai_config=review.settings(),
+        )
+    except ReportScopeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     log_audit_event("REPORT_GENERATED", username=operator["username"], details=f"{payload.report_type}:{payload.format}", db_path=DB_PATH)
-    return await run_in_threadpool(
-        generate_and_store_report,
-        DB_PATH,
-        operator["operator_id"],
-        report_type=payload.report_type,
-        fmt=payload.format,
-        target_id=payload.target_id,
-        date_from=payload.date_from,
-        date_to=payload.date_to,
-        tz_name=payload.timezone,
-        use_ai=payload.use_ai,
-        ai_config=review.settings(),
-    )
+    return result
 
 
 @app.get("/api/reports/{report_id}/download")

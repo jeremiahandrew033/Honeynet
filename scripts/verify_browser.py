@@ -27,12 +27,70 @@ def check_investigation(page, width):
     trigger.click()
     inspector = page.get_by_role("dialog", name="Session evidence")
     expect(inspector).to_be_visible()
-    expect(inspector.get_by_text("cowrie.session.connect", exact=True).first).to_be_visible()
+    timeline = inspector.get_by_role("list", name="Recorded events")
+    expect(timeline.get_by_text("cowrie.session.connect", exact=True)).to_be_visible()
+    slider = inspector.get_by_role("slider", name="Replay timeline")
+    slider.focus()
+    slider.press("ArrowRight")
+    expect(slider).to_have_value("1")
+    expect(slider).to_be_focused()
+    expect(timeline.locator('[aria-current="true"]')).to_contain_text("cowrie.login.success")
+    inspector.get_by_label("Replay event filter").select_option("cowrie.session.closed")
+    expect(timeline.locator('[aria-current="true"]')).to_contain_text("cowrie.session.closed")
+    expect(inspector.get_by_title("Play", exact=True)).to_be_disabled()
     assert inspector.evaluate("el => el.scrollWidth <= el.clientWidth")
     page.keyboard.press("Escape")
     expect(inspector).to_have_count(0)
     expect(trigger).to_be_focused()
     expect(search).to_have_value("demo-session-01")
+
+
+def check_refresh(page, width):
+    if width <= 768:
+        page.get_by_role("button", name="Open navigation menu", exact=True).click()
+    page.get_by_role("button", name="Security Alerts", exact=True).click()
+    expect(page.get_by_role("heading", name="Security Alerts Log")).to_be_visible()
+    expect(page.locator(".alert-workspace table")).to_be_visible()
+    assert page.locator(".soc-content").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    if width != 1366:
+        return
+
+    # Model outages must be local to the classifier. A failed source query
+    # should still allow the other datasets to populate on a cold reload.
+    def unavailable(route):
+        route.fulfill(status=503, json={})
+
+    page.route("**/demo-api/attackers", unavailable)
+    page.route("**/demo-api/ml-performance", unavailable)
+    page.get_by_role("button", name="Technical Workspace", exact=True).click()
+    expect(page.get_by_role("heading", name="Technical Workspace", exact=True)).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("Could not refresh origins", exact=False)).to_be_visible()
+    expect(page.locator(".tw-session-item")).to_have_count(12)
+    page.unroute("**/demo-api/attackers", unavailable)
+    retry = page.get_by_role("button", name="Retry connection")
+    retry.click()
+    expect(retry).to_have_count(0)
+
+    page.get_by_role("button", name="ML Classifier", exact=True).click()
+    retry_ml = page.get_by_role("button", name="Retry metrics")
+    expect(retry_ml).to_be_visible()
+    page.unroute("**/demo-api/ml-performance", unavailable)
+    retry_ml.click()
+    expect(page.get_by_text("Model Metadata Unavailable", exact=True)).to_be_visible()
+
+    page.get_by_role("button", name="Reports", exact=True).click()
+    page.get_by_label("Report type").select_option("custom")
+    page.get_by_label("Export format").select_option("json")
+    page.get_by_label("From (UTC)").fill("2020-01-01T00:00")
+    page.get_by_label("Until (UTC, exclusive)").fill("2020-01-02T00:00")
+    page.get_by_role("button", name="Generate Report", exact=True).click()
+    row = page.get_by_role("row").filter(has_text="Custom Security Report").first
+    with page.expect_download(timeout=10000) as download:
+        row.get_by_role("button", name="Download", exact=True).click()
+    report = json.loads(download.value.path().read_bytes())
+    assert report["date_from"] == "2020-01-01T00:00:00Z"
+    assert not any(report["metrics"].values()), "Empty period leaked retained metrics"
 
 
 def check_intelligence(page, width):
@@ -268,6 +326,7 @@ finally:
                         if role == "Analyst" and width in (1366, 390):
                             check_investigation(page, width)
                             check_intelligence(page, width)
+                            check_refresh(page, width)
                         # On small screens the analyst/admin shell keeps sign-out
                         # in the off-canvas navigation drawer. Use the real mobile
                         # interaction rather than trying to click an off-screen button.

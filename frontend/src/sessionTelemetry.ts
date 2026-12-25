@@ -63,3 +63,25 @@ export function mergeEvents(sessionId: string, snapshot: LiveEvent[], feed: Live
   }
   return ordered.sort(chronological);
 }
+
+// The stream and snapshots overlap. Rows are immutable, and a slow snapshot
+// must not evict events that arrived while the request was in flight.
+export function mergeLiveFeed(previous: LiveEvent[], incoming: LiveEvent[]) {
+  const seen = new Set(previous.map(row => row.id));
+  const additions = incoming.filter(row => {
+    if (!Number.isSafeInteger(row?.id) || seen.has(row.id)) return false;
+    seen.add(row.id);
+    return true;
+  });
+  if (!additions.length) return previous;
+  const newestFirst = (a: LiveEvent, b: LiveEvent) => {
+    const left = eventTime(a.timestamp);
+    const right = eventTime(b.timestamp);
+    if (Number.isFinite(left) !== Number.isFinite(right)) return Number.isFinite(left) ? -1 : 1;
+    return right - left || b.id - a.id;
+  };
+  if (additions.length === 1 && (!previous.length || newestFirst(additions[0], previous[0]) < 0)) {
+    return [additions[0], ...previous].slice(0, FEED_LIMIT);
+  }
+  return [...additions, ...previous].sort(newestFirst).slice(0, FEED_LIMIT);
+}
