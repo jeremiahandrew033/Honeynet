@@ -108,7 +108,10 @@ def change_policy(db, payload, actor):
         return policy(conn)
 
 
-def list_cases(db, *, limit=25, before=None, severity=None, state=None, search=None, assignee=None):
+def list_cases(db, *, limit=25, before=None, severity=None, state=None, search=None, assignee=None, date_from=None, date_to=None):
+    from database import datetime_to_epoch_us
+    from src.dashboard_data import _parse_utc_timestamp
+
     clauses, args = [], []
     for col,value in (("severity",severity),("status",state),("assignee_id",assignee)):
         if value is not None:
@@ -120,6 +123,17 @@ def list_cases(db, *, limit=25, before=None, severity=None, state=None, search=N
     if search:
         clauses.append("(instr(lower(COALESCE(source_ip,'')),lower(?))>0 OR instr(lower(COALESCE(session_id,'')),lower(?))>0 OR instr(lower(alert_type),lower(?))>0)")
         args.extend([search]*3)
+    ts_expr = "ts_us(COALESCE(NULLIF(timestamp, ''), created_at))"
+    if date_from:
+        dt_from = _parse_utc_timestamp(date_from)
+        if dt_from is not None:
+            clauses.append(f"{ts_expr} >= ?")
+            args.append(datetime_to_epoch_us(dt_from))
+    if date_to:
+        dt_to = _parse_utc_timestamp(date_to)
+        if dt_to is not None:
+            clauses.append(f"{ts_expr} < ?")
+            args.append(datetime_to_epoch_us(dt_to))
     where = " WHERE "+" AND ".join(clauses) if clauses else ""
     with closing(get_connection(db)) as conn:
         rows = [dict(r) for r in conn.execute("SELECT * FROM ("+SELECT+")"+where+" ORDER BY id DESC LIMIT ?",(*args,limit+1))]

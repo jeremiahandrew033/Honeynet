@@ -86,6 +86,7 @@ function WorkspaceApp() {
   const [operator, setOperator] = useState<OperatorIdentity | null>(null);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotSessionHint, setCopilotSessionHint] = useState<string | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [startupError, setStartupError] = useState(false);
   const [startupAttempt, setStartupAttempt] = useState(0);
@@ -138,6 +139,7 @@ function WorkspaceApp() {
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [timeline, setTimeline] = useState<TimelineBucket[]>([]);
   const [events, setEvents] = useState<LiveEvent[]>([]);
+  const [serverEventsRate, setServerEventsRate] = useState<{ count: number; syncedAtMs: number } | null>(null);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
   const [attackers, setAttackers] = useState<AttackerSummary[]>([]);
@@ -153,6 +155,7 @@ function WorkspaceApp() {
   const [sessionStatusFilter, setSessionStatusFilter] = useState<'ALL' | 'active' | 'closed'>('ALL');
   const [sessionSearchIp, setSessionSearchIp] = useState<string>('');
   const [attackerSearchIp, setAttackerSearchIp] = useState<string>('');
+  const [activeTimeWindow, setActiveTimeWindow] = useState<{ range: string; from: string; to: string } | null>(null);
 
   const loadAllData = useCallback(async (mode: 'manual' | 'automatic' = 'automatic') => {
     if (syncing.current || !['viewer', 'analyst', 'admin'].includes(roleRef.current)) return;
@@ -183,7 +186,12 @@ function WorkspaceApp() {
       const [ov, tl, ev, sess, att, dist, alt, hl] = results;
       apply('overview', ov, setOverview);
       apply('timeline', tl, setTimeline);
-      apply('events', ev, data => setEvents(prev => mergeLiveFeed(prev, data.events || [])));
+      apply('events', ev, data => {
+        setEvents(prev => mergeLiveFeed(prev, data.events || []));
+        if (typeof data.events_last_60s === 'number') {
+          setServerEventsRate({ count: data.events_last_60s, syncedAtMs: Date.now() });
+        }
+      });
       apply('sessions', sess, setSessions);
       apply('origins', att, setAttackers);
       apply('distribution', dist, setDistribution);
@@ -283,12 +291,12 @@ function WorkspaceApp() {
       syncGeneration.current += 1;
       sessionRequest.current += 1;
       setSessionNotice('');
-      setEventFilterType('ALL');setEventSearchIp('');setSessionLabelFilter('ALL');setSessionStatusFilter('ALL');setSessionSearchIp('');setAttackerSearchIp('');setIsLivePaused(false);setMobileNavOpen(false);
+      setEventFilterType('ALL');setEventSearchIp('');setSessionLabelFilter('ALL');setSessionStatusFilter('ALL');setSessionSearchIp('');setAttackerSearchIp('');setActiveTimeWindow(null);setIsLivePaused(false);setMobileNavOpen(false);
       syncing.current = false;
       setSyncMode('idle');
       setInspection(null);
       setOperator(null); setDemoMode(false); setSecurityOpen(false);
-      setOverview(null); setTimeline([]); setEvents([]); setSessions([]); setSessionDetail(null);
+      setOverview(null); setTimeline([]); setEvents([]); setServerEventsRate(null); setSessions([]); setSessionDetail(null);
       setAttackers([]); setDistribution([]); setAlerts([]); setHealthData(null);
       setSyncError(false); setFailedParts([]); setLastSync(''); setActiveTab('viewer'); setCmdOpen(false); setCommandCenterMode(false);
       // A new operator must not inherit this workspace's route on reload.
@@ -333,11 +341,15 @@ function WorkspaceApp() {
     setCommandCenterMode((prev) => !prev);
   };
 
-  const criticalAlertCount = useMemo(() => alerts.filter((a) => a.severity === 'CRITICAL').length, [alerts]);
+  const criticalAlertCount = useMemo(
+    () => alerts.filter((a) => a.severity === 'CRITICAL').length,
+    [alerts],
+  );
+  const totalRecordedEvents = overview?.metrics.total_events ?? 0;
   const operatorRole = operator?.role ?? 'viewer';
   const navCategories = useMemo(
-    () => buildNavCategories(operatorRole, events.length, criticalAlertCount),
-    [operatorRole, events.length, criticalAlertCount],
+    () => buildNavCategories(operatorRole, totalRecordedEvents, criticalAlertCount),
+    [operatorRole, totalRecordedEvents, criticalAlertCount],
   );
   const allNavItems = useMemo(() => navCategories.flatMap((c) => c.items), [navCategories]);
   const currentRoute = useMemo(() => resolveNavRoute(activeTab, navCategories), [activeTab, navCategories]);
@@ -417,10 +429,7 @@ function WorkspaceApp() {
         collapsed={sidebarCollapsed}
         mobileOpen={mobileNavOpen}
         operator={operator}
-        dbOnline={dbOnline}
-        mlOnline={mlOnline}
-        healthLoaded={Boolean(healthData)}
-        onSelectTab={navigateToTab}
+        onSelectTab={(tabId) => { setActiveTimeWindow(null); navigateToTab(tabId); }}
         onToggleCollapse={handleToggleCollapse}
         onCloseMobile={() => setMobileNavOpen(false)}
         onOpenSecurity={() => setSecurityOpen(true)}
@@ -430,10 +439,7 @@ function WorkspaceApp() {
 
       {/* Main Content Area */}
       <main className="soc-main">
-        {demoMode && <DemoBanner />}
-        {!demoMode && healthData?.live_lab && <LiveLab health={healthData} paused={isLivePaused} failed={failed('system health')}
-          onOpen={() => navigateToTab('system-health')} />}
-        {/* Top Navigation Bar (56px) */}
+        {/* Global Navigation Header (52px) */}
         <header className="soc-header">
           <div className="soc-header-left">
             <button
@@ -452,19 +458,78 @@ function WorkspaceApp() {
               <span className="soc-breadcrumb-sep" aria-hidden="true">/</span>
               <span className="soc-breadcrumb-current">{currentRoute.label}</span>
             </nav>
+            {(() => {
+              const lab = healthData?.live_lab;
+              const labFreshness = isLivePaused
+                ? 'Paused'
+                : lab?.state === 'recent'
+                  ? 'Active'
+                  : lab?.state === 'quiet'
+                    ? 'Quiet'
+                    : lab?.state === 'waiting' || lab?.state === 'no_log'
+                      ? 'Waiting'
+                      : lab?.state === 'monitor_starting'
+                        ? (lastSync ? 'Ready' : 'Starting')
+                        : lab
+                          ? 'Check Lab'
+                          : null;
+              const envLabel = demoMode
+                ? 'DEMO MODE · Synthetic'
+                : lab
+                  ? `LIVE LAB · ${labFreshness}`
+                  : 'OPERATIONAL';
+              const envDot = demoMode
+                ? 'var(--ds-warning)'
+                : lab?.state === 'recent' && !isLivePaused
+                  ? 'var(--ds-success)'
+                  : lab
+                    ? 'var(--ds-warning)'
+                    : dbOnline
+                      ? 'var(--ds-success)'
+                      : 'var(--ds-text-muted)';
+              return (
+                <button
+                  type="button"
+                  className="soc-env-pill"
+                  onClick={() => navigateToTab('system-health')}
+                  title={
+                    demoMode
+                      ? 'Synthetic demonstration environment'
+                      : lab
+                        ? `Live Lab telemetry: ${labFreshness} (click for System Health)`
+                        : 'Operational environment (click for System Health)'
+                  }
+                >
+                  <span className="soc-env-dot" style={{ background: envDot }} aria-hidden="true" />
+                  <span>{envLabel}</span>
+                </button>
+              );
+            })()}
           </div>
 
           <div className="soc-header-right">
-            <span className={`soc-tag ${!healthData ? '' : dbOnline ? 'soc-tag-success' : 'soc-tag-danger'}`}>
-              <PulsingBadge key={healthData?.database.status ?? 'waiting'} color={!healthData ? 'var(--ds-text-muted)' : dbOnline ? '#22C55E' : '#F43F5E'} size={5} />
-              <span>DB: {healthData ? (dbOnline ? 'ONLINE' : 'OFFLINE') : '…'}</span>
-            </span>
-            <span className={`soc-tag ${logOnline ? 'soc-tag-primary' : 'soc-tag-warning'}`}>
-              <span>LOG: {healthData ? (logOnline ? 'READABLE' : 'OFFLINE') : '…'}</span>
-            </span>
-            <span className={`soc-tag ${mlOnline ? 'soc-tag-success' : 'soc-tag-warning'}`}>
-              <span>ML: {healthData ? (mlOnline ? 'VERIFIED' : 'UNAVAILABLE') : '…'}</span>
-            </span>
+            <button
+              type="button"
+              className={`soc-btn-refresh ${!healthData ? '' : dbOnline && logOnline && mlOnline ? 'soc-status-ok' : dbOnline ? 'soc-status-warn' : 'soc-status-crit'}`}
+              onClick={() => navigateToTab('system-health')}
+              title={`Infrastructure — DB: ${healthData ? (dbOnline ? 'Online' : 'Offline') : 'Checking'} · Log: ${healthData ? (logOnline ? 'Readable' : 'Offline') : 'Checking'} · ML: ${healthData ? (mlOnline ? 'Verified' : 'Unavailable') : 'Checking'}`}
+              aria-label="Inspect infrastructure health diagnostics"
+            >
+              <PulsingBadge
+                key={healthData?.database.status ?? 'waiting'}
+                color={!healthData ? 'var(--ds-text-muted)' : !dbOnline ? 'var(--ds-critical)' : (logOnline && mlOnline) ? 'var(--ds-success)' : 'var(--ds-warning)'}
+                size={6}
+              />
+              <span>
+                {!healthData
+                  ? 'Checking…'
+                  : !dbOnline
+                    ? 'Infra: Offline'
+                    : (logOnline && mlOnline)
+                      ? 'Infra: Ready'
+                      : 'Infra: Degraded'}
+              </span>
+            </button>
             <UtcClock />
             <button type="button" className="soc-cmd-btn" onClick={() => setCmdOpen(true)} aria-label="Open command palette">
               <Search size={14} />
@@ -633,6 +698,7 @@ function WorkspaceApp() {
                   onCloseSessionDetail={closeSessionDetail}
                   onNavigateTab={(tab, options) => {
                     if (options?.eventType) setEventFilterType(options.eventType);
+                    else if (tab === 'live-events') setEventFilterType('ALL');
                     if (options?.labelFilter) setSessionLabelFilter(options.labelFilter);
                     else if (tab === 'threat-detection') setSessionLabelFilter('ALL');
                     if (options?.statusFilter === 'active' || options?.statusFilter === 'closed') {
@@ -640,7 +706,12 @@ function WorkspaceApp() {
                     } else if (tab === 'threat-detection') {
                       setSessionStatusFilter('ALL');
                     }
-                    setActiveTab(tab);
+                    if (options && 'timeWindow' in options) {
+                      setActiveTimeWindow(options.timeWindow ?? null);
+                    } else {
+                      setActiveTimeWindow(null);
+                    }
+                    navigateToTab(tab);
                   }}
                   isLivePaused={isLivePaused}
                   onToggleLivePause={() => setIsLivePaused((p) => !p)}
@@ -651,6 +722,8 @@ function WorkspaceApp() {
           {activeTab === 'live-events' && (
             <LiveEventsView
               events={events}
+              serverEventsLast60s={serverEventsRate?.count}
+              serverSyncAtMs={serverEventsRate?.syncedAtMs}
               loading={loading}
               lastSync={lastSync}
               syncError={failed('events')}
@@ -660,6 +733,8 @@ function WorkspaceApp() {
               onChangeFilterType={setEventFilterType}
               eventSearchIp={eventSearchIp}
               onChangeSearchIp={setEventSearchIp}
+              timeWindow={activeTimeWindow}
+              onClearTimeWindow={() => setActiveTimeWindow(null)}
               inspecting={!!inspection}
               onInspectSession={event => setInspection({ id: event.session_id, event })}
             />
@@ -678,6 +753,8 @@ function WorkspaceApp() {
               onChangeStatusFilter={setSessionStatusFilter}
               searchIp={sessionSearchIp}
               onChangeSearchIp={setSessionSearchIp}
+              timeWindow={activeTimeWindow}
+              onClearTimeWindow={() => setActiveTimeWindow(null)}
               onSelectSession={id => setInspection({ id })}
             />
           )}
@@ -695,6 +772,8 @@ function WorkspaceApp() {
               canExport={operator.role === 'analyst' || operator.role === 'admin'}
               searchIp={attackerSearchIp}
               onChangeSearchIp={setAttackerSearchIp}
+              timeWindow={activeTimeWindow}
+              onClearTimeWindow={() => setActiveTimeWindow(null)}
               onExportCsv={() => {
                 void downloadExport('attackers', 'csv')
                   .then((result) => {
@@ -725,13 +804,24 @@ function WorkspaceApp() {
 
           {/* TAB 6: SECURITY ALERTS */}
           {activeTab === 'alerts' && operator && (
-            <Suspense fallback={<WorkspaceLoading />}><AlertWorkspace key={operator.username} operator={operator} onChanged={() => void loadAllData()} onInspectSession={id => setInspection({ id })} /></Suspense>
+            <Suspense fallback={<WorkspaceLoading />}><AlertWorkspace key={operator.username} operator={operator} timeWindow={activeTimeWindow} onClearTimeWindow={() => setActiveTimeWindow(null)} onChanged={() => void loadAllData()} onInspectSession={id => setInspection({ id })} /></Suspense>
           )}
 
           {/* TAB 7: ML PERFORMANCE */}
-          {activeTab === 'ai-review' && <Intelligence demo={demoMode} sessions={sessions} onInspect={id => setInspection({ id })}
-            health={healthData}
-            loaded={Boolean(lastSync)} failed={failed('sessions')} />}
+          {activeTab === 'ai-review' && (
+            <Intelligence
+              demo={demoMode}
+              sessions={sessions}
+              onInspect={(id, event) => setInspection({ id, event })}
+              onAskCopilot={(sid) => {
+                setCopilotSessionHint(sid);
+                setCopilotOpen(true);
+              }}
+              health={healthData}
+              loaded={Boolean(lastSync)}
+              failed={failed('sessions')}
+            />
+          )}
 
           {activeTab === 'ml-perf' && (
             <Suspense fallback={<WorkspaceLoading />}>
@@ -852,14 +942,50 @@ function WorkspaceApp() {
             </motion.div>
           </AnimatePresence>
         </div>
-        {inspection && <SessionInspector demo={demoMode} key={inspection.id} target={inspection} onClose={() => setInspection(null)} />}
+        {inspection && (
+          <SessionInspector
+            demo={demoMode}
+            key={inspection.id}
+            target={inspection}
+            onClose={() => setInspection(null)}
+            onSwitchSession={(nextId) => setInspection({ id: nextId })}
+          />
+        )}
         {(operator.role === 'analyst' || operator.role === 'admin') && (
           <Suspense fallback={null}>
             <HoneynetCopilot
               open={copilotOpen}
               onOpenChange={setCopilotOpen}
-              context={inspection ? { session_id: inspection.id } : sessionDetail ? { session_id: sessionDetail.session.session_id } : undefined}
-              onSelectSession={sid => setInspection({ id: sid })}
+              context={{
+                active_tab: activeTab,
+                ...(activeTimeWindow ? { time_range: activeTimeWindow.range, date_from: activeTimeWindow.from, date_to: activeTimeWindow.to } : {}),
+                ...(inspection
+                  ? { session_id: inspection.id }
+                  : copilotSessionHint
+                    ? { session_id: copilotSessionHint }
+                    : sessionDetail
+                      ? { session_id: sessionDetail.session.session_id }
+                      : {}),
+              }}
+              onSelectSession={(sid, eid) =>
+                setInspection({
+                  id: sid,
+                  event:
+                    typeof eid === 'number'
+                      ? {
+                          id: eid,
+                          event_id: String(eid),
+                          session_id: sid,
+                          timestamp: '',
+                          event_type: 'cited.evidence',
+                          source_ip: '',
+                          source_port: 0,
+                          sensor: '',
+                          created_at: '',
+                        }
+                      : undefined,
+                })
+              }
             />
           </Suspense>
         )}

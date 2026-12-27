@@ -11,8 +11,9 @@ import {
 import { chartAxisProps, chartMargin, chartPalette } from './chartTheme';
 import { ChartTooltip } from './ChartTooltip';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { SessionQueue, SessionState } from './SessionQueue';
+import { eventTime } from './sessionTelemetry';
 import { indicators, isFlagged, sessionTrend, type Interval } from './threatAnalytics';
 import { sanitizeTelemetryText as clean } from './tableUtils';
 import type { EventTypeDistribution, SessionRecord } from './types';
@@ -36,13 +37,56 @@ export function BehaviorAnalytics({ demo, sessions, distribution, loaded, failed
   const [interval, setIntervalSize] = useState<Interval>('hour');
   const [start, setStart] = useState<number | null>(null);
   const [indicator, setIndicator] = useState('');
-  const trend = sessionTrend(sessions, interval);
+  const [utcHourFilter, setUtcHourFilter] = useState<number | null>(null);
+  const trend = useMemo(() => sessionTrend(sessions, interval), [sessions, interval]);
   const peak = Math.max(1, ...trend.map(b => b.rows.length));
-  const windowRows = trend.flatMap(b => b.rows);
-  const scope = start === null ? windowRows : trend.find(b => b.start === start)?.rows ?? [];
+  const windowRows = useMemo(() => trend.flatMap(b => b.rows), [trend]);
+  const baseScope = useMemo(
+    () => (start === null ? windowRows : trend.find(b => b.start === start)?.rows ?? []),
+    [start, windowRows, trend],
+  );
+  const scope = useMemo(() => {
+    if (utcHourFilter === null) return baseScope;
+    return baseScope.filter((s) => {
+      const ms = eventTime(s.start_time);
+      return Number.isFinite(ms) && new Date(ms).getUTCHours() === utcHourFilter;
+    });
+  }, [baseScope, utcHourFilter]);
   const active = indicators.find(i => i.name === indicator);
   const rows = active ? scope.filter(active.matches) : scope;
-  const reset = () => { setStart(null); setIndicator(''); };
+  const reset = () => { setStart(null); setIndicator(''); setUtcHourFilter(null); };
+
+  const utcHourBins = useMemo(() => {
+    const bins = Array.from({ length: 24 }, (_, hr) => ({ hour: hr, total: 0, flagged: 0 }));
+    for (const s of baseScope) {
+      const ms = eventTime(s.start_time);
+      if (!Number.isFinite(ms)) continue;
+      const hr = new Date(ms).getUTCHours();
+      bins[hr].total += 1;
+      if (isFlagged(s)) bins[hr].flagged += 1;
+    }
+    return bins;
+  }, [baseScope]);
+  const utcHourPeak = Math.max(1, ...utcHourBins.map((b) => b.total));
+
+  const telemetryCategories = useMemo(() => {
+    const catTotals: Record<string, number> = {
+      'Authentication': 0,
+      'Command execution': 0,
+      'File transfers': 0,
+      'Session lifecycle': 0,
+      'Client / Protocol': 0,
+    };
+    for (const d of distribution) {
+      const t = d.event_type || '';
+      if (t.includes('login')) catTotals['Authentication'] += d.count;
+      else if (t.includes('command')) catTotals['Command execution'] += d.count;
+      else if (t.includes('file_')) catTotals['File transfers'] += d.count;
+      else if (t.includes('session.connect') || t.includes('session.closed')) catTotals['Session lifecycle'] += d.count;
+      else catTotals['Client / Protocol'] += d.count;
+    }
+    return Object.entries(catTotals).filter(([, c]) => c > 0);
+  }, [distribution]);
 
   return <div className="intelligence">
     <div className="soc-page-header">
@@ -108,8 +152,41 @@ export function BehaviorAnalytics({ demo, sessions, distribution, loaded, failed
       </div>
       <section className="soc-panel">
         <div className="soc-panel-header">
-          <h2 className="soc-panel-title" aria-live="polite">{rows.length} matching sessions · {start === null ? 'Full window' : stamp(start, interval) + ' UTC'}{indicator && ' · ' + indicator}</h2>
-          <button type="button" className="soc-btn-refresh" disabled={start === null && !indicator} onClick={reset}>Clear selection</button>
+          <h2 className="soc-panel-title">Time-of-day activity pattern (24h UTC)</h2>
+          <span className="intel-muted">
+            {utcHourFilter !== null ? `Filtered to ${String(utcHourFilter).padStart(2, '0')}:00 UTC` : 'Select a UTC hour to drill down'}
+          </span>
+        </div>
+        <div className="intel-plot" role="group" aria-label="Time-of-day session distribution across 24 UTC hours">
+          {utcHourBins.map((bin) => {
+            const label = String(bin.hour).padStart(2, '0');
+            const caption = `${label}:00 UTC · ${bin.total} sessions · ${bin.flagged} ${flagDescription}`;
+            return (
+              <button
+                type="button"
+                key={bin.hour}
+                title={caption}
+                aria-label={caption}
+                disabled={!bin.total && utcHourFilter !== bin.hour}
+                aria-pressed={utcHourFilter === bin.hour}
+                onClick={() => setUtcHourFilter(utcHourFilter === bin.hour ? null : bin.hour)}
+              >
+                <span className="intel-column" style={{ height: 108 }}>
+                  <strong>{bin.total || ''}</strong>
+                  <span className="intel-stack" style={{ height: `${(bin.total * 100) / utcHourPeak}%` }}>
+                    <span style={{ height: `${(bin.flagged * 100) / (bin.total || 1)}%` }} />
+                  </span>
+                </span>
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+      <section className="soc-panel">
+        <div className="soc-panel-header">
+          <h2 className="soc-panel-title" aria-live="polite">{rows.length} matching sessions · {start === null ? 'Full window' : stamp(start, interval) + ' UTC'}{utcHourFilter !== null ? ` · ${String(utcHourFilter).padStart(2, '0')}:00 UTC` : ''}{indicator && ' · ' + indicator}</h2>
+          <button type="button" className="soc-btn-refresh" disabled={start === null && !indicator && utcHourFilter === null} onClick={reset}>Clear selection</button>
         </div>
         {rows.length ? <>
           <p className="intel-muted">Open a session to inspect its timeline. {demo ? 'Labels in this demo are scripted.' : 'ML scores show uncalibrated class support on a 0–1 scale.'}</p>
@@ -137,8 +214,15 @@ export function BehaviorAnalytics({ demo, sessions, distribution, loaded, failed
       </section>}
     </>}
     <section className="soc-panel">
-      <div className="soc-panel-header"><h2 className="soc-panel-title">Cowrie event distribution</h2>
+      <div className="soc-panel-header"><h2 className="soc-panel-title">Cowrie event &amp; category distribution</h2>
         <span className="intel-muted">All retained events · Independent of session filters</span></div>
+      {telemetryCategories.length > 0 && (
+        <dl className="intel-facts" style={{ marginBottom: 12 }}>
+          {telemetryCategories.map(([cat, count]) => (
+            <div key={cat}><dt>{cat}</dt><dd>{count.toLocaleString()}</dd></div>
+          ))}
+        </dl>
+      )}
       {distribution.length ? <div className="soc-table-wrapper">
         <table className="soc-table">
           <thead><tr><th>Event type</th><th>Observed count</th></tr></thead>

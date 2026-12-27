@@ -1,14 +1,59 @@
 """Database management and schema definition for Intelligent Honeypot System."""
 
-import sqlite3
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import os
-from datetime import datetime, timezone
-from secrets import token_hex
 from pathlib import Path
-from typing import Optional, Union
+from secrets import token_hex
+import sqlite3
+from typing import Optional, Tuple, Union
 
 from config import DB_PATH, DEMO_MODE
+
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def datetime_to_epoch_us(dt: datetime) -> int:
+    """Convert a datetime to exact integer UTC microseconds since Unix epoch (no float rounding)."""
+    dt_utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    delta = dt_utc - _EPOCH_UTC
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+@lru_cache(maxsize=32768)
+def parse_utc_epoch_us(value: Optional[str]) -> Optional[int]:
+    """Parse an ISO-8601 timestamp string to exact integer UTC microseconds, or None if invalid."""
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if " " in text and "T" not in text and "t" not in text:
+        text = text.replace(" ", "T", 1)
+    if text.endswith("Z") or text.endswith("z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return datetime_to_epoch_us(dt)
+
+
+def coarse_iso_bounds(
+    start_dt: Optional[datetime],
+    end_dt: Optional[datetime],
+) -> Tuple[Optional[str], Optional[str]]:
+    """Return SARGable lexicographical [low, high) bounds covering all valid ISO-8601 timezone offsets."""
+    low: Optional[str] = None
+    high: Optional[str] = None
+    if start_dt is not None:
+        s_utc = start_dt.replace(tzinfo=timezone.utc) if start_dt.tzinfo is None else start_dt.astimezone(timezone.utc)
+        low = (s_utc - timedelta(days=1)).strftime("%Y-%m-%d")
+    if end_dt is not None:
+        e_utc = end_dt.replace(tzinfo=timezone.utc) if end_dt.tzinfo is None else end_dt.astimezone(timezone.utc)
+        high = (e_utc + timedelta(hours=15)).strftime("%Y-%m-%dT%H:%M:%S") + "z"
+    return low, high
 
 AUTH_TABLES = ("operators", "operator_security", "operator_totp_usage", "operator_recovery_codes", "operator_sessions", "auth_audit_log")
 
@@ -51,6 +96,7 @@ def get_connection(
 
     conn = sqlite3.connect(str(target_path), timeout=timeout)
     conn.row_factory = sqlite3.Row
+    conn.create_function("ts_us", 1, parse_utc_epoch_us, deterministic=True)
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)};")
     # WAL mode enables concurrent readers while writing, preventing 'database is locked' errors
@@ -160,6 +206,9 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
             "CREATE INDEX IF NOT EXISTS idx_raw_events_timestamp ON raw_events(timestamp);"
         )
         cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_raw_events_ts_type ON raw_events(timestamp, event_type);"
+        )
+        cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_raw_events_source_ip ON raw_events(source_ip);"
         )
 
@@ -206,6 +255,9 @@ def init_db(db_path: Optional[Union[str, Path]] = None, *, combined: Optional[bo
 
         # Migrate sessions table if it was previously created without the feature columns
         migrate_sessions_table(conn)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_start_label_ip ON sessions(start_time, predicted_label, source_ip);"
+        )
 
         # 3. alerts table
         cursor.execute(

@@ -17,6 +17,7 @@ export interface NavItem {
   label: string;
   icon: LucideIcon;
   badge?: string;
+  badgeTitle?: string;
   badgeTone?: 'neutral' | 'critical';
 }
 
@@ -27,8 +28,8 @@ export interface NavCategory {
 
 export function buildNavCategories(
   role: string,
-  eventCount: number,
-  criticalAlertCount: number,
+  totalEventsCount: number,
+  unresolvedCriticalAlertCount: number,
 ): NavCategory[] {
   return [
     {
@@ -39,7 +40,8 @@ export function buildNavCategories(
           id: 'live-events',
           label: 'Threat Monitoring',
           icon: Activity,
-          badge: eventCount > 0 ? String(eventCount) : undefined,
+          badge: totalEventsCount > 0 ? totalEventsCount.toLocaleString() : undefined,
+          badgeTitle: totalEventsCount > 0 ? `${totalEventsCount.toLocaleString()} total recorded events` : undefined,
           badgeTone: 'neutral',
         },
         { id: 'threat-detection', label: 'Investigations', icon: Radar },
@@ -55,7 +57,8 @@ export function buildNavCategories(
           id: 'alerts',
           label: 'Security Alerts',
           icon: Bell,
-          badge: criticalAlertCount > 0 ? 'CRIT' : undefined,
+          badge: unresolvedCriticalAlertCount > 0 ? `${unresolvedCriticalAlertCount} CRIT` : undefined,
+          badgeTitle: unresolvedCriticalAlertCount > 0 ? `${unresolvedCriticalAlertCount} retained critical alerts (all time)` : undefined,
           badgeTone: 'critical',
         },
       ],

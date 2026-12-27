@@ -1,5 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Layers, Flag, ShieldAlert, ScanSearch, ArrowDown, ArrowUp, ChevronDown, ChevronRight, X } from 'lucide-react';
+import { fetchSessionsPage } from './api';
 import { ScopeBar, TableTime } from './InvestigationControls';
 import { eventTime, sessionStatus } from './sessionTelemetry';
 import {
@@ -13,7 +14,7 @@ import {
   mlLabelToBadge,
   sanitizeTelemetryText,
 } from './tableUtils';
-import type { SessionRecord } from './types';
+import type { SessionRecord, TimeWindowFilter } from './types';
 
 type SortField = 'start_time' | 'duration_sec' | 'login_attempts' | 'commands_count' | 'ml_score';
 
@@ -35,6 +36,8 @@ interface SessionsTableViewProps {
   onChangeStatusFilter?: (val: 'ALL' | 'active' | 'closed') => void;
   searchIp: string;
   onChangeSearchIp: (val: string) => void;
+  timeWindow?: TimeWindowFilter | null;
+  onClearTimeWindow?: () => void;
   onSelectSession: (sessionId: string) => void;
 }
 
@@ -49,6 +52,8 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
   onChangeStatusFilter,
   searchIp,
   onChangeSearchIp,
+  timeWindow,
+  onClearTimeWindow,
   onSelectSession,
 }) => {
   const scroll = useRef<HTMLDivElement>(null);
@@ -61,6 +66,41 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [page, setPage] = useState(0);
   const pageSize = 25;
+  const useServerQuery = Boolean(timeWindow) || sessions.length >= 100;
+  const [serverPage, setServerPage] = useState<{ rows: SessionRecord[]; total: number } | null>(null);
+
+  const effectiveServerLabel = useMemo(() => {
+    if (labelFilter !== 'ALL') return labelFilter;
+    if (scope === 1) return 'MALICIOUS';
+    if (scope === 2) return 'SUSPICIOUS';
+    if (scope === 3) return 'NEEDS_REVIEW';
+    return 'ALL';
+  }, [labelFilter, scope]);
+
+  useEffect(() => {
+    if (!useServerQuery) return;
+    let active = true;
+    fetchSessionsPage({
+      limit: pageSize,
+      offset: page * pageSize,
+      predicted_label: effectiveServerLabel,
+      status: statusFilter,
+      search: searchIp,
+      date_from: timeWindow?.from,
+      date_to: timeWindow?.to,
+    })
+      .then((res) => {
+        if (active) {
+          setServerPage({ rows: Array.isArray(res.sessions) ? res.sessions : [], total: res.total });
+        }
+      })
+      .catch(() => {
+        if (active) setServerPage(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [useServerQuery, page, pageSize, effectiveServerLabel, statusFilter, searchIp, timeWindow?.from, timeWindow?.to, lastSync]);
 
   const goToPage = (next: number) => {
     setPage(next);
@@ -79,8 +119,14 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
 
   const searched = useMemo(() => {
     const q = searchIp.trim().toLowerCase();
+    const fromMs = timeWindow ? eventTime(timeWindow.from) : NaN;
+    const toMs = timeWindow ? eventTime(timeWindow.to) : NaN;
     return sessions.filter((s) => {
       if (statusFilter !== 'ALL' && sessionStatus(s) !== statusFilter) return false;
+      if (timeWindow && Number.isFinite(fromMs) && Number.isFinite(toMs)) {
+        const stMs = eventTime(s.start_time);
+        if (!Number.isFinite(stMs) || stMs < fromMs || stMs >= toMs) return false;
+      }
       if (!q) return true;
       return (
         (s.source_ip || '').toLowerCase().includes(q) ||
@@ -88,7 +134,7 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
         (s.protocol || '').toLowerCase().includes(q)
       );
     });
-  }, [sessions, statusFilter, searchIp]);
+  }, [sessions, statusFilter, searchIp, timeWindow]);
 
   const filteredAndSorted = useMemo(() => {
     const list = searched.filter(row => {
@@ -113,12 +159,14 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
     return list;
   }, [searched, scope, labelFilter, sortField, sortDir]);
 
-  const pageCount = Math.max(1, Math.ceil(filteredAndSorted.length / pageSize));
+  const activeServer = useServerQuery ? serverPage : null;
+  const totalMatching = activeServer ? activeServer.total : filteredAndSorted.length;
+  const pageCount = Math.max(1, Math.ceil(totalMatching / pageSize));
   const safePage = Math.min(page, pageCount - 1);
-  const visibleRows = useMemo(
-    () => filteredAndSorted.slice(safePage * pageSize, safePage * pageSize + pageSize),
-    [filteredAndSorted, safePage],
-  );
+  const visibleRows = useMemo(() => {
+    if (activeServer) return activeServer.rows;
+    return filteredAndSorted.slice(safePage * pageSize, safePage * pageSize + pageSize);
+  }, [activeServer, filteredAndSorted, safePage]);
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => {
@@ -129,7 +177,7 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
     });
   };
 
-  const hasFilters = scope !== 0 || labelFilter !== 'ALL' || statusFilter !== 'ALL' || searchIp.trim().length > 0;
+  const hasFilters = Boolean(timeWindow) || scope !== 0 || labelFilter !== 'ALL' || statusFilter !== 'ALL' || searchIp.trim().length > 0;
   const initialLoading = !lastSync && loading && sessions.length === 0;
 
   const renderSortIcon = (field: SortField) => {
@@ -180,6 +228,7 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
               onChange={(e) => { setScope(0); onChangeLabelFilter(e.target.value); goToPage(0); }}
             >
               <option value="ALL">All classifications</option>
+              <option value="FLAGGED">Flagged (Malicious + Suspicious)</option>
               <option value="MALICIOUS">Malicious</option>
               <option value="SUSPICIOUS">Suspicious</option>
               <option value="BENIGN">Benign</option>
@@ -199,12 +248,24 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
             </div>
           </div>
           <span className="soc-toolbar-meta">
-            {filteredAndSorted.length} of {sessions.length} sessions
+            {activeServer
+              ? `${totalMatching} matching sessions`
+              : `${filteredAndSorted.length} of ${sessions.length} sessions`}
           </span>
         </div>
 
         {hasFilters && (
           <div className="soc-chip-bar" aria-label="Active session filters">
+            {timeWindow && (
+              <span className="soc-filter-chip">
+                <span>Window: {sanitizeTelemetryText(timeWindow.range)}</span>
+                {onClearTimeWindow && (
+                  <button type="button" aria-label="Remove time window filter" onClick={() => { onClearTimeWindow(); goToPage(0); }}>
+                    <X size={12} />
+                  </button>
+                )}
+              </span>
+            )}
             {statusFilter !== 'ALL' && (
               <span className="soc-filter-chip">
                 <span>Status: {statusFilter}</span>
@@ -227,7 +288,7 @@ export const SessionsTableView: React.FC<SessionsTableViewProps> = React.memo(({
               type="button"
               className="session-link"
               style={{ fontSize: '12px' }}
-              onClick={() => { setScope(0); setStatusFilter('ALL'); onChangeLabelFilter('ALL'); onChangeSearchIp(''); goToPage(0); }}
+              onClick={() => { setScope(0); setStatusFilter('ALL'); onChangeLabelFilter('ALL'); onChangeSearchIp(''); onClearTimeWindow?.(); goToPage(0); }}
             >
               Clear all filters
             </button>

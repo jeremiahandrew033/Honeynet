@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Download, X } from 'lucide-react';
-import { fetchAttackerProfile } from './api';
+import { fetchAttackerProfile, fetchAttackers } from './api';
 import {
   CopyButton,
   SearchInput,
@@ -12,7 +12,16 @@ import { SessionQueue, ModelScore } from './SessionQueue';
 import { indicators } from './threatAnalytics';
 import { TableTime } from './InvestigationControls';
 import { workspaceTime } from './sessionTelemetry';
-import type { AttackerSummary, SessionRecord, SourceIntelligenceProfile } from './types';
+import type { AttackerSummary, SessionRecord, SourceIntelligenceProfile, TimeWindowFilter } from './types';
+
+function classifyAddressScope(ip: string | null | undefined): string {
+  if (!ip) return 'Attribution unavailable';
+  if (ip === '127.0.0.1' || ip === '::1') return 'Loopback';
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip) || ip.startsWith('10.') || ip.startsWith('192.168.')) {
+    return 'Private network';
+  }
+  return 'Public address';
+}
 
 type AttackerSort = 'session_count' | 'total_login_attempts' | 'total_commands' | 'total_downloads' | 'max_ml_score' | 'last_seen';
 
@@ -27,6 +36,8 @@ interface AttackersTableViewProps {
   canExport: boolean;
   searchIp: string;
   onChangeSearchIp: (val: string) => void;
+  timeWindow?: TimeWindowFilter | null;
+  onClearTimeWindow?: () => void;
   onExportCsv: () => void;
   onDrillDownIp: (ip: string) => void;
 }
@@ -42,6 +53,8 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
   canExport,
   searchIp,
   onChangeSearchIp,
+  timeWindow,
+  onClearTimeWindow,
   onExportCsv,
   onDrillDownIp,
 }) => {
@@ -49,6 +62,24 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
   const [scope, setScope] = useState('all');
   const [sortField, setSortField] = useState<AttackerSort>('total_login_attempts');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [windowedAttackers, setWindowedAttackers] = useState<AttackerSummary[] | null>(null);
+
+  useEffect(() => {
+    if (!timeWindow) return;
+    let active = true;
+    fetchAttackers({ date_from: timeWindow.from, date_to: timeWindow.to })
+      .then((rows) => {
+        if (active && Array.isArray(rows)) setWindowedAttackers(rows);
+      })
+      .catch(() => {
+        if (active) setWindowedAttackers(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [timeWindow, lastSync]);
+
+  const effectiveAttackers = timeWindow && windowedAttackers ? windowedAttackers : attackers;
 
   const handleSort = (field: AttackerSort) => {
     if (sortField === field) {
@@ -61,7 +92,7 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
 
   const filteredAndSorted = useMemo(() => {
     const q = searchIp.trim().toLowerCase();
-    const list = attackers.filter(a => (scope !== 'repeat' || a.session_count > 1) &&
+    const list = effectiveAttackers.filter(a => (scope !== 'repeat' || a.session_count > 1) &&
       (scope !== 'malicious' || a.has_malicious === 1) &&
       (!q || (a.source_ip || '').toLowerCase().includes(q)));
     list.sort((a, b) => {
@@ -76,7 +107,7 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
       return sortDir === 'asc' ? cmp : -cmp;
     });
     return list;
-  }, [attackers, searchIp, sortField, sortDir, scope]);
+  }, [effectiveAttackers, searchIp, sortField, sortDir, scope]);
 
   const selected = filteredAndSorted.find(a => a.source_ip === selectedIp);
   const [profile, setProfile] = useState<SourceIntelligenceProfile | null>(null);
@@ -135,25 +166,40 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
             />
           </div>
           <span className="soc-toolbar-meta">
-            {lastSync ? `${syncError ? 'Stale · ' : ''}${filteredAndSorted.length} of ${attackers.length} source profiles` : syncError ? 'Profiles unavailable' : 'Loading profiles…'}
+            {lastSync ? `${syncError ? 'Stale · ' : ''}${filteredAndSorted.length} of ${effectiveAttackers.length} source profiles` : syncError ? 'Profiles unavailable' : 'Loading profiles…'}
           </span>
         </div>
 
-        {searchIp.trim() && (
+        {(Boolean(timeWindow) || searchIp.trim().length > 0) && (
           <div className="soc-chip-bar">
-            <span className="soc-filter-chip">
-              <span>Origin IP: {sanitizeTelemetryText(searchIp.trim())}</span>
-              <button type="button" aria-label="Clear IP filter" onClick={() => onChangeSearchIp('')}>
-                <X size={12} />
-              </button>
-            </span>
+            {timeWindow && (
+              <span className="soc-filter-chip">
+                <span>Window: {sanitizeTelemetryText(timeWindow.range)}</span>
+                {onClearTimeWindow && (
+                  <button type="button" aria-label="Remove time window filter" onClick={onClearTimeWindow}>
+                    <X size={12} />
+                  </button>
+                )}
+              </span>
+            )}
+            {searchIp.trim() && (
+              <span className="soc-filter-chip">
+                <span>Origin IP: {sanitizeTelemetryText(searchIp.trim())}</span>
+                <button type="button" aria-label="Clear IP filter" onClick={() => onChangeSearchIp('')}>
+                  <X size={12} />
+                </button>
+              </span>
+            )}
           </div>
         )}
       </div>
 
       {selected && <section className="soc-panel" aria-label="Source profile">
         <div className="soc-panel-header">
-          <h2 className="soc-panel-title mono">{sanitizeTelemetryText(selected.source_ip)}</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <h2 className="soc-panel-title mono">{sanitizeTelemetryText(selected.source_ip)}</h2>
+            <SeverityBadge label={classifyAddressScope(selected.source_ip)} variant="neutral" />
+          </div>
           <div className="intel-controls">
             <button className="soc-btn-refresh" type="button" onClick={() => onDrillDownIp(selected.source_ip)}>View events</button>
             <button className="soc-btn-refresh" type="button" onClick={() => setSelectedIp(null)}>Close profile</button>
@@ -190,6 +236,12 @@ export const AttackersTableView: React.FC<AttackersTableViewProps> = React.memo(
                     <span>Files: {profile.file_transfers.downloads} dl / {profile.file_transfers.uploads} ul</span>
                     <span>Alerts: {profile.alerts.length}</span>
                     <span>Techniques: {Object.keys(profile.techniques).join(', ') || 'None'}</span>
+                    {Object.keys(profile.command_categories || {}).length > 0 && (
+                      <span>Cmd categories: {Object.entries(profile.command_categories).map(([k, v]) => `${k} (${v})`).join(', ')}</span>
+                    )}
+                    {Object.keys(profile.ml_distribution || {}).length > 0 && (
+                      <span>ML dist: {Object.entries(profile.ml_distribution).filter(([, c]) => c > 0).map(([k, c]) => `${k} ${c}`).join(' · ') || 'Unscored'}</span>
+                    )}
                   </div>
                   <span style={{ fontSize: 11, color: 'var(--ds-text-muted)' }}>{profile.disclaimer}</span>
                 </div>

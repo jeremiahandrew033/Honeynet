@@ -61,6 +61,7 @@ def calculate_session_features(events: List[Dict]) -> Dict:
     login_attempts = 0
     login_successes = 0
     commands_count = 0
+    pending_cmd_input: Optional[str] = None
     downloads_count = 0
     has_suspicious_tool = 0
     has_root_attempt = 0
@@ -126,10 +127,21 @@ def calculate_session_features(events: List[Dict]) -> Dict:
                 has_root_attempt = 1
 
         # 3. Command Metrics & Tool/Recon Detection
+        # Cowrie emits cowrie.command.input for every entered command line and then emits
+        # cowrie.command.failed ~300ms later when the command is unrecognized. Count one
+        # logical command attempt per input while still counting standalone failed records.
         elif event_type in ("cowrie.command.input", "cowrie.command.failed"):
-            commands_count += 1
-            cmd_input = payload.get("input") or ""
-            if isinstance(cmd_input, str) and cmd_input:
+            raw_cmd = payload.get("input")
+            cmd_input = raw_cmd if isinstance(raw_cmd, str) else ""
+            if event_type == "cowrie.command.input":
+                commands_count += 1
+                pending_cmd_input = cmd_input
+            else:
+                if pending_cmd_input is not None and (not cmd_input or cmd_input == pending_cmd_input):
+                    pending_cmd_input = None
+                else:
+                    commands_count += 1
+            if cmd_input:
                 if SUSPICIOUS_TOOLS_PATTERN.search(cmd_input):
                     has_suspicious_tool = 1
                 if RECON_COMMANDS_PATTERN.search(cmd_input):

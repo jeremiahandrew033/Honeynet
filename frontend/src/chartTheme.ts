@@ -1,17 +1,17 @@
 export const chartPalette = {
-  primaryBlue: '#3B82F6',
-  cyan: '#06B6D4',
-  indigo: '#818CF8',
+  primaryBlue: '#60A5FA',
+  cyan: '#FFA000',
+  indigo: '#94A3B8',
   purple: '#A78BFA',
-  teal: '#14B8A6',
-  warning: '#F59E0B',
+  teal: '#35D39A',
+  warning: '#FBBF24',
   high: '#F97316',
-  critical: '#EF4444',
-  success: '#22C55E',
-  muted: '#7C8DA3',
-  grid: 'rgba(148, 163, 184, 0.12)',
-  axis: '#94A3B8',
-  track: 'rgba(148, 163, 184, 0.10)',
+  critical: '#F87171',
+  success: '#35D39A',
+  muted: '#8C95A3',
+  grid: 'rgba(169, 176, 187, 0.10)',
+  axis: '#A9B0BB',
+  track: 'rgba(169, 176, 187, 0.10)',
 } as const;
 
 export const chartAxisProps = {

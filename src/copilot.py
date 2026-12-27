@@ -404,6 +404,21 @@ def analyze_incident(
 # ---------------------------------------------------------------------------
 # Streaming Copilot Reply (Ollama Qwen3.5:9b with Offline Deterministic Fallback)
 # ---------------------------------------------------------------------------
+class _CopilotStreamError(RuntimeError):
+    """Raised when Ollama stream fails, truncates, or returns malformed/empty output."""
+
+
+def _deterministic_fallback_summary(rag: Dict[str, Any], prefix: str) -> str:
+    return (
+        f"[{prefix}] "
+        f"Deterministic telemetry summary: {rag['telemetry_aggregates']['total_sessions']} total sessions "
+        f"({rag['telemetry_aggregates']['active_sessions']} active), "
+        f"{rag['telemetry_aggregates']['failed_logins']} failed logins, "
+        f"{rag['telemetry_aggregates']['command_activity']} commands, "
+        f"{len(rag['recent_alerts'])} recent alerts."
+    )
+
+
 def stream_copilot_reply(
     db_path: Optional[Union[str, Path]],
     question: str,
@@ -411,31 +426,32 @@ def stream_copilot_reply(
     context: Optional[Dict[str, Any]],
     config: Optional[Tuple[str, str, str, str]],
 ) -> Iterator[Tuple[str, Dict[str, Any]]]:
-    """Yield `(event_name, payload_dict)` pairs for SSE streaming."""
+    """Yield `(event_name, payload_dict)` pairs for SSE streaming.
+
+    Guarantees:
+    - Requires an explicit terminal `done: true` frame and non-empty text before reporting `ai_status: 'ok'`.
+    - Never marks empty, truncated, timed-out, malformed, or errored streams as `'ok'`.
+    - Clearly labels deterministic fallback summaries vs incomplete generation.
+    """
     rag = build_rag_context(db_path, question, context)
     allowed_sessions = rag["allowed_sessions"]
     allowed_events = rag["allowed_events"]
 
     if DEMO_MODE or not config:
-        fallback = (
-            f"Local AI is {'disabled in Demo Mode' if DEMO_MODE else 'not configured'}. "
-            f"Deterministic telemetry summary: {rag['telemetry_aggregates']['total_sessions']} total sessions "
-            f"({rag['telemetry_aggregates']['active_sessions']} active), "
-            f"{rag['telemetry_aggregates']['failed_logins']} failed logins, "
-            f"{rag['telemetry_aggregates']['command_activity']} commands, "
-            f"{len(rag['recent_alerts'])} recent alerts."
-        )
+        prefix = "Deterministic fallback — Local AI disabled in Demo Mode" if DEMO_MODE else "Deterministic fallback — Local AI not configured"
+        fallback = _deterministic_fallback_summary(rag, prefix)
         citations = validate_citations(fallback, allowed_sessions, allowed_events)
         yield ("token", {"text": fallback})
-        yield ("done", {"ai_status": "disabled", "citations": citations})
+        yield ("done", {"ai_status": "disabled", "fallback": True, "citations": citations})
         return
 
     model, digest, _, _ = config
     if not _COPILOT_LOCK.acquire(blocking=False):
-        yield ("error", {"detail": "Copilot is busy with another request. Try again shortly."})
+        yield ("error", {"ai_status": "busy", "detail": "Copilot is busy with another request. Try again shortly."})
         return
 
     full_text: List[str] = []
+    saw_terminal_done = False
     try:
         llm._verify_installed_model(model, digest)
         recent_hist = [
@@ -477,32 +493,67 @@ def stream_copilot_reply(
             )
             resp = conn.getresponse()
             if resp.status != 200:
-                raise llm.ModelUnavailable("Local Ollama returned non-200")
+                raise llm.ModelUnavailable(f"Local Ollama returned HTTP {resp.status}")
             while True:
                 line = resp.readline()
                 if not line:
                     break
-                chunk = json.loads(line.decode("utf-8", errors="replace"))
+                try:
+                    chunk = json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise _CopilotStreamError("Local AI returned a malformed stream frame.") from exc
+                if not isinstance(chunk, dict):
+                    raise _CopilotStreamError("Local AI returned a non-object stream frame.")
+                if chunk.get("error"):
+                    err_text = str(chunk.get("error"))[:200]
+                    raise _CopilotStreamError(f"Local AI error: {err_text}")
                 tok = chunk.get("response")
                 if isinstance(tok, str) and tok:
                     full_text.append(tok)
                     yield ("token", {"text": tok})
                 if chunk.get("done") is True:
+                    saw_terminal_done = True
                     break
         finally:
             conn.close()
 
+        if not saw_terminal_done:
+            raise _CopilotStreamError("Local AI stream ended without terminal completion.")
+
         combined = "".join(full_text)
+        if not combined.strip():
+            raise _CopilotStreamError("Local AI returned an empty response.")
+
         citations = validate_citations(combined, allowed_sessions, allowed_events)
         yield ("done", {"ai_status": "ok", "citations": citations})
-    except Exception:
-        msg = (
-            "Local AI (Ollama) is currently unavailable. "
-            f"Deterministic summary: {rag['telemetry_aggregates']['total_sessions']} total sessions, "
-            f"{rag['telemetry_aggregates']['failed_logins']} failed logins, "
-            f"{rag['telemetry_aggregates']['command_activity']} commands."
-        )
-        yield ("token", {"text": msg})
-        yield ("done", {"ai_status": "unavailable", "citations": validate_citations(msg, allowed_sessions, allowed_events)})
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, _CopilotStreamError) else "Local AI (Ollama) is currently unavailable."
+        if full_text:
+            partial = "".join(full_text)
+            yield ("error", {"ai_status": "incomplete", "detail": reason})
+            yield (
+                "done",
+                {
+                    "ai_status": "incomplete",
+                    "incomplete": True,
+                    "detail": reason,
+                    "citations": validate_citations(partial, allowed_sessions, allowed_events),
+                },
+            )
+        else:
+            fallback = _deterministic_fallback_summary(
+                rag,
+                "Deterministic fallback — Local AI unavailable or returned no content",
+            )
+            yield ("token", {"text": fallback})
+            yield (
+                "done",
+                {
+                    "ai_status": "unavailable",
+                    "fallback": True,
+                    "detail": reason,
+                    "citations": validate_citations(fallback, allowed_sessions, allowed_events),
+                },
+            )
     finally:
         _COPILOT_LOCK.release()

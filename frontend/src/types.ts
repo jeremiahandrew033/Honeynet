@@ -175,9 +175,17 @@ export interface SessionClientMetadata {
   file_uploads: number;
 }
 
+export interface TimeWindowFilter {
+  range: '15m' | '1h' | '6h' | '24h' | '7d' | string;
+  from: string;
+  to: string;
+}
+
 export interface SessionDetail {
   session: SessionRecord;
   events: LiveEvent[];
+  total_events?: number;
+  has_more?: boolean;
   client_metadata?: SessionClientMetadata;
   attack_mapping?: AttackMapping;
 }

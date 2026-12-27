@@ -50,7 +50,7 @@ class Reviews:
         self.jobs = {}
         self.next_start = 0
 
-    def start(self, owner, config, evidence, rules, audit):
+    def start(self, owner, config, evidence, rules, audit, *, session_id=None):
         with self.lock:
             now = monotonic()
             if self.active or now < self.next_start:
@@ -62,9 +62,9 @@ class Reviews:
             self.jobs = {k: v for k, v in self.jobs.items() if v[1] > now}
             if len(self.jobs) >= 64:
                 del self.jobs[next(iter(self.jobs))]
-            self.jobs[job] = (owner, now + 600, {"status": "running", "selected": []})
+            self.jobs[job] = (owner, now + 600, {"status": "running", "selected": []}, session_id)
             try:
-                Thread(target=self._run, args=(job, owner, config, evidence, rules, audit),
+                Thread(target=self._run, args=(job, owner, config, evidence, rules, audit, session_id),
                        daemon=True).start()
             except RuntimeError:
                 self.active = False
@@ -73,7 +73,7 @@ class Reviews:
                 raise
             return job
 
-    def _run(self, job, owner, config, evidence, rules, audit):
+    def _run(self, job, owner, config, evidence, rules, audit, session_id=None):
         result = {"status": "unavailable", "selected": []}
         try:
             model, digest, stix, sha = config
@@ -94,7 +94,7 @@ class Reviews:
             finally:
                 with self.lock:
                     self.active = False
-                    self.jobs[job] = (owner, monotonic() + 600, result)
+                    self.jobs[job] = (owner, monotonic() + 600, result, session_id)
 
     def get(self, owner, job):
         with self.lock:
@@ -102,6 +102,20 @@ class Reviews:
             if row and row[0] == owner and row[1] > monotonic():
                 return row[2]
             return None
+
+    def latest_for_session(self, owner, session_id):
+        if not owner or not session_id:
+            return None
+        with self.lock:
+            now = monotonic()
+            found = None
+            for row in self.jobs.values():
+                row_owner, exp, res = row[0], row[1], row[2]
+                row_sess = row[3] if len(row) > 3 else None
+                if row_owner == owner and row_sess == session_id and exp > now:
+                    if isinstance(res, dict) and res.get("status") in ("validated", "abstained"):
+                        found = dict(res)
+            return found
 
 
 reviews = Reviews()

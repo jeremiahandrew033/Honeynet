@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { sanitizeTelemetryText } from './tableUtils';
 import { workspaceTime } from './sessionTelemetry';
+import { computeReplayDelayMs } from './telemetryMetrics';
 import type { LiveEvent } from './types';
 
 interface SessionReplayProps {
@@ -35,15 +36,19 @@ export const SessionReplay: React.FC<SessionReplayProps> = ({ events, selectedId
   const current = filtered[safeIdx];
 
   const next = filtered[safeIdx + 1];
+  const stepTiming = useMemo(
+    () => (current && next ? computeReplayDelayMs(current.timestamp, next.timestamp, speed, skipIdle) : null),
+    [current, next, speed, skipIdle],
+  );
+
   useEffect(() => {
-    if (!playing || !next) return;
-    const baseMs = skipIdle ? 650 : 1200;
+    if (!playing || !next || !stepTiming) return;
     const timer = window.setTimeout(() => {
       onSelectEvent(next.id);
       if (safeIdx + 2 >= filtered.length) setPlaying(false);
-    }, Math.max(120, baseMs / speed));
+    }, stepTiming.delayMs);
     return () => window.clearTimeout(timer);
-  }, [playing, next, safeIdx, filtered.length, speed, skipIdle, onSelectEvent]);
+  }, [playing, next, stepTiming, safeIdx, filtered.length, onSelectEvent]);
 
   function seek(index: number) {
     setPlaying(false);
@@ -126,7 +131,14 @@ export const SessionReplay: React.FC<SessionReplayProps> = ({ events, selectedId
 
       {current && (
         <div className="mono" style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--ds-surface, #11161D)', fontSize: 12 }}>
-          <div>Event {safeIdx + 1} / {filtered.length} · #{current.id} · {workspaceTime(current.timestamp)}</div>
+          <div>
+            Event {safeIdx + 1} / {filtered.length} · #{current.id} · {workspaceTime(current.timestamp)}
+            {stepTiming && stepTiming.rawDeltaMs !== null && (
+              <span style={{ color: 'var(--ds-text-muted)', marginLeft: 8 }}>
+                · Next +{(stepTiming.rawDeltaMs / 1000).toFixed(2)}s{stepTiming.idleSkipped ? ' (idle capped)' : ''}
+              </span>
+            )}
+          </div>
           <div style={{ color: 'var(--ds-info, #38BDF8)', marginTop: 2 }}>{sanitizeTelemetryText(current.event_type)}</div>
         </div>
       )}

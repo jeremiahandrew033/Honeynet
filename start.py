@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import tempfile
 import socket
@@ -39,6 +40,81 @@ def port_available(port):
             return True
         except OSError:
             return False
+
+
+def select_available_port(preferred: int, exclude: set[int] | None = None) -> int:
+    blocked = exclude or set()
+    if preferred not in blocked and port_available(preferred):
+        return preferred
+    for candidate in range(preferred + 1, min(preferred + 101, 65536)):
+        if candidate not in blocked and port_available(candidate):
+            return candidate
+    with socket.socket() as sock:
+        sock.bind((HOST, 0))
+        return int(sock.getsockname()[1])
+
+
+def _fetch_health_json(url: str, timeout: float = 1.5) -> dict | None:
+    try:
+        with urlopen(url, timeout=timeout) as response:
+            if response.status != 200:
+                return None
+            payload = json.load(response)
+            return payload if isinstance(payload, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _url_ok(url: str, timeout: float = 1.5) -> bool:
+    try:
+        with urlopen(url, timeout=timeout) as response:
+            return response.status == 200
+    except OSError:
+        return False
+
+
+def probe_honeynet_instance(ui_port: int, *, demo: bool, combined: bool, live_lab: bool) -> bool:
+    base = f"http://{HOST}:{ui_port}"
+    health = _fetch_health_json(f"{base}/api/health")
+    if not health:
+        return False
+    if health.get("status") != "online" or health.get("database_online") is not True:
+        return False
+    if health.get("demo_mode") is not demo:
+        return False
+    if bool(health.get("live_lab")) is not live_lab:
+        return False
+    if combined:
+        demo_health = _fetch_health_json(f"{base}/demo-api/health")
+        if not demo_health or demo_health.get("demo_mode") is not True:
+            return False
+    return _url_ok(f"{base}/workspace.html")
+
+
+def _cleanup_children(children: list[subprocess.Popen]) -> None:
+    for proc in reversed(children):
+        if proc.poll() is None:
+            # Stop only process trees created by this launcher.
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            else:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 def wait_ready(url, processes, timeout=45, health=False, demo=None):
@@ -99,14 +175,35 @@ def main():
     mode.add_argument("--live-lab", action="store_true", help="Isolated Cowrie telemetry, monitor, API and dashboard")
     mode.add_argument("--normal-only", action="store_true", help="Disable demonstration access")
     parser.add_argument("--cowrie-log", type=Path, help="Read an existing local cowrie.json with --live-lab")
+    parser.add_argument("--ui-port", type=int, default=None, help="Preferred UI dev server port (127.0.0.1)")
+    parser.add_argument("--api-port", type=int, default=None, help="Preferred backend API port (127.0.0.1)")
     parser.add_argument("--check", action="store_true", help="Start services, verify readiness, then stop without opening a browser")
     args = parser.parse_args()
     if args.cowrie_log is not None and not args.live_lab:
         parser.error("--cowrie-log requires --live-lab")
+    for flag, val in (("--ui-port", args.ui_port), ("--api-port", args.api_port)):
+        if val is not None and not (1 <= val <= 65535):
+            parser.error(f"{flag} must be between 1 and 65535")
     demo = args.demo
     combined = not demo and not args.normal_only and not args.live_lab
-    api_port, ui_port = (8003, 5175) if demo else (8001, 5173)
-    api_url, ui_url = f"http://{HOST}:{api_port}", f"http://{HOST}:{ui_port}"
+    preferred_api_port = args.api_port if args.api_port is not None else (8003 if demo else 8001)
+    preferred_ui_port = args.ui_port if args.ui_port is not None else (5175 if demo else 5173)
+    preferred_demo_port = preferred_api_port if demo else 8003
+
+    if not args.check and probe_honeynet_instance(
+        preferred_ui_port,
+        demo=demo,
+        combined=combined,
+        live_lab=bool(args.live_lab),
+    ):
+        reuse_url = f"http://{HOST}:{preferred_ui_port}"
+        target_url = reuse_url + ("/workspace.html" if demo or args.live_lab else "/")
+        mode_name = "DEMO (synthetic data)" if demo else "local combined mode" if combined else "Live Lab" if args.live_lab else "normal mode"
+        print(f"Existing healthy Honeynet {mode_name} instance detected at {reuse_url}. Reusing existing workspace.")
+        print(f"Dashboard URL: {reuse_url}/workspace.html")
+        webbrowser.open(target_url)
+        return 0
+
     env = os.environ.copy()
     env.pop("HONEYNET_LAB_RUN", None)
     env["HONEYNET_DEMO"] = "1" if demo else "0"
@@ -118,11 +215,40 @@ def main():
     if not (ROOT / "frontend" / "node_modules").is_dir():
         print("Frontend dependencies missing. Run: npm --prefix frontend ci")
         return 1
-    for port in ((api_port, ui_port, 8003) if combined else (api_port, ui_port)):
-        if not port_available(port):
-            print(f"Port {port} is in use. Stop the existing service and retry.")
-            return 1
-    children = []
+
+    used_ports: set[int] = set()
+    api_port = select_available_port(preferred_api_port, used_ports)
+    if api_port != preferred_api_port:
+        print(f"Port {preferred_api_port} is occupied by another service; using loopback API port {api_port}.")
+    used_ports.add(api_port)
+
+    ui_port = select_available_port(preferred_ui_port, used_ports)
+    if ui_port != preferred_ui_port:
+        print(f"Port {preferred_ui_port} is occupied by another service; using loopback UI port {ui_port}.")
+    used_ports.add(ui_port)
+
+    if demo:
+        demo_port = api_port
+    elif combined:
+        demo_port = select_available_port(preferred_demo_port, used_ports)
+        if demo_port != preferred_demo_port:
+            print(f"Port {preferred_demo_port} is occupied by another service; using loopback demo API port {demo_port}.")
+        used_ports.add(demo_port)
+    else:
+        demo_port = preferred_demo_port
+
+    api_url, ui_url = f"http://{HOST}:{api_port}", f"http://{HOST}:{ui_port}"
+    env["HONEYNET_API_PORT"] = str(api_port)
+    env["HONEYNET_UI_PORT"] = str(ui_port)
+    env["HONEYNET_DEMO_PORT"] = str(demo_port)
+
+    children: list[subprocess.Popen] = []
+
+    def _on_sigterm(_signum, _frame):
+        raise KeyboardInterrupt
+
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, _on_sigterm)
     scratch = tempfile.TemporaryDirectory(prefix="honeynet-lab-check-") if args.live_lab and args.check else None
     lab_cfg = None
     try:
@@ -213,26 +339,8 @@ def main():
         print(f"Startup error: {exc}")
         return 1
     finally:
-        for proc in reversed(children):
-            if proc.poll() is None:
-                # Stop only process trees created by this launcher.
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                    try:
-                        proc.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
-                else:
-                    import signal
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+        signal.signal(signal.SIGTERM, previous_sigterm)
+        _cleanup_children(children)
         if scratch:
             scratch.cleanup()
 

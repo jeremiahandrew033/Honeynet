@@ -272,7 +272,7 @@ finally:
                     context = browser.new_context(viewport={"width":width,"height":height}, reduced_motion="reduce")
                     page = context.new_page()
                     page.goto(URL)
-                    sign_in = page.get_by_role("banner").get_by_role("link", name="Sign in", exact=True)
+                    sign_in = page.get_by_role("banner").get_by_role("link", name="Sign In", exact=True)
                     expect(sign_in).to_have_attribute("href", "/workspace.html")
                     sign_in.click()
                     expect(page).to_have_url(URL + "/workspace.html")
@@ -284,7 +284,7 @@ finally:
                     page.screenshot(path=str(OUTPUT/f"login-{width}x{height}.png"), full_page=True)
                     for role in ("Viewer","Analyst","Admin"):
                         page.get_by_role("button",name=f"Fill {role} credentials").click()
-                        page.get_by_role("button",name="Sign in",exact=True).click()
+                        page.get_by_role("button",name="Sign In",exact=True).click()
                         expect(page.get_by_text("DEMO MODE", exact=False).first).to_be_visible(timeout=30000)
                         if role == "Viewer":
                             page.get_by_role("button",name="Simulation Lab",exact=True).click()

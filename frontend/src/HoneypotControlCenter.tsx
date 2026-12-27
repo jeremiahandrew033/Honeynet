@@ -124,7 +124,7 @@ export const HoneypotControlCenter: React.FC<HoneypotControlCenterProps> = ({
       )}
 
       {/* B. Live Telemetry */}
-      <section className="soc-metrics-grid" aria-label="Live telemetry aggregates">
+      <section className="soc-metrics-grid cols-4" aria-label="Live telemetry aggregates">
         <MetricCard
           label="Active / Total Sessions"
           value={tel ? `${tel.active_sessions} / ${tel.total_sessions}` : undefined}

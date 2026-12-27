@@ -25,6 +25,10 @@ def check_browser_origin(request: Request) -> None:
     origin = request.headers.get("origin")
     fetch_site = request.headers.get("sec-fetch-site")
     allowed = set(LOCAL_ORIGINS)
+    ui_port = os.getenv("HONEYNET_UI_PORT", "").strip()
+    if ui_port.isdigit() and 1 <= int(ui_port) <= 65535:
+        allowed.add(f"http://127.0.0.1:{ui_port}")
+        allowed.add(f"http://localhost:{ui_port}")
     configured = os.getenv("HONEYNET_WEB_ORIGIN")
     if configured:
         allowed = {configured}

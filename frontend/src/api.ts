@@ -120,10 +120,18 @@ export async function fetchOverview() {
 
 export interface DashboardSummaryBucket {
   bucket_start: string;
+  bucket_end?: string;
   label: string;
   total: number;
   failed_logins: number;
   commands: number;
+  command_failures?: number;
+  command_events?: number;
+  session_count?: number;
+  malicious_count?: number;
+  suspicious_count?: number;
+  benign_count?: number;
+  unclassified_count?: number;
 }
 
 export interface DashboardSummaryResponse {
@@ -131,13 +139,20 @@ export interface DashboardSummaryResponse {
   window_start: string;
   window_end: string;
   bucket_minutes: number;
+  database_online?: boolean;
   window_metrics: {
     total_events: number;
+    events_last_60s?: number;
     failed_logins: number;
     commands: number;
+    command_failures?: number;
+    command_events?: number;
     observed_sources: number;
     sessions: number;
     flagged_sessions: number;
+    malicious_sessions?: number;
+    suspicious_sessions?: number;
+    benign_sessions?: number;
     alerts: number;
     critical_alerts: number;
   };
@@ -168,26 +183,70 @@ export async function fetchTimeline(limit: number = 30) {
   return res.json();
 }
 
-export async function fetchEvents(params?: { limit?: number; offset?: number; event_type?: string; source_ip?: string; session_id?: string }) {
+export async function fetchEvents(params?: {
+  limit?: number;
+  offset?: number;
+  event_type?: string;
+  source_ip?: string;
+  session_id?: string;
+  sensor?: string;
+  search?: string;
+  date_from?: string;
+  date_to?: string;
+}) {
   const query = new URLSearchParams();
   if (params?.limit) query.set('limit', String(params.limit));
   if (params?.offset) query.set('offset', String(params.offset));
   if (params?.event_type && params.event_type !== 'ALL') query.set('event_type', params.event_type);
   if (params?.source_ip) query.set('source_ip', params.source_ip);
   if (params?.session_id) query.set('session_id', params.session_id);
+  if (params?.sensor && params.sensor !== 'ALL') query.set('sensor', params.sensor);
+  if (params?.search?.trim()) query.set('search', params.search.trim());
+  if (params?.date_from) query.set('date_from', params.date_from);
+  if (params?.date_to) query.set('date_to', params.date_to);
   const res = await request(`${API_BASE}/events?${query.toString()}`);
   return res.json();
 }
 
-export async function fetchSessions(params?: { limit?: number; offset?: number; predicted_label?: string; status?: string; min_score?: number }) {
+export interface SessionsQueryParams {
+  limit?: number;
+  offset?: number;
+  predicted_label?: string;
+  status?: string;
+  min_score?: number;
+  search?: string;
+  date_from?: string;
+  date_to?: string;
+}
+
+function buildSessionsQuery(params?: SessionsQueryParams): URLSearchParams {
   const query = new URLSearchParams();
   if (params?.limit) query.set('limit', String(params.limit));
   if (params?.offset) query.set('offset', String(params.offset));
   if (params?.predicted_label && params.predicted_label !== 'ALL') query.set('predicted_label', params.predicted_label);
   if (params?.status && params.status !== 'ALL') query.set('status', params.status);
   if (params?.min_score && params.min_score > 0) query.set('min_score', String(params.min_score));
+  if (params?.search?.trim()) query.set('search', params.search.trim());
+  if (params?.date_from) query.set('date_from', params.date_from);
+  if (params?.date_to) query.set('date_to', params.date_to);
+  return query;
+}
+
+export async function fetchSessions(params?: SessionsQueryParams) {
+  const query = buildSessionsQuery(params);
   const res = await request(`${API_BASE}/sessions?${query.toString()}`);
   return res.json();
+}
+
+export async function fetchSessionsPage(params?: SessionsQueryParams) {
+  const query = buildSessionsQuery(params);
+  const res = await request(`${API_BASE}/sessions?${query.toString()}`);
+  const sessions = await res.json();
+  const headerTotal = Number(res.headers.get('X-Total-Count'));
+  return {
+    sessions,
+    total: Number.isFinite(headerTotal) ? headerTotal : Array.isArray(sessions) ? sessions.length : 0,
+  };
 }
 
 export async function fetchSessionDetail(sessionId: string) {
@@ -196,8 +255,46 @@ export async function fetchSessionDetail(sessionId: string) {
   return res.json();
 }
 
-export async function fetchAttackers() {
-  const res = await request(`${API_BASE}/attackers`);
+export async function fetchSessionEventsPage(sessionId: string, limit: number = 200, offset: number = 0) {
+  const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  const res = await request(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/events?${query.toString()}`);
+  if (!res.ok) throw new Error('Unable to load session events');
+  return res.json();
+}
+
+export interface SessionAnnotationRecord {
+  id: number;
+  session_id: string;
+  event_id: number | null;
+  kind: 'note' | 'bookmark';
+  body: string;
+  operator_name: string;
+  created_at: string;
+}
+
+export async function fetchSessionAnnotations(sessionId: string): Promise<SessionAnnotationRecord[]> {
+  const res = await request(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/annotations`);
+  return res.json();
+}
+
+export async function createSessionAnnotation(
+  sessionId: string,
+  payload: { kind: 'note' | 'bookmark'; event_id?: number | null; body: string },
+): Promise<SessionAnnotationRecord> {
+  const res = await request(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/annotations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function fetchAttackers(params?: { date_from?: string; date_to?: string }) {
+  const query = new URLSearchParams();
+  if (params?.date_from) query.set('date_from', params.date_from);
+  if (params?.date_to) query.set('date_to', params.date_to);
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  const res = await request(`${API_BASE}/attackers${suffix}`);
   return res.json();
 }
 
@@ -296,7 +393,7 @@ export async function listReports() {
   return res.json();
 }
 
-export async function createReport(payload: {
+export interface ReportRequestPayload {
   report_type: string;
   format: string;
   target_id?: string;
@@ -304,7 +401,99 @@ export async function createReport(payload: {
   date_to?: string;
   timezone?: string;
   use_ai?: boolean;
-}) {
+  classification_filter?: string;
+  severity_filter?: string;
+  sensor_filter?: string;
+  included_sections?: string[];
+}
+
+export interface ReportPreviewPayload {
+  report_id: string;
+  title: string;
+  report_type: string;
+  target_id?: string | null;
+  date_from?: string | null;
+  date_to?: string | null;
+  timezone: string;
+  generated_at: string;
+  environment?: string;
+  confidentiality?: string;
+  filter_summary?: string;
+  included_sections?: string[];
+  executive_summary: string;
+  metrics: Record<string, number>;
+  classification_distribution?: Record<string, number>;
+  incident_overview?: Record<string, unknown>;
+  activity_timeline?: Array<{
+    event_id: number;
+    timestamp: string;
+    category: string;
+    event_type: string;
+    session_id: string;
+    observed_source: string;
+    sensor: string;
+  }>;
+  activity_timeline_total?: number;
+  findings: string[];
+  ml_assessment?: {
+    label?: string;
+    score?: number | null;
+    review_required?: boolean;
+    limitation?: string;
+  } | null;
+  mitre_candidates?: Array<{
+    technique_id: string;
+    technique_name: string;
+    tactic: string;
+    mapping_status: string;
+    evidence_summary?: string;
+    observation?: string;
+  }>;
+  historical_matches?: Array<{
+    session_id: string;
+    similarity_score: number;
+    start_time?: string | null;
+    matching_features?: string[];
+    differences?: string[];
+  }>;
+  annotations?: Array<{
+    id: number;
+    operator_name: string;
+    kind: string;
+    event_id?: number | null;
+    body: string;
+    created_at: string;
+  }>;
+  recommended_actions?: string[];
+  ai_assessment?: {
+    included: boolean;
+    status: string;
+    source?: string;
+    note?: string;
+    summary?: string;
+  };
+  ai_summary?: string | null;
+  evidence_integrity?: {
+    export_scope: string;
+    generated_at: string;
+    session_count: number;
+    event_count: number;
+    event_id_range: string;
+    payload_sha256: string;
+    redaction_applied: boolean;
+  };
+}
+
+export async function previewReport(payload: ReportRequestPayload): Promise<ReportPreviewPayload> {
+  const res = await request(`${API_BASE}/reports/preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function createReport(payload: ReportRequestPayload) {
   const res = await request(`${API_BASE}/reports`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -344,27 +533,42 @@ export async function streamCopilotMessage(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let sawDone = false;
+  const processBlock = (part: string) => {
+    let evName = 'message';
+    let evData = '';
+    for (const line of part.split('\n')) {
+      if (line.startsWith('event:')) evName = line.slice(6).trim();
+      else if (line.startsWith('data:')) evData += line.slice(5).trim();
+    }
+    if (evData) {
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(evData);
+      } catch {
+        onEvent('error', { ai_status: 'incomplete', detail: 'Malformed Copilot stream frame.' });
+        return;
+      }
+      if (evName === 'done') sawDone = true;
+      onEvent(evName, parsed);
+    }
+  };
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) {
+      buffer += decoder.decode();
+      if (buffer.trim()) processBlock(buffer);
+      break;
+    }
     buffer += decoder.decode(value, { stream: true });
     const parts = buffer.split('\n\n');
     buffer = parts.pop() || '';
     for (const part of parts) {
-      let evName = 'message';
-      let evData = '';
-      for (const line of part.split('\n')) {
-        if (line.startsWith('event:')) evName = line.slice(6).trim();
-        else if (line.startsWith('data:')) evData += line.slice(5).trim();
-      }
-      if (evData) {
-        try {
-          onEvent(evName, JSON.parse(evData));
-        } catch {
-          /* ignore malformed chunk */
-        }
-      }
+      processBlock(part);
     }
+  }
+  if (!sawDone && !signal?.aborted) {
+    onEvent('error', { ai_status: 'incomplete', detail: 'Copilot stream closed before completion.' });
   }
 }
 

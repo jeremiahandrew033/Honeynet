@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { Bell, CheckCircle2, Flame, Info, ShieldAlert, AlertTriangle, X } from 'lucide-react';
 import { adminReauth, fetchSocAlerts, fetchSocCase, fetchSocAssignees, mutateSocCase, fetchDetectionPolicy, updateDetectionPolicy, fetchPolicyHistory, fetchIocs, createIoc, updateIoc, deleteIoc } from './api';
 import type { OperatorIdentity, SocCase, CaseDetail, CaseStatus, CaseSeverity, CaseMutation, DetectionPolicy, PolicyHistory, IocRecord } from './api';
+import { SeverityBadge } from './TablePrimitives';
 import './AlertWorkspace.css';
 
 const statuses:CaseStatus[]=['OPEN','ACKNOWLEDGED','INVESTIGATING','RESOLVED','FALSE_POSITIVE'];
@@ -101,7 +103,9 @@ function IocPanel({operator}:{operator:OperatorIdentity}){
   </section>;
 }
 
-export function AlertWorkspace({operator,onChanged,onInspectSession}:{operator:OperatorIdentity;onChanged:()=>void;onInspectSession:(id:string)=>void}){
+import type { TimeWindowFilter } from './types';
+
+export function AlertWorkspace({operator,timeWindow,onClearTimeWindow,onChanged,onInspectSession}:{operator:OperatorIdentity;timeWindow?:TimeWindowFilter|null;onClearTimeWindow?:()=>void;onChanged:()=>void;onInspectSession:(id:string)=>void}){
   const [severity,setSeverity]=useState('');
   const [status,setStatus]=useState('');
   const [search,setSearch]=useState('');
@@ -122,13 +126,16 @@ export function AlertWorkspace({operator,onChanged,onInspectSession}:{operator:O
   const [showPolicy,setShowPolicy]=useState(false);
   const [showIocs,setShowIocs]=useState(false);
   const listGeneration=useRef(0);
+  const winFrom=timeWindow?.from;
+  const winTo=timeWindow?.to;
   const refresh=useCallback(async()=>{
     const generation=++listGeneration.current;
     setLoading(true);setError('');
     const q=new URLSearchParams({limit:'25'});
     if(severity)q.set('severity',severity);if(status)q.set('state',status);if(applied)q.set('search',applied);if(mine)q.set('mine','true');if(cursor)q.set('before',String(cursor));
+    if(winFrom)q.set('date_from',winFrom);if(winTo)q.set('date_to',winTo);
     try{const r=await fetchSocAlerts(q);if(generation===listGeneration.current){setItems(r.items);setNext(r.next_before);}}catch{if(generation===listGeneration.current)setError('Unable to load alerts.');}finally{if(generation===listGeneration.current)setLoading(false);}
-  },[severity,status,applied,mine,cursor]);
+  },[severity,status,applied,mine,cursor,winFrom,winTo]);
   const invalidateList = useCallback(()=>{listGeneration.current++;},[]);
   useEffect(()=>{
     const timer=window.setTimeout(()=>{void refresh();},0);
@@ -145,10 +152,51 @@ export function AlertWorkspace({operator,onChanged,onInspectSession}:{operator:O
     catch(e){setError(e instanceof Error&&e.message.includes('409')?'Alert changed or action is invalid. Reload the investigation before retrying.':'Action not confirmed. Check access and required notes.');}
     finally{setBusy(false);}
   }
+  useEffect(()=>{
+    if(!detail) return;
+    const onKey=(e:KeyboardEvent)=>{
+      if(e.key==='Escape'){e.preventDefault();setDetail(null);}
+    };
+    window.addEventListener('keydown',onKey);
+    return ()=>window.removeEventListener('keydown',onKey);
+  },[detail]);
+  const summaryCounts = useMemo(() => ({
+    critical: items.filter(a => a.severity === 'CRITICAL').length,
+    high: items.filter(a => a.severity === 'HIGH').length,
+    warning: items.filter(a => a.severity === 'WARNING').length,
+    info: items.filter(a => a.severity === 'INFO').length,
+    unresolved: items.filter(a => !isClosed(a.status)).length,
+    resolved: items.filter(a => isClosed(a.status)).length,
+  }), [items]);
   const resetCursor=()=>setCursor(undefined);
-  const clearFilters=()=>{setSeverity('');setStatus('');setSearch('');setApplied('');setMine(false);resetCursor();};
+  const clearFilters=()=>{setSeverity('');setStatus('');setSearch('');setApplied('');setMine(false);onClearTimeWindow?.();resetCursor();};
   return <div className="alert-workspace">
-    <div className="soc-page-header"><h1 className="soc-title">Security Alerts Log</h1><p className="soc-subtitle">Triage, assign and investigate recorded security alerts. Detector evidence is preserved.</p></div>
+    <div className="soc-page-header">
+      <div>
+        <h1 className="soc-title">Security Alerts Log</h1>
+        <p className="soc-subtitle">Triage, assign and investigate recorded security alerts. Detector evidence is preserved.</p>
+      </div>
+    </div>
+    <section className="soc-metrics-strip" aria-label="Alert triage summary">
+      {([
+        ['Critical', summaryCounts.critical, Flame, 'tone-critical', () => { resetCursor(); setSeverity('CRITICAL'); setStatus(''); }],
+        ['High', summaryCounts.high, ShieldAlert, 'tone-warning', () => { resetCursor(); setSeverity('HIGH'); setStatus(''); }],
+        ['Warning', summaryCounts.warning, AlertTriangle, 'tone-warning', () => { resetCursor(); setSeverity('WARNING'); setStatus(''); }],
+        ['Info', summaryCounts.info, Info, 'tone-info', () => { resetCursor(); setSeverity('INFO'); setStatus(''); }],
+        ['Unresolved', summaryCounts.unresolved, Bell, 'default', () => { resetCursor(); setSeverity(''); setStatus('OPEN'); }],
+        ['Resolved', summaryCounts.resolved, CheckCircle2, 'tone-success', () => { resetCursor(); setSeverity(''); setStatus('RESOLVED'); }],
+      ] as const).map(([label, count, Icon, tone, onClick]) => (
+        <button key={label} type="button" className={`soc-metric-card ${tone}`} onClick={onClick} style={{ textAlign: 'left', cursor: 'pointer' }}>
+          <div className="soc-metric-head">
+            <span className="soc-metric-label">{label}</span>
+            <Icon size={15} className="soc-metric-icon" aria-hidden="true" />
+          </div>
+          <div className="soc-metric-value">{loading && items.length === 0 ? '—' : count.toLocaleString()}</div>
+          <div className="soc-metric-context">In loaded page ({items.length})</div>
+        </button>
+      ))}
+    </section>
+    {timeWindow&&<div className="soc-chip-bar" aria-label="Active alert time window"><span className="soc-filter-chip"><span>Window: {timeWindow.range}</span>{onClearTimeWindow&&<button type="button" aria-label="Remove alert time window" onClick={()=>{onClearTimeWindow();resetCursor();}}>×</button>}</span></div>}
     <div className="case-toolbar"><button className="viewer-button" onClick={()=>{resetCursor();setSeverity("CRITICAL");setStatus("OPEN");setMine(false);setSearch("");setApplied("");}}>Open critical alerts</button><button className="viewer-button" aria-expanded={showPolicy} onClick={()=>setShowPolicy(!showPolicy)}>{showPolicy?'Hide detection policy':'Detection policy'}</button><button className="viewer-button" aria-expanded={showIocs} onClick={()=>setShowIocs(!showIocs)}>{showIocs?'Hide IOC watchlist':'IOC Watchlist'}</button><button className="viewer-button" disabled={loading} onClick={()=>void refresh()}>Refresh alerts</button></div>
     {showPolicy&&<PolicyPanel operator={operator}/>}
     {showIocs&&<IocPanel operator={operator}/>}
@@ -164,15 +212,54 @@ export function AlertWorkspace({operator,onChanged,onInspectSession}:{operator:O
       {!loading&&!error&&items.length===0&&<p className="case-panel">No alerts match these filters.</p>}
       <div className="case-toolbar"><button className="viewer-button" disabled={!cursor||loading} onClick={()=>setCursor(undefined)}>First page</button><button className="viewer-button" disabled={!next||loading} onClick={()=>setCursor(next??undefined)}>Older alerts</button></div>
     </section>
-    {detail&&<section className="soc-panel case-panel" aria-label="Investigation detail"><div className="case-toolbar"><h2>Investigation #{detail.case.id}</h2><button className="viewer-button" disabled={busy} onClick={()=>void open(detail.case.id)}>Reload investigation</button><button className="viewer-button" onClick={()=>setDetail(null)} disabled={busy}>Close</button></div>
-      <p>{readable(detail.case.status)} · {detail.case.severity} · Revision {detail.case.version}</p><p>Detector severity: {detail.case.detector_severity} · Session: {detail.case.session_id||'Unknown'} · Source: {detail.case.source_ip||'Unknown'}</p><h3>Original detector evidence</h3><p className="soc-subtitle">Recorded indicators support investigation; they do not establish malicious intent.</p><pre className="case-evidence">{detail.case.details}</pre>{detail.case.session_id&&<button className="viewer-button" disabled={busy} onClick={()=>{if(detail.case.session_id)onInspectSession(detail.case.session_id);}}>Inspect recorded session</button>}
-      <label>Investigation note or reason<textarea className="soc-select" value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} placeholder="Record evidence and reasoning. Do not enter credentials."/></label>
-      <div className="case-fields">
-        <label>Change status<select className="soc-select" value={nextStatus} onChange={e=>setNextStatus(e.target.value as CaseStatus)}>{transitions[detail.case.status].map(s=><option key={s} value={s}>{readable(s)}</option>)}</select><button className="viewer-button" disabled={busy||(['RESOLVED','FALSE_POSITIVE','OPEN'].includes(nextStatus)&&!note.trim())} onClick={()=>void act({action:'status',status:nextStatus})}>Update status</button></label>
-        {!isClosed(detail.case.status)&&<><label>Assignee<select className="soc-select" value={assignee} onChange={e=>setAssignee(e.target.value)}><option value="">Unassigned</option>{assignees.map(a=><option key={a.id} value={a.id}>{a.username} ({a.role})</option>)}</select><button className="viewer-button" disabled={busy} onClick={()=>void act({action:'assign',assignee_id:assignee?Number(assignee):null})}>Save assignment</button></label>
-        {detail.case.severity!=='CRITICAL'&&<label>Escalate to<select className="soc-select" value={nextSeverity} onChange={e=>setNextSeverity(e.target.value as CaseSeverity)}>{severities.slice(severities.indexOf(detail.case.severity)+1).map(s=><option key={s}>{s}</option>)}</select><button className="viewer-button" disabled={busy||!note.trim()} onClick={()=>void act({action:'escalate',severity:nextSeverity})}>Escalate severity</button></label>}</>}
-      </div><button className="viewer-button primary" disabled={busy||!note.trim()} onClick={()=>void act({action:'note'})}>Add investigation note</button>
-      <h3>Investigation history</h3>{detail.history.length===0&&<p>No analyst actions yet.</p>}{detail.history.map(h=><div key={h.id} className="case-history"><strong>{readable(h.action)} · {h.actor_name}</strong><p>{h.note||'No additional note.'}</p><small>{h.created_at} UTC</small><details><summary>Change details</summary><pre>{h.changes}</pre></details></div>)}{detail.next_history_before&&<button className="viewer-button" disabled={busy} onClick={()=>void fetchSocCase(detail.case.id,detail.next_history_before??undefined).then(d=>setDetail(previous=>previous&&previous.case.id===d.case.id&&previous.case.version===d.case.version?{...previous,history:[...previous.history,...d.history],next_history_before:d.next_history_before}:previous)).catch(()=>setError('Unable to load older actions.'))}>Older actions</button>}
-    </section>}
+    {detail&&<div className="soc-drawer-backdrop" onClick={e=>{if(e.target===e.currentTarget&&!busy)setDetail(null);}}>
+      <aside className="soc-drawer" role="dialog" aria-modal="true" aria-label="Investigation detail" style={{'--soc-drawer-w':'560px'} as React.CSSProperties}>
+        <header className="soc-drawer-head">
+          <div>
+            <h2>Investigation #{detail.case.id} · {detail.case.alert_type}</h2>
+            <div style={{display:'flex',gap:6,alignItems:'center',marginTop:4,flexWrap:'wrap'}}>
+              <SeverityBadge label={detail.case.severity} variant={detail.case.severity==='CRITICAL'?'critical':detail.case.severity==='HIGH'?'high':detail.case.severity==='WARNING'?'medium':'low'} />
+              <SeverityBadge label={readable(detail.case.status)} variant={isClosed(detail.case.status)?'neutral':'active'} />
+              <span className="mono" style={{fontSize:11,color:'var(--ds-text-muted)'}}>Rev {detail.case.version}</span>
+            </div>
+          </div>
+          <div style={{display:'flex',gap:6,alignItems:'center'}}>
+            <button type="button" className="viewer-button" disabled={busy} onClick={()=>void open(detail.case.id)}>Reload</button>
+            <button type="button" className="soc-toggle-btn" aria-label="Close" onClick={()=>setDetail(null)} disabled={busy}><X size={16}/></button>
+          </div>
+        </header>
+        <div className="soc-drawer-body">
+          <div className="soc-drawer-section">
+            <h3>Alert Context</h3>
+            <div className="tw-kv-row"><span>Detector Severity</span><span className="tw-kv-val">{detail.case.detector_severity}</span></div>
+            <div className="tw-kv-row"><span>Source IP</span><span className="tw-kv-val mono">{detail.case.source_ip||'Unknown'}</span></div>
+            <div className="tw-kv-row"><span>Related Session</span><span className="tw-kv-val mono">{detail.case.session_id||'Unknown'}</span></div>
+            <div className="tw-kv-row"><span>Created (UTC)</span><span className="tw-kv-val mono">{detail.case.timestamp}</span></div>
+            {detail.case.session_id&&<div><button type="button" className="viewer-button" disabled={busy} onClick={()=>{if(detail.case.session_id)onInspectSession(detail.case.session_id);}}>Inspect recorded session</button></div>}
+          </div>
+          <div className="soc-drawer-section">
+            <h3>Original Detector Evidence</h3>
+            <p className="soc-subtitle" style={{margin:0}}>Recorded indicators support investigation; they do not establish malicious intent.</p>
+            <pre className="case-evidence" style={{margin:0}}>{detail.case.details}</pre>
+          </div>
+          <div className="soc-drawer-section">
+            <h3>Triage &amp; Annotations</h3>
+            <label>Investigation note or reason<textarea className="soc-select" value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} placeholder="Record evidence and reasoning. Do not enter credentials."/></label>
+            <div className="case-fields">
+              <label>Change status<select className="soc-select" value={nextStatus} onChange={e=>setNextStatus(e.target.value as CaseStatus)}>{transitions[detail.case.status].map(s=><option key={s} value={s}>{readable(s)}</option>)}</select><button className="viewer-button" disabled={busy||(['RESOLVED','FALSE_POSITIVE','OPEN'].includes(nextStatus)&&!note.trim())} onClick={()=>void act({action:'status',status:nextStatus})}>Update status</button></label>
+              {!isClosed(detail.case.status)&&<><label>Assignee<select className="soc-select" value={assignee} onChange={e=>setAssignee(e.target.value)}><option value="">Unassigned</option>{assignees.map(a=><option key={a.id} value={a.id}>{a.username} ({a.role})</option>)}</select><button className="viewer-button" disabled={busy} onClick={()=>void act({action:'assign',assignee_id:assignee?Number(assignee):null})}>Save assignment</button></label>
+              {detail.case.severity!=='CRITICAL'&&<label>Escalate to<select className="soc-select" value={nextSeverity} onChange={e=>setNextSeverity(e.target.value as CaseSeverity)}>{severities.slice(severities.indexOf(detail.case.severity)+1).map(s=><option key={s}>{s}</option>)}</select><button className="viewer-button" disabled={busy||!note.trim()} onClick={()=>void act({action:'escalate',severity:nextSeverity})}>Escalate severity</button></label>}</>}
+            </div>
+            <div><button className="viewer-button primary" disabled={busy||!note.trim()} onClick={()=>void act({action:'note'})}>Add investigation note</button></div>
+          </div>
+          <div className="soc-drawer-section">
+            <h3>Investigation History</h3>
+            {detail.history.length===0&&<p style={{margin:0,color:'var(--ds-text-muted)'}}>No analyst actions yet.</p>}
+            {detail.history.map(h=><div key={h.id} className="case-history"><strong>{readable(h.action)} · {h.actor_name}</strong><p>{h.note||'No additional note.'}</p><small>{h.created_at} UTC</small><details><summary>Change details</summary><pre>{h.changes}</pre></details></div>)}
+            {detail.next_history_before&&<button className="viewer-button" disabled={busy} onClick={()=>void fetchSocCase(detail.case.id,detail.next_history_before??undefined).then(d=>setDetail(previous=>previous&&previous.case.id===d.case.id&&previous.case.version===d.case.version?{...previous,history:[...previous.history,...d.history],next_history_before:d.next_history_before}:previous)).catch(()=>setError('Unable to load older actions.'))}>Older actions</button>}
+          </div>
+        </div>
+      </aside>
+    </div>}
   </div>;
 }

@@ -7,7 +7,9 @@ def main():
     seed_demo()
     import uvicorn
     from src.api import app
-    uvicorn.run(app, host="127.0.0.1", port=8003, proxy_headers=False)
+    raw_port = os.environ.get("HONEYNET_DEMO_PORT") or "8003"
+    port = int(raw_port)
+    uvicorn.run(app, host="127.0.0.1", port=port, proxy_headers=False)
 
 if __name__ == "__main__":
     main()

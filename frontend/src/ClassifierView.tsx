@@ -2,6 +2,17 @@ import { useEffect, useState } from 'react';
 import { fetchMLPerformance } from './api';
 import type { MLPerformanceData } from './types';
 
+const FEATURE_DESCRIPTIONS: Record<string, string> = {
+  duration_sec: 'Total recorded session duration in seconds.',
+  login_attempts: 'Total authentication attempts observed in the session.',
+  login_successes: 'Number of accepted authentication attempts.',
+  commands_count: 'Total shell commands recorded during the session.',
+  downloads_count: 'Recorded file download attempts (wget, curl, SFTP).',
+  has_root_attempt: 'Binary indicator for root-level login attempts.',
+  has_recon_command: 'Binary indicator for host/network discovery commands.',
+  has_suspicious_tool: 'Binary indicator for external transfer or payload tooling.',
+};
+
 // Classifier benchmarks have a separate lifecycle from live event collection.
 export default function ClassifierView({ onRetry }: { onRetry: () => void }) {
   const [mlFailed, setMlFailed] = useState(false);
@@ -48,7 +59,7 @@ export default function ClassifierView({ onRetry }: { onRetry: () => void }) {
                 <span className="soc-panel-title">Model Hyperparameters</span>
                 <span className="soc-panel-meta">CONFIGURED SPECS</span>
               </div>
-              <pre className="mono" style={{ fontSize: '11px', color: '#00D9FF', background: '#03070B', border: '1px solid rgba(0, 217, 255, 0.16)', padding: 12, borderRadius: 2 }}>
+              <pre className="mono" style={{ fontSize: '11.5px', color: 'var(--ds-text-primary)', background: 'var(--ds-bg)', border: '1px solid var(--ds-border)', padding: 12, borderRadius: 6, overflowX: 'auto' }}>
                 {JSON.stringify(mlData.hyperparameters, null, 2)}
               </pre>
             </div>
@@ -64,13 +75,15 @@ export default function ClassifierView({ onRetry }: { onRetry: () => void }) {
                     <tr>
                       <th>Index</th>
                       <th>Feature Name</th>
+                      <th>Meaning</th>
                     </tr>
                   </thead>
                   <tbody>
                     {mlData.feature_names?.map((f, i) => (
                       <tr key={f}>
                         <td className="mono">{i + 1}</td>
-                        <td className="mono" style={{ color: '#38bdf8' }}>{f}</td>
+                        <td className="mono" style={{ color: 'var(--ds-accent-hover)' }}>{f}</td>
+                        <td style={{ fontSize: 12, color: 'var(--ds-text-secondary)' }}>{FEATURE_DESCRIPTIONS[f] ?? 'Session telemetry feature'}</td>
                       </tr>
                     ))}
                   </tbody>

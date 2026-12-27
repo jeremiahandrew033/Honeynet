@@ -16,9 +16,6 @@ interface SidebarNavProps {
   collapsed: boolean;
   mobileOpen: boolean;
   operator: OperatorIdentity;
-  dbOnline: boolean;
-  mlOnline: boolean;
-  healthLoaded: boolean;
   onSelectTab: (id: string) => void;
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
@@ -33,9 +30,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = React.memo(({
   collapsed,
   mobileOpen,
   operator,
-  dbOnline,
-  mlOnline,
-  healthLoaded,
   onSelectTab,
   onToggleCollapse,
   onCloseMobile,
@@ -147,7 +141,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = React.memo(({
                       <>
                         <span className="soc-nav-label">{item.label}</span>
                         {item.badge && (
-                          <span className={`soc-nav-badge ${item.badgeTone === 'critical' ? 'critical' : ''}`}>
+                          <span
+                            className={`soc-nav-badge ${item.badgeTone === 'critical' ? 'critical' : ''}`}
+                            title={item.badgeTitle}
+                          >
                             {item.badge}
                           </span>
                         )}
@@ -167,23 +164,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = React.memo(({
 
         {/* Compact Sidebar Footer */}
         <div className="soc-sidebar-footer">
-          {!collapsed && (
-            <div className="soc-footer-status">
-              <div className="soc-telemetry-item">
-                <span>Backend / DB</span>
-                <span className={`soc-telemetry-val ${healthLoaded ? (dbOnline ? 'ok' : 'crit') : ''}`}>
-                  {healthLoaded ? (dbOnline ? 'Online' : 'Offline') : 'Checking…'}
-                </span>
-              </div>
-              <div className="soc-telemetry-item">
-                <span>ML Classifier</span>
-                <span className={`soc-telemetry-val ${healthLoaded ? (mlOnline ? 'ok' : 'warn') : ''}`}>
-                  {healthLoaded ? (mlOnline ? 'Loaded' : 'Unavailable') : 'Checking…'}
-                </span>
-              </div>
-            </div>
-          )}
-
           <div className="soc-operator-card" title={collapsed ? `${operator.username} (${operator.role})` : undefined}>
             <div className="soc-operator-avatar" aria-hidden="true">
               {operator.username.substring(0, 2).toUpperCase()}

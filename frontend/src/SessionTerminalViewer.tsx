@@ -234,6 +234,23 @@ export const SessionTerminalViewer: React.FC<SessionTerminalViewerProps> = ({
             <Info size={13} aria-hidden="true" />
             <span>Read-only · UTC · Commands, output and credentials withheld</span>
           </div>
+          {orderedEvents.length > 0 &&
+            sessionDetail.session.login_attempts === 0 &&
+            sessionDetail.session.commands_count === 0 &&
+            sessionDetail.session.downloads_count === 0 &&
+            !orderedEvents.some((ev) => ev.event_type.startsWith('cowrie.login.') || ev.event_type.startsWith('cowrie.command.')) && (
+              <div className="tw-sparse-summary" role="status">
+                <strong>
+                  {sessionDetail.session.end_time
+                    ? 'Connection established and closed.'
+                    : 'Connection established.'}
+                </strong>{' '}
+                <span>No authentication or command activity was recorded.</span>
+                <span className="mono tw-sparse-meta">
+                  {orderedEvents.length} {orderedEvents.length === 1 ? 'event' : 'events'} · {sessionDetail.session.duration_sec.toFixed(1)}s
+                </span>
+              </div>
+            )}
           {evidence && (
             <div className="tw-evidence-nav">
               <span role="status">{hasEvidence ? `Evidence #${highlightedEventId}` : `#${highlightedEventId} is outside the loaded records`}</span>

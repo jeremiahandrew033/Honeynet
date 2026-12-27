@@ -15,7 +15,7 @@ import sqlite3
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from config import COWRIE_LOG_PATH, DB_PATH, HMAC_KEY_PATH, MODEL_PATH
-from database import get_connection
+from database import coarse_iso_bounds, datetime_to_epoch_us, get_connection, parse_utc_epoch_us
 from src.sensor_health import read_sensor_heartbeat
 from src.live_lab import current_run, diagnostics
 
@@ -53,6 +53,8 @@ def get_control_center_telemetry(
         "total_sessions": 0,
         "failed_logins": 0,
         "command_activity": 0,
+        "command_failures": 0,
+        "command_events": 0,
         "file_transfers": 0,
         "unique_observed_ips": 0,
         "last_recorded_activity": None,
@@ -75,7 +77,9 @@ def get_control_center_telemetry(
         ev_row = cursor.execute(
             """
             SELECT SUM(CASE WHEN event_type = 'cowrie.login.failed' THEN 1 ELSE 0 END) AS failed_logins,
-                   SUM(CASE WHEN event_type IN ('cowrie.command.input', 'cowrie.command.failed') THEN 1 ELSE 0 END) AS command_activity,
+                   SUM(CASE WHEN event_type = 'cowrie.command.input' THEN 1 ELSE 0 END) AS command_attempts,
+                   SUM(CASE WHEN event_type = 'cowrie.command.failed' THEN 1 ELSE 0 END) AS command_failures,
+                   SUM(CASE WHEN event_type IN ('cowrie.command.input', 'cowrie.command.failed') THEN 1 ELSE 0 END) AS command_events,
                    SUM(CASE WHEN event_type IN ('cowrie.session.file_download', 'cowrie.session.file_download.failed', 'cowrie.session.file_upload') THEN 1 ELSE 0 END) AS file_transfers,
                    MAX(timestamp) AS last_recorded_activity
             FROM raw_events;
@@ -89,12 +93,16 @@ def get_control_center_telemetry(
             LIMIT 8;
             """
         ).fetchall()
+        cmd_attempts = int(ev_row["command_attempts"] or 0)
+        cmd_failures = int(ev_row["command_failures"] or 0)
         return {
             "metric_window": "all_retained_records",
             "active_sessions": int(sess_row["active_sessions"] or 0),
             "total_sessions": int(sess_row["total_sessions"] or 0),
             "failed_logins": int(ev_row["failed_logins"] or 0),
-            "command_activity": int(ev_row["command_activity"] or 0),
+            "command_activity": cmd_attempts if cmd_attempts > 0 else cmd_failures,
+            "command_failures": cmd_failures,
+            "command_events": int(ev_row["command_events"] or 0),
             "file_transfers": int(ev_row["file_transfers"] or 0),
             "unique_observed_ips": int(sess_row["unique_ips"] or 0),
             "last_recorded_activity": ev_row["last_recorded_activity"],
@@ -102,6 +110,36 @@ def get_control_center_telemetry(
         }
     finally:
         conn.close()
+
+
+def _query_overview_metrics_on_conn(conn: sqlite3.Connection) -> Dict[str, int]:
+    cursor = conn.cursor()
+    total_events = int(cursor.execute("SELECT COUNT(*) AS cnt FROM raw_events;").fetchone()["cnt"] or 0)
+    s_row = cursor.execute(
+        """
+        SELECT COUNT(*) AS total_sessions,
+               SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_sessions,
+               SUM(CASE WHEN predicted_label = 'MALICIOUS' THEN 1 ELSE 0 END) AS malicious_sessions,
+               SUM(CASE WHEN predicted_label = 'SUSPICIOUS' THEN 1 ELSE 0 END) AS suspicious_sessions
+        FROM sessions;
+        """
+    ).fetchone()
+    a_row = cursor.execute(
+        """
+        SELECT COUNT(*) AS total_alerts,
+               SUM(CASE WHEN severity = 'CRITICAL' THEN 1 ELSE 0 END) AS critical_alerts
+        FROM alerts;
+        """
+    ).fetchone()
+    return {
+        "total_events": total_events,
+        "total_sessions": int(s_row["total_sessions"] or 0),
+        "active_sessions": int(s_row["active_sessions"] or 0),
+        "total_alerts": int(a_row["total_alerts"] or 0),
+        "critical_alerts": int(a_row["critical_alerts"] or 0),
+        "malicious_sessions": int(s_row["malicious_sessions"] or 0),
+        "suspicious_sessions": int(s_row["suspicious_sessions"] or 0),
+    }
 
 
 def get_overview_metrics(db_path: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
@@ -121,37 +159,7 @@ def get_overview_metrics(db_path: Optional[Union[str, Path]] = None) -> Dict[str
 
     conn = get_connection(target_path)
     try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) AS cnt FROM raw_events;")
-        total_events = cursor.fetchone()["cnt"]
-
-        cursor.execute("SELECT COUNT(*) AS cnt FROM sessions;")
-        total_sessions = cursor.fetchone()["cnt"]
-
-        cursor.execute("SELECT COUNT(*) AS cnt FROM sessions WHERE status = 'active';")
-        active_sessions = cursor.fetchone()["cnt"]
-
-        cursor.execute("SELECT COUNT(*) AS cnt FROM alerts;")
-        total_alerts = cursor.fetchone()["cnt"]
-
-        cursor.execute("SELECT COUNT(*) AS cnt FROM alerts WHERE severity = 'CRITICAL';")
-        critical_alerts = cursor.fetchone()["cnt"]
-
-        cursor.execute("SELECT COUNT(*) AS cnt FROM sessions WHERE predicted_label = 'MALICIOUS';")
-        malicious_sessions = cursor.fetchone()["cnt"]
-
-        cursor.execute("SELECT COUNT(*) AS cnt FROM sessions WHERE predicted_label = 'SUSPICIOUS';")
-        suspicious_sessions = cursor.fetchone()["cnt"]
-
-        return {
-            "total_events": total_events,
-            "total_sessions": total_sessions,
-            "active_sessions": active_sessions,
-            "total_alerts": total_alerts,
-            "critical_alerts": critical_alerts,
-            "malicious_sessions": malicious_sessions,
-            "suspicious_sessions": suspicious_sessions,
-        }
+        return _query_overview_metrics_on_conn(conn)
     finally:
         conn.close()
 
@@ -165,154 +173,313 @@ _RANGE_CONFIG: Dict[str, Tuple[int, int]] = {
 }
 
 
+_COMMAND_EVENT_TYPES = ("cowrie.command.input", "cowrie.command.failed")
+
+
 def _parse_utc_timestamp(value: Optional[str]) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp string to a UTC datetime preserving full microsecond precision."""
     if not value:
         return None
     text = str(value).strip()
-    if text.endswith("Z"):
+    if not text:
+        return None
+    if " " in text and "T" not in text and "t" not in text:
+        text = text.replace(" ", "T", 1)
+    if text.endswith("Z") or text.endswith("z"):
         text = text[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(text)
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _format_utc_iso(dt: datetime) -> str:
+    """Format a UTC datetime without rounding or losing microsecond precision."""
+    dt_utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    us = dt_utc.microsecond
+    if us == 0:
+        return dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if us % 1000 == 0:
+        return f"{dt_utc.strftime('%Y-%m-%dT%H:%M:%S')}.{us // 1000:03d}Z"
+    return f"{dt_utc.strftime('%Y-%m-%dT%H:%M:%S')}.{us:06d}Z"
+
+
+def _append_time_window_clause(
+    clauses: List[str],
+    params: List[Any],
+    col_expr: str,
+    date_from: Optional[str],
+    date_to: Optional[str],
+    *,
+    sargable_col: Optional[str] = None,
+) -> None:
+    dt_from = _parse_utc_timestamp(date_from) if date_from else None
+    dt_to = _parse_utc_timestamp(date_to) if date_to else None
+    coarse_low, coarse_high = coarse_iso_bounds(dt_from, dt_to)
+
+    if dt_from is not None:
+        if sargable_col and coarse_low is not None:
+            clauses.append(f"AND {sargable_col} >= ?")
+            params.append(coarse_low)
+        clauses.append(f"AND ts_us({col_expr}) >= ?")
+        params.append(datetime_to_epoch_us(dt_from))
+    if dt_to is not None:
+        if sargable_col and coarse_high is not None:
+            clauses.append(f"AND {sargable_col} < ?")
+            params.append(coarse_high)
+        clauses.append(f"AND ts_us({col_expr}) < ?")
+        params.append(datetime_to_epoch_us(dt_to))
+
+
+def count_events_last_60s(
+    db_path: Optional[Union[str, Path]] = None,
+    *,
+    now: Optional[datetime] = None,
+) -> int:
+    """Authoritative server-side count of events in the trailing 60-second UTC window."""
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return 0
+    ref_now = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    win_start = ref_now - timedelta(seconds=60)
+    win_end = ref_now + timedelta(seconds=5)
+    low, high = coarse_iso_bounds(win_start, win_end)
+    start_us = datetime_to_epoch_us(win_start)
+    end_us = datetime_to_epoch_us(win_end)
+    conn = get_connection(target_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM raw_events
+            WHERE timestamp >= ? AND timestamp < ?
+              AND ts_us(timestamp) >= ? AND ts_us(timestamp) <= ?;
+            """,
+            (low, high, start_us, end_us),
+        ).fetchone()
+        return int(row["cnt"] or 0)
+    finally:
+        conn.close()
 
 
 def get_dashboard_summary(
     range_key: str = "24h",
     db_path: Optional[Union[str, Path]] = None,
+    *,
+    now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Return rolling-window SQL aggregations, point-in-time counts, and time buckets."""
+    """Return rolling-window aggregations, point-in-time counts, and authoritative time buckets.
+
+    Uses SARGable index pre-filtering + exact integer-microsecond [window_start, window_end)
+    arithmetic in a single SQLite connection with zero redundant table scans.
+    """
     if range_key not in _RANGE_CONFIG:
         raise ValueError(f"Unsupported range: {range_key}")
 
     total_minutes, bucket_minutes = _RANGE_CONFIG[range_key]
-    now = datetime.now(timezone.utc)
-    window_start = now - timedelta(minutes=total_minutes)
-    start_iso = window_start.strftime("%Y-%m-%dT%H:%M:%SZ")
-    end_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ref_now = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    window_start = ref_now - timedelta(minutes=total_minutes)
+    start_iso = _format_utc_iso(window_start)
+    end_iso = _format_utc_iso(ref_now)
 
     num_buckets = total_minutes // bucket_minutes
     buckets: List[Dict[str, Any]] = []
     for i in range(num_buckets):
         b_start = window_start + timedelta(minutes=i * bucket_minutes)
+        b_end = b_start + timedelta(minutes=bucket_minutes)
         buckets.append(
             {
-                "bucket_start": b_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "bucket_start": _format_utc_iso(b_start),
+                "bucket_end": _format_utc_iso(b_end),
                 "label": b_start.strftime("%m-%d %H:%M") if total_minutes > 1440 else b_start.strftime("%H:%M"),
                 "total": 0,
                 "failed_logins": 0,
                 "commands": 0,
+                "command_failures": 0,
+                "command_events": 0,
+                "session_count": 0,
+                "malicious_count": 0,
+                "suspicious_count": 0,
+                "benign_count": 0,
+                "unclassified_count": 0,
             }
         )
 
     target_path = Path(db_path) if db_path is not None else DB_PATH
     online, _ = check_database_status(target_path)
-    all_time = get_overview_metrics(target_path)
     if not online:
+        empty_all_time = {
+            "total_events": 0,
+            "total_sessions": 0,
+            "active_sessions": 0,
+            "total_alerts": 0,
+            "critical_alerts": 0,
+            "malicious_sessions": 0,
+            "suspicious_sessions": 0,
+        }
         return {
             "range": range_key,
             "window_start": start_iso,
             "window_end": end_iso,
             "bucket_minutes": bucket_minutes,
+            "database_online": False,
+            "events_last_60s": 0,
             "window_metrics": {
                 "total_events": 0,
+                "events_last_60s": 0,
                 "failed_logins": 0,
                 "commands": 0,
+                "command_failures": 0,
+                "command_events": 0,
                 "observed_sources": 0,
                 "sessions": 0,
                 "flagged_sessions": 0,
+                "malicious_sessions": 0,
+                "suspicious_sessions": 0,
+                "benign_sessions": 0,
                 "alerts": 0,
                 "critical_alerts": 0,
             },
             "point_in_time": {"active_sessions": 0},
-            "all_time": all_time,
+            "all_time": empty_all_time,
             "time_buckets": buckets,
         }
 
+    start_us = datetime_to_epoch_us(window_start)
+    end_us = datetime_to_epoch_us(ref_now)
+    bucket_us = bucket_minutes * 60 * 1_000_000
+    rate_start_us = end_us - 60_000_000
+    rate_end_us = end_us + 5_000_000
+    coarse_low, coarse_high = coarse_iso_bounds(
+        min(window_start, ref_now - timedelta(seconds=60)),
+        ref_now + timedelta(seconds=5),
+    )
+
     conn = get_connection(target_path)
     try:
+        all_time = _query_overview_metrics_on_conn(conn)
         cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT
-                COUNT(*) AS total_events,
-                SUM(CASE WHEN event_type = 'cowrie.login.failed' THEN 1 ELSE 0 END) AS failed_logins,
-                SUM(CASE WHEN event_type = 'cowrie.command.input' THEN 1 ELSE 0 END) AS commands,
-                COUNT(DISTINCT CASE WHEN source_ip IS NOT NULL AND source_ip != '' THEN source_ip END) AS observed_sources
-            FROM raw_events
-            WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?);
-            """,
-            (start_iso, end_iso),
-        )
-        ev_row = cursor.fetchone()
+        cursor.row_factory = None
 
-        cursor.execute(
-            """
-            SELECT
-                COUNT(*) AS sessions,
-                SUM(CASE WHEN predicted_label IN ('MALICIOUS', 'SUSPICIOUS') THEN 1 ELSE 0 END) AS flagged_sessions
-            FROM sessions
-            WHERE datetime(start_time) >= datetime(?) AND datetime(start_time) < datetime(?);
-            """,
-            (start_iso, end_iso),
-        )
-        sess_row = cursor.fetchone()
-
-        cursor.execute(
-            """
-            SELECT
-                COUNT(*) AS alerts,
-                SUM(CASE WHEN severity = 'CRITICAL' THEN 1 ELSE 0 END) AS critical_alerts
-            FROM alerts
-            WHERE datetime(created_at) >= datetime(?) AND datetime(created_at) < datetime(?);
-            """,
-            (start_iso, end_iso),
-        )
-        alert_row = cursor.fetchone()
+        # 1. Single-pass indexed scan over raw_events in [coarse_low, coarse_high)
+        total_events = 0
+        failed_logins = 0
+        cmd_attempts = 0
+        cmd_failures = 0
+        cmd_events = 0
+        events_last_60s = 0
 
         cursor.execute(
             """
             SELECT timestamp, event_type
             FROM raw_events
-            WHERE datetime(timestamp) >= datetime(?) AND datetime(timestamp) < datetime(?)
-            ORDER BY timestamp ASC;
+            WHERE timestamp >= ? AND timestamp < ?;
             """,
-            (start_iso, end_iso),
+            (coarse_low, coarse_high),
         )
-        bucket_seconds = bucket_minutes * 60
-        for row in cursor.fetchall():
-            dt = _parse_utc_timestamp(row["timestamp"])
-            if dt is None:
+        for ts_raw, ev_type in cursor:
+            ts_us = parse_utc_epoch_us(ts_raw)
+            if ts_us is None:
                 continue
-            offset_sec = (dt - window_start).total_seconds()
-            idx = int(offset_sec // bucket_seconds)
-            if idx < 0:
+            if rate_start_us <= ts_us <= rate_end_us:
+                events_last_60s += 1
+            if ts_us < start_us or ts_us >= end_us:
                 continue
-            if idx >= num_buckets:
-                idx = num_buckets - 1
-            buckets[idx]["total"] += 1
-            if row["event_type"] == "cowrie.login.failed":
-                buckets[idx]["failed_logins"] += 1
-            elif row["event_type"] == "cowrie.command.input":
-                buckets[idx]["commands"] += 1
+            total_events += 1
+            idx = (ts_us - start_us) // bucket_us
+            b = buckets[idx]
+            b["total"] += 1
+            if ev_type == "cowrie.login.failed":
+                failed_logins += 1
+                b["failed_logins"] += 1
+            elif ev_type == "cowrie.command.input":
+                cmd_attempts += 1
+                cmd_events += 1
+                b["commands"] += 1
+                b["command_events"] += 1
+            elif ev_type == "cowrie.command.failed":
+                cmd_failures += 1
+                cmd_events += 1
+                b["command_failures"] += 1
+                b["command_events"] += 1
+
+        # 2. Single-pass indexed scan over sessions in [coarse_low, coarse_high)
+        win_sessions = 0
+        mal_sessions = 0
+        susp_sessions = 0
+        ben_sessions = 0
+        observed_ips = set()
+
+        cursor.execute(
+            """
+            SELECT start_time, predicted_label, source_ip
+            FROM sessions
+            WHERE start_time >= ? AND start_time < ?;
+            """,
+            (coarse_low, coarse_high),
+        )
+        for st_raw, lbl, src_ip in cursor:
+            st_us = parse_utc_epoch_us(st_raw)
+            if st_us is None or st_us < start_us or st_us >= end_us:
+                continue
+            win_sessions += 1
+            if src_ip:
+                observed_ips.add(src_ip)
+            idx = (st_us - start_us) // bucket_us
+            b = buckets[idx]
+            b["session_count"] += 1
+            if lbl == "MALICIOUS":
+                mal_sessions += 1
+                b["malicious_count"] += 1
+            elif lbl == "SUSPICIOUS":
+                susp_sessions += 1
+                b["suspicious_count"] += 1
+            elif lbl == "BENIGN":
+                ben_sessions += 1
+                b["benign_count"] += 1
+            else:
+                b["unclassified_count"] += 1
+
+        # 3. Single-pass scan over alerts
+        win_alerts = 0
+        crit_alerts = 0
+        cursor.execute(
+            "SELECT COALESCE(NULLIF(timestamp, ''), created_at) AS eff_ts, severity FROM alerts;"
+        )
+        for a_ts_raw, sev in cursor:
+            a_us = parse_utc_epoch_us(a_ts_raw)
+            if a_us is None or a_us < start_us or a_us >= end_us:
+                continue
+            win_alerts += 1
+            if sev == "CRITICAL":
+                crit_alerts += 1
 
         return {
             "range": range_key,
             "window_start": start_iso,
             "window_end": end_iso,
             "bucket_minutes": bucket_minutes,
+            "database_online": True,
+            "events_last_60s": events_last_60s,
             "window_metrics": {
-                "total_events": ev_row["total_events"] or 0,
-                "failed_logins": ev_row["failed_logins"] or 0,
-                "commands": ev_row["commands"] or 0,
-                "observed_sources": ev_row["observed_sources"] or 0,
-                "sessions": sess_row["sessions"] or 0,
-                "flagged_sessions": sess_row["flagged_sessions"] or 0,
-                "alerts": alert_row["alerts"] or 0,
-                "critical_alerts": alert_row["critical_alerts"] or 0,
+                "total_events": total_events,
+                "events_last_60s": events_last_60s,
+                "failed_logins": failed_logins,
+                "commands": cmd_attempts if cmd_attempts > 0 else cmd_failures,
+                "command_failures": cmd_failures,
+                "command_events": cmd_events,
+                "observed_sources": len(observed_ips),
+                "sessions": win_sessions,
+                "flagged_sessions": mal_sessions + susp_sessions,
+                "malicious_sessions": mal_sessions,
+                "suspicious_sessions": susp_sessions,
+                "benign_sessions": ben_sessions,
+                "alerts": win_alerts,
+                "critical_alerts": crit_alerts,
             },
             "point_in_time": {
                 "active_sessions": all_time["active_sessions"],
@@ -324,12 +491,96 @@ def get_dashboard_summary(
         conn.close()
 
 
+def _build_live_events_where(
+    *,
+    event_type: Optional[str] = None,
+    source_ip: Optional[str] = None,
+    session_id: Optional[str] = None,
+    sensor: Optional[str] = None,
+    search: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+) -> Tuple[str, List[Any]]:
+    clauses: List[str] = ["WHERE 1=1"]
+    params: List[Any] = []
+    if event_type and event_type != "ALL":
+        if event_type == "COMMAND_ACTIVITY":
+            clauses.append("AND event_type IN ('cowrie.command.input', 'cowrie.command.failed')")
+        elif event_type == "FILE_TRANSFERS":
+            clauses.append(
+                "AND event_type IN ('cowrie.session.file_download', 'cowrie.session.file_download.failed', 'cowrie.session.file_upload')"
+            )
+        else:
+            clauses.append("AND event_type = ?")
+            params.append(event_type)
+    if sensor and sensor != "ALL":
+        clauses.append("AND sensor = ?")
+        params.append(sensor)
+    if source_ip:
+        clauses.append("AND source_ip LIKE ?")
+        params.append(f"%{source_ip}%")
+    if session_id:
+        clauses.append("AND session_id LIKE ?")
+        params.append(f"%{session_id}%")
+    if search:
+        q = search.strip()
+        if q.lower().startswith("ip:"):
+            clauses.append("AND lower(COALESCE(source_ip, '')) = lower(?)")
+            params.append(q[3:].strip())
+        elif q:
+            like_q = f"%{q}%"
+            clauses.append(
+                "AND (COALESCE(source_ip, '') LIKE ? OR COALESCE(session_id, '') LIKE ? "
+                "OR CAST(COALESCE(source_port, '') AS TEXT) LIKE ? OR COALESCE(event_type, '') LIKE ? "
+                "OR COALESCE(sensor, '') LIKE ?)"
+            )
+            params.extend([like_q, like_q, like_q, like_q, like_q])
+    _append_time_window_clause(clauses, params, "timestamp", date_from, date_to, sargable_col="timestamp")
+    return " ".join(clauses), params
+
+
+def count_live_events(
+    *,
+    event_type: Optional[str] = None,
+    source_ip: Optional[str] = None,
+    session_id: Optional[str] = None,
+    sensor: Optional[str] = None,
+    search: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    db_path: Optional[Union[str, Path]] = None,
+) -> int:
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return 0
+    where_sql, params = _build_live_events_where(
+        event_type=event_type,
+        source_ip=source_ip,
+        session_id=session_id,
+        sensor=sensor,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    conn = get_connection(target_path)
+    try:
+        row = conn.execute(f"SELECT COUNT(*) AS cnt FROM raw_events {where_sql};", tuple(params)).fetchone()
+        return int(row["cnt"] or 0)
+    finally:
+        conn.close()
+
+
 def get_live_events(
     limit: int = 50,
     offset: int = 0,
     event_type: Optional[str] = None,
     source_ip: Optional[str] = None,
     session_id: Optional[str] = None,
+    sensor: Optional[str] = None,
+    search: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     db_path: Optional[Union[str, Path]] = None,
 ) -> List[Dict[str, Any]]:
     """Fetch recent events excluding raw_payload and sensitive fields with parameterized SQL filtering."""
@@ -338,34 +589,91 @@ def get_live_events(
     if not online:
         return []
 
+    where_sql, params = _build_live_events_where(
+        event_type=event_type,
+        source_ip=source_ip,
+        session_id=session_id,
+        sensor=sensor,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+    )
     conn = get_connection(target_path)
     try:
         cursor = conn.cursor()
-        query = [
-            """
-            SELECT id, event_id, session_id, timestamp, event_type,
-                   source_ip, source_port, sensor, created_at
-            FROM raw_events
-            WHERE 1=1
-            """
-        ]
-        params: List[Any] = []
-
-        if event_type and event_type != "ALL":
-            query.append("AND event_type = ?")
-            params.append(event_type)
-        if source_ip:
-            query.append("AND source_ip LIKE ?")
-            params.append(f"%{source_ip}%")
-        if session_id:
-            query.append("AND session_id LIKE ?")
-            params.append(f"%{session_id}%")
-
-        query.append("ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?;")
-        params.extend([limit, offset])
-
-        cursor.execute(" ".join(query), tuple(params))
+        sql = (
+            "SELECT id, event_id, session_id, timestamp, event_type, "
+            "source_ip, source_port, sensor, created_at "
+            f"FROM raw_events {where_sql} "
+            "ORDER BY ts_us(timestamp) DESC, id DESC LIMIT ? OFFSET ?;"
+        )
+        cursor.execute(sql, tuple([*params, limit, offset]))
         return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def _build_sessions_where(
+    *,
+    predicted_label: Optional[str] = None,
+    status: Optional[str] = None,
+    min_score: float = 0.0,
+    search: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+) -> Tuple[str, List[Any]]:
+    clauses: List[str] = ["WHERE 1=1"]
+    params: List[Any] = []
+    if predicted_label and predicted_label != "ALL":
+        if predicted_label == "FLAGGED":
+            clauses.append("AND predicted_label IN ('MALICIOUS', 'SUSPICIOUS')")
+        elif predicted_label == "NEEDS_REVIEW":
+            clauses.append("AND ml_review_required = 1")
+        else:
+            clauses.append("AND predicted_label = ?")
+            params.append(predicted_label)
+    if status and status != "ALL":
+        clauses.append("AND status = ?")
+        params.append(status)
+    if min_score > 0.0:
+        clauses.append("AND ml_score >= ?")
+        params.append(min_score)
+    if search and search.strip():
+        like_q = f"%{search.strip()}%"
+        clauses.append(
+            "AND (COALESCE(source_ip, '') LIKE ? OR COALESCE(session_id, '') LIKE ? OR COALESCE(protocol, '') LIKE ?)"
+        )
+        params.extend([like_q, like_q, like_q])
+    _append_time_window_clause(clauses, params, "start_time", date_from, date_to, sargable_col="start_time")
+    return " ".join(clauses), params
+
+
+def count_sessions(
+    *,
+    predicted_label: Optional[str] = None,
+    status: Optional[str] = None,
+    min_score: float = 0.0,
+    search: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    db_path: Optional[Union[str, Path]] = None,
+) -> int:
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return 0
+    where_sql, params = _build_sessions_where(
+        predicted_label=predicted_label,
+        status=status,
+        min_score=min_score,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    conn = get_connection(target_path)
+    try:
+        row = conn.execute(f"SELECT COUNT(*) AS cnt FROM sessions {where_sql};", tuple(params)).fetchone()
+        return int(row["cnt"] or 0)
     finally:
         conn.close()
 
@@ -376,6 +684,9 @@ def get_sessions(
     predicted_label: Optional[str] = None,
     status: Optional[str] = None,
     min_score: float = 0.0,
+    search: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     db_path: Optional[Union[str, Path]] = None,
 ) -> List[Dict[str, Any]]:
     """Fetch session records with lifecycle and behavioral metrics with parameterized SQL filtering."""
@@ -384,58 +695,55 @@ def get_sessions(
     if not online:
         return []
 
+    where_sql, params = _build_sessions_where(
+        predicted_label=predicted_label,
+        status=status,
+        min_score=min_score,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+    )
     conn = get_connection(target_path)
     try:
         cursor = conn.cursor()
-        query = [
-            """
-            SELECT session_id, sensor, start_time, end_time, source_ip,
-                   source_port, protocol, status, duration_sec, login_attempts,
-                   login_successes, commands_count, downloads_count,
-                   has_suspicious_tool, has_root_attempt, has_recon_command,
-                   predicted_label, ml_score, ml_review_required, ml_review_reasons, updated_at
-            FROM sessions
-            WHERE 1=1
-            """
-        ]
-        params: List[Any] = []
-
-        if predicted_label and predicted_label != "ALL":
-            if predicted_label == "FLAGGED":
-                query.append("AND predicted_label IN ('MALICIOUS', 'SUSPICIOUS')")
-            else:
-                query.append("AND predicted_label = ?")
-                params.append(predicted_label)
-        if status and status != "ALL":
-            query.append("AND status = ?")
-            params.append(status)
-        if min_score > 0.0:
-            query.append("AND ml_score >= ?")
-            params.append(min_score)
-
-        query.append("ORDER BY start_time DESC LIMIT ? OFFSET ?;")
-        params.extend([limit, offset])
-
-        cursor.execute(" ".join(query), tuple(params))
+        sql = (
+            "SELECT session_id, sensor, start_time, end_time, source_ip, "
+            "source_port, protocol, status, duration_sec, login_attempts, "
+            "login_successes, commands_count, downloads_count, "
+            "has_suspicious_tool, has_root_attempt, has_recon_command, "
+            "predicted_label, ml_score, ml_review_required, ml_review_reasons, updated_at "
+            f"FROM sessions {where_sql} "
+            "ORDER BY ts_us(start_time) DESC, session_id DESC LIMIT ? OFFSET ?;"
+        )
+        cursor.execute(sql, tuple([*params, limit, offset]))
         return [dict(row) for row in cursor.fetchall()]
     finally:
         conn.close()
 
 
 def get_attacker_summary(
-    db_path: Optional[Union[str, Path]] = None, limit: Optional[int] = None,
+    db_path: Optional[Union[str, Path]] = None,
+    limit: Optional[int] = None,
+    *,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Aggregate threat activity by source IP."""
+    """Aggregate threat activity by source IP, optionally scoped to [date_from, date_to)."""
     target_path = Path(db_path) if db_path is not None else DB_PATH
     online, _ = check_database_status(target_path)
     if not online:
         return []
 
+    clauses: List[str] = ["WHERE source_ip IS NOT NULL AND source_ip != ''"]
+    params: List[Any] = []
+    _append_time_window_clause(clauses, params, "start_time", date_from, date_to, sargable_col="start_time")
+    where_sql = " ".join(clauses)
+
     conn = get_connection(target_path)
     try:
         cursor = conn.cursor()
         cursor.execute(
-            """
+            f"""
             SELECT source_ip,
                    COUNT(session_id) AS session_count,
                    SUM(login_attempts) AS total_login_attempts,
@@ -446,12 +754,12 @@ def get_attacker_summary(
                    MIN(start_time) AS first_seen,
                    MAX(end_time) AS last_seen
             FROM sessions
-            WHERE source_ip IS NOT NULL AND source_ip != ''
+            {where_sql}
             GROUP BY source_ip
             ORDER BY session_count DESC, total_login_attempts DESC, source_ip ASC
             LIMIT ?;
             """,
-            (limit if limit is not None else -1,),
+            tuple([*params, limit if limit is not None else -1]),
         )
         return [dict(row) for row in cursor.fetchall()]
     finally:
@@ -463,27 +771,36 @@ def get_alerts(
     db_path: Optional[Union[str, Path]] = None,
     severity: Optional[str] = None,
     alert_type: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Fetch security alerts with severity, rule type, and timestamp."""
+    """Fetch security alerts with severity, rule type, and optional [date_from, date_to) window."""
     target_path = Path(db_path) if db_path is not None else DB_PATH
     online, _ = check_database_status(target_path)
     if not online:
         return []
 
+    clauses: List[str] = [
+        "WHERE (? IS NULL OR ?='ALL' OR severity=?)",
+        "AND (? IS NULL OR ?='ALL' OR alert_type=?)",
+    ]
+    params: List[Any] = [severity, severity, severity, alert_type, alert_type, alert_type]
+    _append_time_window_clause(clauses, params, "COALESCE(NULLIF(timestamp, ''), created_at)", date_from, date_to)
+    where_sql = " ".join(clauses)
+
     conn = get_connection(target_path)
     try:
         cursor = conn.cursor()
         cursor.execute(
-            """
+            f"""
             SELECT id, alert_type, severity, session_id, source_ip,
                    fingerprint, details, timestamp, created_at
             FROM alerts
-            WHERE (? IS NULL OR ?='ALL' OR severity=?)
-              AND (? IS NULL OR ?='ALL' OR alert_type=?)
+            {where_sql}
             ORDER BY timestamp DESC, id DESC
             LIMIT ?;
             """,
-            (severity,severity,severity,alert_type,alert_type,alert_type,limit),
+            tuple([*params, limit]),
         )
         return [dict(row) for row in cursor.fetchall()]
     finally:
@@ -610,12 +927,32 @@ def get_session_client_metadata(
         conn.close()
 
 
+def count_session_events(
+    session_id: str,
+    db_path: Optional[Union[str, Path]] = None,
+) -> int:
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    online, _ = check_database_status(target_path)
+    if not online:
+        return 0
+    conn = get_connection(target_path)
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM raw_events WHERE session_id = ?;",
+            (session_id,),
+        ).fetchone()
+        return int(row["cnt"] or 0)
+    finally:
+        conn.close()
+
+
 def get_session_events(
     session_id: str,
     limit: int = 100,
+    offset: int = 0,
     db_path: Optional[Union[str, Path]] = None,
 ) -> List[Dict[str, Any]]:
-    """Fetch all chronological safe events for a specific session."""
+    """Fetch chronological safe events for a specific session with bounded pagination."""
     target_path = Path(db_path) if db_path is not None else DB_PATH
     online, _ = check_database_status(target_path)
     if not online:
@@ -630,10 +967,12 @@ def get_session_events(
                    source_ip, source_port, sensor, created_at
             FROM raw_events
             WHERE session_id = ?
-            ORDER BY timestamp ASC, id ASC
-            LIMIT ?;
+            ORDER BY CASE WHEN ts_us(timestamp) IS NULL THEN 1 ELSE 0 END ASC,
+                     ts_us(timestamp) ASC,
+                     id ASC
+            LIMIT ? OFFSET ?;
             """,
-            (session_id, limit),
+            (session_id, limit, offset),
         )
         return [dict(row) for row in cursor.fetchall()]
     finally:

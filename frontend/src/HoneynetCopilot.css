@@ -9,18 +9,19 @@
   height: 42px;
   padding: 0 16px;
   border-radius: 999px;
-  border: 1px solid rgba(59, 130, 246, 0.55);
-  background: var(--ds-surface-elevated, #161C24);
-  color: var(--ds-text-primary, #F1F5F9);
+  border: 1px solid var(--ds-accent-border);
+  background: var(--ds-surface-elevated);
+  color: var(--ds-text-primary);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
 }
 
 .copilot-fab:hover {
-  background: var(--ds-surface-hover, #1C2430);
-  border-color: var(--ds-accent, #3B82F6);
+  background: var(--ds-surface-hover);
+  border-color: var(--ds-accent);
+  color: var(--ds-accent-hover);
 }
 
 .copilot-drawer {
@@ -98,8 +99,8 @@
 .copilot-msg.user {
   align-self: flex-end;
   max-width: 88%;
-  background: rgba(59, 130, 246, 0.16);
-  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: var(--ds-accent-subtle);
+  border: 1px solid var(--ds-accent-border);
 }
 
 .copilot-msg.assistant {

@@ -60,3 +60,36 @@ class TestRepositorySecretScan(unittest.TestCase):
         self.assertTrue(sensitive_path("logs/raw.json"))
         self.assertTrue(sensitive_path("auth/identity.db"))
         self.assertTrue(sensitive_path("nested/.secrets/key"))
+
+    def test_staged_modified_and_untracked_secrets_detected_before_commit(self):
+        tracked = self.root / "tracked.py"
+        tracked.write_text("SAFE = 1\n", encoding="utf-8")
+        self.commit()
+
+        # 1. Unstaged working-tree modification containing a synthetic token
+        fake_gh = "ghp_" + "B" * 36
+        tracked.write_text(f"TOKEN = '{fake_gh}'\n", encoding="utf-8")
+        report_mod = scan_repository(self.root)
+        self.assertEqual(report_mod["status"], "review-required")
+        self.assertEqual(len(report_mod["pattern_findings"]), 1)
+        self.assertNotIn(fake_gh, json.dumps(report_mod))
+        self.assertNotIn("tracked.py", json.dumps(report_mod))
+
+        # Restore tracked file and test staged secret + untracked sensitive path
+        tracked.write_text("SAFE = 1\n", encoding="utf-8")
+        staged_file = self.root / "staged_cfg.txt"
+        fake_aws = "AKIA" + "C" * 16
+        staged_file.write_text(fake_aws, encoding="utf-8")
+        self.git("add", "staged_cfg.txt")
+
+        untracked_db = self.root / "untracked_runtime.sqlite"
+        untracked_db.write_bytes(b"sqlite-placeholder")
+
+        report_precommit = scan_repository(self.root)
+        self.assertEqual(report_precommit["status"], "review-required")
+        self.assertEqual(len(report_precommit["pattern_findings"]), 1)
+        self.assertEqual(len(report_precommit["new_sensitive_paths"]), 1)
+        serialized = json.dumps(report_precommit)
+        self.assertNotIn(fake_aws, serialized)
+        self.assertNotIn("staged_cfg.txt", serialized)
+        self.assertNotIn("untracked_runtime.sqlite", serialized)

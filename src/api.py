@@ -49,6 +49,10 @@ from src.auth import (
 )
 from src.dashboard_data import (
     check_database_status,
+    count_events_last_60s,
+    count_live_events,
+    count_session_events,
+    count_sessions,
     get_alerts,
     get_attacker_summary,
     get_control_center_telemetry,
@@ -86,15 +90,22 @@ app = FastAPI(
 )
 
 # CORS: Restricted strictly to the local frontend Vite dev/preview server
+_ui_port = os.getenv("HONEYNET_UI_PORT", "").strip()
+_extra_origins = (
+    [f"http://127.0.0.1:{_ui_port}", f"http://localhost:{_ui_port}"]
+    if _ui_port.isdigit() and 1 <= int(_ui_port) <= 65535
+    else []
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5175"] if DEMO_MODE else [
+    allow_origins=(["http://127.0.0.1:5175"] + _extra_origins) if DEMO_MODE else [
         "http://127.0.0.1:5173",
         "http://localhost:5173",
         "http://127.0.0.1:5174",
         "http://localhost:5174",
         "http://127.0.0.1:4173",
         "http://localhost:4173",
+        *_extra_origins,
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -756,41 +767,100 @@ def api_events(
     event_type: Optional[str] = Query(None, max_length=128),
     source_ip: Optional[str] = Query(None, max_length=128),
     session_id: Optional[str] = Query(None, max_length=256),
+    sensor: Optional[str] = Query(None, max_length=128),
+    search: Optional[str] = Query(None, max_length=128),
+    date_from: Optional[str] = Query(None, max_length=64),
+    date_to: Optional[str] = Query(None, max_length=64),
     _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> Dict[str, Any]:
+    total = count_live_events(
+        event_type=event_type,
+        source_ip=source_ip,
+        session_id=session_id,
+        sensor=sensor,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        db_path=DB_PATH,
+    )
     events = get_live_events(
         limit=limit,
         offset=offset,
         event_type=event_type,
         source_ip=source_ip,
         session_id=session_id,
+        sensor=sensor,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
         db_path=DB_PATH,
     )
     return {
         "limit": limit,
         "offset": offset,
         "count": len(events),
+        "total": total,
+        "events_last_60s": count_events_last_60s(db_path=DB_PATH),
         "events": events,
     }
 
 
 @app.get("/api/sessions")
 def api_sessions(
+    response: Response,
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0, le=100000),
     predicted_label: Optional[str] = Query(None, max_length=64),
     status: Optional[str] = Query(None, max_length=64),
     min_score: float = Query(default=0.0, ge=0.0, le=1.0),
+    search: Optional[str] = Query(None, max_length=128),
+    date_from: Optional[str] = Query(None, max_length=64),
+    date_to: Optional[str] = Query(None, max_length=64),
     _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> List[Dict[str, Any]]:
+    total = count_sessions(
+        predicted_label=predicted_label,
+        status=status,
+        min_score=min_score,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        db_path=DB_PATH,
+    )
+    response.headers["X-Total-Count"] = str(total)
     return get_sessions(
         limit=limit,
         offset=offset,
         predicted_label=predicted_label,
         status=status,
         min_score=min_score,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
         db_path=DB_PATH,
     )
+
+
+@app.get("/api/sessions/{session_id}/events")
+def api_session_events_page(
+    session_id: str,
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=100000),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    sess = get_session_detail(session_id, db_path=DB_PATH)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    total_events = count_session_events(session_id, db_path=DB_PATH)
+    events = get_session_events(session_id, limit=limit, offset=offset, db_path=DB_PATH)
+    return {
+        "session_id": session_id,
+        "limit": limit,
+        "offset": offset,
+        "total_events": total_events,
+        "has_more": (offset + len(events)) < total_events,
+        "events": events,
+    }
 
 
 @app.get("/api/sessions/{session_id}")
@@ -801,10 +871,13 @@ def api_session_detail(
     sess = get_session_detail(session_id, db_path=DB_PATH)
     if not sess:
         raise HTTPException(status_code=404, detail="Session not found")
-    events = get_session_events(session_id, limit=200, db_path=DB_PATH)
+    total_events = count_session_events(session_id, db_path=DB_PATH)
+    events = get_session_events(session_id, limit=200, offset=0, db_path=DB_PATH)
     return {
         "session": sess,
         "events": events,
+        "total_events": total_events,
+        "has_more": len(events) < total_events,
         "client_metadata": get_session_client_metadata(session_id, db_path=DB_PATH),
         "attack_mapping": review.mapping(DB_PATH, session_id),
     }
@@ -936,14 +1009,19 @@ async def api_copilot_send_message(
     def event_stream():
         chunks: List[str] = []
         final_citations: Dict[str, Any] = {}
+        final_status: str = "incomplete"
         for event_name, data in stream_copilot_reply(DB_PATH, payload.question, history, payload.context, cfg):
             if event_name == "token":
                 chunks.append(data.get("text", ""))
             elif event_name == "done":
                 final_citations = data.get("citations", {})
+                final_status = str(data.get("ai_status") or "incomplete")
             yield f"event: {event_name}\ndata: {json.dumps(data)}\n\n"
         if chunks:
-            append_message(DB_PATH, conv_id, "assistant", "".join(chunks), final_citations)
+            saved_text = "".join(chunks)
+            if final_status == "incomplete":
+                saved_text = saved_text.rstrip() + "\n\n[Incomplete response — local AI stream interrupted]"
+            append_message(DB_PATH, conv_id, "assistant", saved_text, {**final_citations, "ai_status": final_status})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
@@ -971,6 +1049,10 @@ class ReportCreateRequest(BaseModel):
     date_to: Optional[str] = Field(default=None, max_length=64)
     timezone: str = Field(default="UTC", max_length=64)
     use_ai: bool = False
+    classification_filter: Optional[str] = Field(default=None, max_length=32)
+    severity_filter: Optional[str] = Field(default=None, max_length=32)
+    sensor_filter: Optional[str] = Field(default=None, max_length=128)
+    included_sections: Optional[List[str]] = Field(default=None, max_length=16)
 
 
 class AnnotationCreateRequest(BaseModel):
@@ -987,13 +1069,45 @@ def api_list_reports(operator: Dict[str, Any] = Depends(require_role("analyst"))
     return list_reports(DB_PATH, operator["operator_id"], operator["role"])
 
 
+@app.post("/api/reports/preview")
+async def api_preview_report(
+    payload: ReportCreateRequest,
+    request: Request,
+    operator: Dict[str, Any] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    from src.reports import ReportScopeError, build_report_payload
+
+    owner_hash = hash_token(getattr(request.state, "session_token", "") or "") if getattr(request.state, "session_token", None) else None
+    try:
+        return await run_in_threadpool(
+            build_report_payload,
+            DB_PATH,
+            report_type=payload.report_type,
+            target_id=payload.target_id,
+            date_from=payload.date_from,
+            date_to=payload.date_to,
+            tz_name=payload.timezone,
+            use_ai=payload.use_ai,
+            classification_filter=payload.classification_filter,
+            severity_filter=payload.severity_filter,
+            sensor_filter=payload.sensor_filter,
+            included_sections=payload.included_sections,
+            operator_id=operator["operator_id"],
+            owner_token_hash=owner_hash,
+        )
+    except ReportScopeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/reports", status_code=201)
 async def api_create_report(
     payload: ReportCreateRequest,
+    request: Request,
     operator: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> Dict[str, Any]:
     from src.reports import ReportScopeError, generate_and_store_report
 
+    owner_hash = hash_token(getattr(request.state, "session_token", "") or "") if getattr(request.state, "session_token", None) else None
     try:
         result = await run_in_threadpool(
             generate_and_store_report,
@@ -1006,7 +1120,12 @@ async def api_create_report(
             date_to=payload.date_to,
             tz_name=payload.timezone,
             use_ai=payload.use_ai,
-            ai_config=review.settings(),
+            ai_config=None,
+            classification_filter=payload.classification_filter,
+            severity_filter=payload.severity_filter,
+            sensor_filter=payload.sensor_filter,
+            included_sections=payload.included_sections,
+            owner_token_hash=owner_hash,
         )
     except ReportScopeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1096,7 +1215,7 @@ def start_review(session_id: str, request: Request, revision: str = Query(..., m
     def audit(state, job):
         log_audit_event("LOCAL_REVIEW_" + state, username=username, details=job, db_path=db)
 
-    job = review.reviews.start(hash_token(request.state.session_token), config, evidence, rules, audit)
+    job = review.reviews.start(hash_token(request.state.session_token), config, evidence, rules, audit, session_id=session_id)
     if job is None:
         raise HTTPException(429, "Review busy")
     return {"job": job}
@@ -1118,8 +1237,12 @@ def local_review_status(operator: dict = Depends(require_role("analyst"))):
 
 
 @app.get("/api/attackers")
-def api_attackers(_user: Dict[str, Any] = Depends(require_role("analyst"))) -> List[Dict[str, Any]]:
-    return get_attacker_summary(db_path=DB_PATH)
+def api_attackers(
+    date_from: Optional[str] = Query(None, max_length=64),
+    date_to: Optional[str] = Query(None, max_length=64),
+    _user: Dict[str, Any] = Depends(require_role("analyst")),
+) -> List[Dict[str, Any]]:
+    return get_attacker_summary(db_path=DB_PATH, date_from=date_from, date_to=date_to)
 
 
 @app.get("/api/attackers/{source_ip}/profile")
@@ -1145,9 +1268,18 @@ def api_alerts(
     limit: int = Query(default=200, ge=1, le=1000),
     severity: Optional[str] = Query(None, max_length=64),
     alert_type: Optional[str] = Query(None, max_length=128),
+    date_from: Optional[str] = Query(None, max_length=64),
+    date_to: Optional[str] = Query(None, max_length=64),
     _user: Dict[str, Any] = Depends(require_role("analyst")),
 ) -> List[Dict[str, Any]]:
-    return get_alerts(limit=limit, db_path=DB_PATH, severity=severity, alert_type=alert_type)
+    return get_alerts(
+        limit=limit,
+        db_path=DB_PATH,
+        severity=severity,
+        alert_type=alert_type,
+        date_from=date_from,
+        date_to=date_to,
+    )
 
 
 
@@ -1157,9 +1289,12 @@ def api_soc_alerts(limit: int = Query(25, ge=1, le=100),
                    severity: Optional[str] = Query(None, pattern="^(INFO|WARNING|HIGH|CRITICAL)$"),
                    state: Optional[str] = Query(None, pattern="^(OPEN|ACKNOWLEDGED|INVESTIGATING|RESOLVED|FALSE_POSITIVE)$"),
                    search: Optional[str] = Query(None, max_length=128),
+                   date_from: Optional[str] = Query(None, max_length=64),
+                   date_to: Optional[str] = Query(None, max_length=64),
                    mine: bool = False, actor: Dict[str, Any] = Depends(require_role("analyst"))):
     return list_cases(DB_PATH, limit=limit, before=before, severity=severity, state=state,
-                      search=search, assignee=actor["operator_id"] if mine else None)
+                      search=search, assignee=actor["operator_id"] if mine else None,
+                      date_from=date_from, date_to=date_to)
 
 
 @app.get("/api/soc/assignees")

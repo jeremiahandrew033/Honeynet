@@ -46,31 +46,56 @@ def sensitive_path(path):
                            ".sqlite3-wal", ".sqlite3-shm", ".sqlite3-journal")))
 
 
+def _hash_bytes(data: bytes, cwd=None) -> str:
+    return git("hash-object", "--stdin", cwd=cwd, input=data).decode("ascii").strip()
+
+
+def _scan_blob_bytes(data: bytes, oid: str, report: dict) -> None:
+    report["scanned_blobs"] += 1
+    for name, pattern in RULES.items():
+        if pattern.search(data):
+            finding = {"object": oid, "rule": name}
+            if finding not in report["pattern_findings"]:
+                report["pattern_findings"].append(finding)
+
+
 def scan_repository(cwd=None):
+    root = Path(cwd) if cwd is not None else Path.cwd()
     # All reachable blobs in refs available to this clone, including HEAD.
-    ids = git("rev-list", "--objects", "--all", "--no-object-names", "HEAD",
-              cwd=cwd).splitlines()
+    try:
+        ids = git("rev-list", "--objects", "--all", "--no-object-names", "HEAD",
+                  cwd=cwd).splitlines()
+    except subprocess.CalledProcessError:
+        ids = []
     unique_ids = sorted(set(ids))
-    info = git("cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)",
-               cwd=cwd, input=b"\n".join(unique_ids) + b"\n").splitlines()
+    info = (
+        git("cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)",
+            cwd=cwd, input=b"\n".join(unique_ids) + b"\n").splitlines()
+        if unique_ids else []
+    )
     report = {"reachable_objects": len(unique_ids), "scanned_blobs": 0,
               "pattern_findings": [], "unscanned_blobs": [],
               "legacy_tracked_artifacts": [], "new_sensitive_paths": []}
     if len(info) != len(unique_ids):
         raise RuntimeError("Incomplete Git object metadata.")
+    scanned_oids = set()
     for row in info:
         oid, kind, size = row.decode("ascii").split()
         if kind != "blob":
             continue
+        scanned_oids.add(oid)
         if int(size) > MAX_BLOB_BYTES:
             report["unscanned_blobs"].append({"object": oid, "bytes": int(size)})
             continue
         data = git("cat-file", "blob", oid, cwd=cwd)
-        report["scanned_blobs"] += 1
-        for name, pattern in RULES.items():
-            if pattern.search(data):
-                report["pattern_findings"].append({"object": oid, "rule": name})
-    for entry in git("ls-tree", "-r", "-z", "HEAD", cwd=cwd).split(b"\0"):
+        _scan_blob_bytes(data, oid, report)
+
+    seen_sensitive_oids = set()
+    try:
+        head_entries = git("ls-tree", "-r", "-z", "HEAD", cwd=cwd).split(b"\0")
+    except subprocess.CalledProcessError:
+        head_entries = []
+    for entry in head_entries:
         if not entry:
             continue
         metadata, raw_path = entry.split(b"\t", 1)
@@ -79,10 +104,66 @@ def scan_repository(cwd=None):
             continue
         path = raw_path.decode("utf-8", errors="surrogateescape")
         if sensitive_path(path):
+            seen_sensitive_oids.add((path, oid))
             if LEGACY.get(path) == oid:
                 report["legacy_tracked_artifacts"].append({"object": oid, "rule": "legacy-tracked-artifact"})
             else:
                 report["new_sensitive_paths"].append({"object": oid, "rule": "sensitive-tracked-path"})
+
+    # 2. Staged index entries (catches secrets & sensitive paths staged before commit)
+    for entry in git("ls-files", "--stage", "-z", cwd=cwd).split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b"\t", 1)
+        parts = metadata.decode("ascii").split()
+        if len(parts) < 2:
+            continue
+        oid = parts[1]
+        path = raw_path.decode("utf-8", errors="surrogateescape")
+        if oid not in scanned_oids:
+            scanned_oids.add(oid)
+            size_raw = git("cat-file", "-s", oid, cwd=cwd).decode("ascii").strip()
+            if int(size_raw) > MAX_BLOB_BYTES:
+                report["unscanned_blobs"].append({"object": oid, "bytes": int(size_raw)})
+            else:
+                _scan_blob_bytes(git("cat-file", "blob", oid, cwd=cwd), oid, report)
+        if sensitive_path(path) and (path, oid) not in seen_sensitive_oids:
+            seen_sensitive_oids.add((path, oid))
+            if LEGACY.get(path) != oid:
+                report["new_sensitive_paths"].append({"object": oid, "rule": "sensitive-staged-path"})
+
+    # 3. Modified tracked files and untracked non-ignored working-tree files
+    wt_raw = (
+        git("ls-files", "-m", "-z", cwd=cwd).split(b"\0")
+        + git("ls-files", "--others", "--exclude-standard", "-z", cwd=cwd).split(b"\0")
+    )
+    seen_wt_paths = set()
+    for raw_path in wt_raw:
+        if not raw_path:
+            continue
+        rel_path = raw_path.decode("utf-8", errors="surrogateescape")
+        if rel_path in seen_wt_paths:
+            continue
+        seen_wt_paths.add(rel_path)
+        full_path = root / rel_path
+        if not full_path.is_file() or full_path.is_symlink():
+            continue
+        fsize = full_path.stat().st_size
+        if fsize > MAX_BLOB_BYTES:
+            report["unscanned_blobs"].append({"object": "worktree-large-blob", "bytes": int(fsize)})
+            if sensitive_path(rel_path):
+                report["new_sensitive_paths"].append({"object": "worktree-large-blob", "rule": "sensitive-worktree-path"})
+            continue
+        data = full_path.read_bytes()
+        oid = _hash_bytes(data, cwd=cwd)
+        if oid not in scanned_oids:
+            scanned_oids.add(oid)
+            _scan_blob_bytes(data, oid, report)
+        if sensitive_path(rel_path) and (rel_path, oid) not in seen_sensitive_oids:
+            seen_sensitive_oids.add((rel_path, oid))
+            if LEGACY.get(rel_path) != oid:
+                report["new_sensitive_paths"].append({"object": oid, "rule": "sensitive-worktree-path"})
+
     report["status"] = ("review-required" if report["pattern_findings"]
                         or report["unscanned_blobs"] or report["new_sensitive_paths"]
                         else "passed-with-legacy-review" if report["legacy_tracked_artifacts"]

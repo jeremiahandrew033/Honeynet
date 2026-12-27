@@ -72,12 +72,15 @@ export const UtcClock: React.FC = () => {
       className="mono"
       style={{
         fontSize: '11px',
-        color: '#00D9FF',
-        letterSpacing: '0.06em',
-        padding: '3px 8px',
-        border: '1px solid rgba(0, 217, 255, 0.22)',
-        background: 'rgba(0, 217, 255, 0.05)',
-        borderRadius: '2px',
+        color: 'var(--ds-text-secondary)',
+        letterSpacing: '0.03em',
+        padding: '0 9px',
+        height: '32px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        border: '1px solid var(--ds-border)',
+        background: 'var(--ds-surface)',
+        borderRadius: 'var(--radius-md, 6px)',
       }}
     >
       {now}
@@ -102,41 +105,42 @@ export const HoneynetLogo: React.FC<{ size?: number; animated?: boolean }> = ({
       xmlns="http://www.w3.org/2000/svg"
       style={{ flexShrink: 0 }}
     >
-      {/* Rotating outer dashed tactical ring */}
+      {/* Rotating outer subtle technical ring */}
       <motion.circle
         cx="20"
         cy="20"
         r="18"
-        stroke="#00D9FF"
-        strokeOpacity="0.45"
+        stroke="#FFA000"
+        strokeOpacity="0.32"
         strokeWidth="1"
         strokeDasharray="4 3"
         animate={shouldAnimate ? { rotate: 360 } : undefined}
-        transition={shouldAnimate ? { repeat: Infinity, duration: 22, ease: 'linear' } : undefined}
+        transition={shouldAnimate ? { repeat: Infinity, duration: 24, ease: 'linear' } : undefined}
         style={{ transformOrigin: '20px 20px' }}
       />
       {/* Outer hexagon */}
       <motion.polygon
         points="20,4 34,12 34,28 20,36 6,28 6,12"
-        stroke="#00D9FF"
+        stroke="#F5F5F5"
+        strokeOpacity="0.9"
         strokeWidth="1.6"
-        fill="rgba(0, 217, 255, 0.08)"
+        fill="#121418"
         initial={shouldAnimate ? { pathLength: 0, opacity: 0.4 } : false}
         animate={{ pathLength: 1, opacity: 1 }}
-        transition={{ duration: 0.9, ease: motionTokens.ease.standard }}
+        transition={{ duration: 0.7, ease: motionTokens.ease.standard }}
       />
       {/* Inner honeycomb core */}
       <motion.polygon
         points="20,10 28.5,15 28.5,25 20,30 11.5,25 11.5,15"
-        stroke="#00FF9C"
-        strokeWidth="1.2"
-        fill="rgba(0, 255, 156, 0.08)"
+        stroke="#FFA000"
+        strokeWidth="1.5"
+        fill="rgba(255, 160, 0, 0.14)"
         animate={shouldAnimate ? { rotate: -360 } : undefined}
         transition={shouldAnimate ? { repeat: Infinity, duration: 36, ease: 'linear' } : undefined}
         style={{ transformOrigin: '20px 20px' }}
       />
       {/* Center reticle dot */}
-      <circle cx="20" cy="20" r="2.2" fill="#00D9FF" />
+      <circle cx="20" cy="20" r="2.3" fill="#FFA000" />
     </svg>
   );
 };
